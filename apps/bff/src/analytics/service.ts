@@ -16,7 +16,7 @@ const TOKEN_MS = 5 * 60_000;
 const visitorCookie = 'kr_analytics_visitor';
 const legacyDisabledCookie = 'kr_analytics_disabled';
 type Identity = { visitorId: string; sessionId: string; tabId: string; origin: string; auth: string; userId?: string; device: string; expiresAt: number };
-type Presence = Identity & { label?: string; surface: AnalyticsSurface; path: string; at: number; eventAt: number; visible: boolean };
+type Presence = Identity & { label?: string; customer?: Pick<PortalUser, 'id' | 'username' | 'email'>; surface: AnalyticsSurface; path: string; at: number; eventAt: number; visible: boolean };
 type Observation = { userId: string; at: number };
 type Pending = { events: StoredEvent[]; observations: Observation[]; resolve(): void; reject(error: unknown): void };
 type ServiceOptions = { store?: AnalyticsStore; enabled?: boolean; now?: () => number; identify(cookie: string): Promise<PortalUser | undefined> };
@@ -114,7 +114,9 @@ export class AnalyticsService {
       const previous = this.presence.get(key);
       // A delayed flush must not move the live visitor back to a previous page.
       const eventAt = input.sequence;
-      if ((!previous || eventAt > previous.eventAt) && (this.presence.has(key) || this.presence.size < 10_000)) this.presence.set(key, { ...identity, label, surface, path: normalizePath(input.path, surface), at: Math.min(now, input.sentAt), eventAt, visible: input.visible });
+      const customer = current && current.id === identity.userId && current.role === 'user' && current.status === 'active'
+        ? { id: current.id, username: current.username, email: current.email } : undefined;
+      if ((!previous || eventAt > previous.eventAt) && (this.presence.has(key) || this.presence.size < 10_000)) this.presence.set(key, { ...identity, label, customer, surface, path: normalizePath(input.path, surface), at: Math.min(now, input.sentAt), eventAt, visible: input.visible });
       const observations: Observation[] = [];
       if (surface === 'console' && input.visible && identity.userId && now - input.sentAt <= 90_000 && !/bot|crawler|spider|headless|lighthouse/i.test(c.req.header('user-agent') ?? '')) {
         if (current?.id === identity.userId && current.role === 'user' && current.status === 'active') observations.push({ userId: current.id, at: Math.min(now, input.sentAt) });
@@ -200,6 +202,11 @@ export class AnalyticsService {
       await this.enqueue([{ id: randomUUID(), pageId: randomUUID(), at: now, day: analyticsDay(now, config.serverTimezone), path, name, visitorId, sessionId: session.id, surface: 'console' }]);
     })().catch(() => { this.health.storageAvailable = false; });
   }
+  supportCustomer(userId: string) {
+    const latest = [...this.presence.values()].filter(item => item.customer?.id === userId && item.visible && this.now() - item.at < ACTIVE_MS)
+      .sort((a, b) => b.at - a.at)[0];
+    return latest?.customer;
+  }
   live(surface: AnalyticsScope, page: number, pageSize: number): AnalyticsLive {
     const now = this.now();
     const active = [...this.presence.values()].filter(item => item.visible && now - item.at < ACTIVE_MS && (surface === 'all' || item.surface === surface));
@@ -214,7 +221,7 @@ export class AnalyticsService {
     }
     const rows = [...groups].map(([id, items]) => {
       const latest = items.sort((a, b) => b.at - a.at)[0]!;
-      return { id, label: latest.label || (latest.userId ? `Customer #${latest.userId}` : `Visitor ${latest.visitorId.slice(0, 8)}`), authenticated: Boolean(latest.userId), surface: latest.surface, path: latest.path, device: latest.device, lastSeen: new Date(latest.at).toISOString(), tabs: items.length };
+      return { id, ...(latest.customer ? { userId: latest.customer.id } : {}), label: latest.label || (latest.userId ? `Customer #${latest.userId}` : `Visitor ${latest.visitorId.slice(0, 8)}`), authenticated: Boolean(latest.userId), surface: latest.surface, path: latest.path, device: latest.device, lastSeen: new Date(latest.at).toISOString(), tabs: items.length };
     }).sort((a, b) => Number(b.authenticated) - Number(a.authenticated) || b.lastSeen.localeCompare(a.lastSeen));
     return { generatedAt: new Date(now).toISOString(), activeWindowSeconds: ACTIVE_MS / 1000, visitors: new Set(active.map(i => i.visitorId)).size, customers: new Set(active.flatMap(i => i.userId ? [i.userId] : [])).size, activeTabs: active.length, items: rows.slice((page - 1) * pageSize, page * pageSize), pages: [...paths.values()].map(items => ({ surface: items[0]!.surface, path: items[0]!.path, visitors: new Set(items.map(i => i.visitorId)).size, tabs: items.length })).sort((a, b) => b.visitors - a.visitors).slice(0, 100), total: rows.length, page, pageSize, health: { ...this.health } };
   }

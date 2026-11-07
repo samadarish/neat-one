@@ -1,4 +1,5 @@
 import { Pool, type PoolClient } from 'pg';
+import { randomUUID } from 'node:crypto';
 import type { SupportCreateInput, SupportListQuery, SupportReplyInput, SupportStatus, SupportWelcomeQuery } from '@kineticrouter/portal-contract';
 import { config } from './config.js';
 import {
@@ -80,27 +81,29 @@ export class PostgresSupportStore implements SupportStore {
       [message.id, image.bytes, image.mimeType, image.width, image.height, image.sha256]);
   }
   private async dto(client: PoolClient, actor: SupportActor, ticket: SupportTicketRecord) {
-    const result = await client.query('SELECT count(*) AS unread FROM kr_support_messages WHERE ticket_id=$1 AND sender=$2 AND seq>$3', [ticket.id, actor.admin ? 'customer' : 'admin', actor.admin ? ticket.adminReadSequence : ticket.customerReadSequence]);
-    return publicSupportTicket(actor, ticket, Number(result.rows[0].unread));
+    const result = await client.query("SELECT count(*) FILTER (WHERE sender=$2 AND seq>$3) AS unread, COALESCE(max(seq) FILTER (WHERE sender='admin'),0) AS latest_admin FROM kr_support_messages WHERE ticket_id=$1", [ticket.id, actor.admin ? 'customer' : 'admin', actor.admin ? ticket.adminReadSequence : ticket.customerReadSequence]);
+    return publicSupportTicket(actor, ticket, Number(result.rows[0].unread), Number(result.rows[0].latest_admin));
   }
   async list(actor: SupportActor, input: SupportListQuery) {
     const query = checkedList(input);
     return this.transaction(async client => {
       const values = [actor.admin ? null : actor.id, query.status, query.search];
       const filter = `($1::text IS NULL OR t.owner_id=$1) AND ($2='all' OR t.status=$2)
-        AND ($1::text IS NOT NULL OR (t.data->>'kind') IS DISTINCT FROM 'welcome' OR t.data->>'firstReplyAt' IS NOT NULL)
+        AND ($1::text IS NOT NULL OR (t.data->>'kind') IS DISTINCT FROM 'welcome' OR t.data->>'firstReplyAt' IS NOT NULL
+          OR EXISTS(SELECT 1 FROM kr_support_messages wm WHERE wm.ticket_id=t.id AND wm.sender='admin' AND wm.seq>1))
         AND ($3='' OR position(lower($3) in lower((t.data->>'subject') || CASE WHEN $1::text IS NULL THEN ' '||(t.data->>'ownerLabel')||' '||(t.data->>'ownerEmail')||' '||t.owner_id ELSE '' END))>0)`;
       const totals = await client.query(`SELECT count(*) AS total FROM kr_support_tickets t WHERE ${filter}`, values);
       const result = await client.query(`SELECT t.data,
         (SELECT count(*) FROM kr_support_messages m WHERE m.ticket_id=t.id AND m.sender=$4
-          AND m.seq>(t.data->>$5)::integer) AS unread
+          AND m.seq>(t.data->>$5)::integer) AS unread,
+        (SELECT COALESCE(max(m.seq),0) FROM kr_support_messages m WHERE m.ticket_id=t.id AND m.sender='admin') AS latest_admin
         FROM kr_support_tickets t WHERE ${filter} ORDER BY t.updated_at DESC,t.id DESC LIMIT 30 OFFSET $6`,
       [...values, actor.admin ? 'customer' : 'admin', actor.admin ? 'adminReadSequence' : 'customerReadSequence', (query.page - 1) * 30]);
       const unread = await client.query(`SELECT count(*) AS unread FROM kr_support_messages m
         JOIN kr_support_tickets t ON t.id=m.ticket_id WHERE ($1::text IS NULL OR t.owner_id=$1)
         AND m.sender=$2 AND m.seq>(t.data->>$3)::integer`,
       [actor.admin ? null : actor.id, actor.admin ? 'customer' : 'admin', actor.admin ? 'adminReadSequence' : 'customerReadSequence']);
-      return { items: result.rows.map(row => publicSupportTicket(actor, row.data, Number(row.unread))), total: Number(totals.rows[0].total), unreadCount: Number(unread.rows[0].unread) };
+      return { items: result.rows.map(row => publicSupportTicket(actor, row.data, Number(row.unread), Number(row.latest_admin))), total: Number(totals.rows[0].total), unreadCount: Number(unread.rows[0].unread) };
     });
   }
   async detail(actor: SupportActor, id: string, before?: number) {
@@ -164,6 +167,19 @@ export class PostgresSupportStore implements SupportStore {
       const first = await client.query('SELECT data FROM kr_support_messages WHERE ticket_id=$1 AND seq=1', [existing.id]);
       if (!first.rows[0]) throw supportUnavailable();
       return { ticket: await this.dto(client, actor, existing), message: publicSupportMessage(first.rows[0].data), created: false, ownerId: actor.id };
+    });
+  }
+  async openChat(actor: SupportActor, customer: SupportActor) {
+    if (!actor.admin || customer.admin) throw supportForbidden();
+    return this.transaction(async client => {
+      // Serialize select-or-create even when this owner has no existing row to lock.
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,741029121))', [customer.id]);
+      const result = await client.query(`SELECT data FROM kr_support_tickets WHERE owner_id=$1 AND status='open'
+        ORDER BY CASE WHEN data->>'kind'='welcome' THEN 1 ELSE 0 END,updated_at DESC,id DESC LIMIT 1 FOR UPDATE`, [customer.id]);
+      if (result.rows[0]) return { ticket: await this.dto(client, actor, result.rows[0].data), created: false };
+      const ticket = newSupportTicket(customer, { clientTicketId: randomUUID(), clientMessageId: randomUUID(), subject: `Hi ${customer.email.split('@')[0] || customer.label}`.slice(0, 160), message: '' });
+      await client.query('INSERT INTO kr_support_tickets(id,owner_id,status,updated_at,data) VALUES($1,$2,$3,$4,$5)', [ticket.id, ticket.ownerId, ticket.status, ticket.updatedAt, ticket]);
+      return { ticket: await this.dto(client, actor, ticket), created: true };
     });
   }
   async viewWelcome(actor: SupportActor) {

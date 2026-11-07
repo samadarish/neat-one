@@ -1607,5 +1607,22 @@
   "{0} available for this key": "{0} tersedia untuk kunci ini",
   "{0} enabled overall": "{0} diaktifkan secara keseluruhan",
   "Deprecated": "Tidak direkomendasikan",
-  "Unknown model lifecycle: {0}": "Status siklus hidup model tidak dikenal: {0}"
+  "Unknown model lifecycle: {0}": "Status siklus hidup model tidak dikenal: {0}",
+  "Chat": "Chat",
+  "Chat with {0}": "Chat dengan {0}",
+  "Choose a company": "Pilih perusahaan",
+  "Choose a company and connect with the OpenAI-compatible API.": "Pilih perusahaan dan hubungkan dengan API yang kompatibel dengan OpenAI.",
+  "Companies": "Perusahaan",
+  "Company integration": "Integrasi perusahaan",
+  "Concurrency": "Permintaan bersamaan",
+  "Hi {0}": "Hi {0}",
+  "Manage your identity and sign-in credentials.": "Kelola identitas dan kredensial masuk Anda.",
+  "No messages yet.": "Belum ada pesan.",
+  "OpenAI-compatible API": "API yang kompatibel dengan OpenAI",
+  "Opening…": "Membuka…",
+  "Please wait a moment and try again.": "Tunggu sebentar dan coba lagi.",
+  "Read by customer": "Dibaca oleh pelanggan",
+  "Sent to customer": "Dikirim ke pelanggan",
+  "Start the conversation by sending a message.": "Mulai percakapan dengan mengirim pesan.",
+  "This customer is no longer online. Refresh Analytics and try again.": "Pelanggan ini sudah tidak online. Muat ulang Analytics dan coba lagi."
 }

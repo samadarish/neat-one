@@ -15,6 +15,7 @@ export interface SupportStore {
   list(actor: SupportActor, query: SupportListQuery): Promise<SupportTicketPage>;
   detail(actor: SupportActor, id: string, before?: number): Promise<SupportDetail>;
   create(actor: SupportActor, input: SupportCreateInput, image?: SupportImageRecord): Promise<SupportWriteResult>;
+  openChat(actor: SupportActor, customer: SupportActor): Promise<{ ticket: SupportTicket; created: boolean }>;
   ensureWelcome(actor: SupportActor): Promise<SupportWriteResult>;
   viewWelcome(actor: SupportActor): Promise<{ ticketId: string; changed: boolean }>;
   welcomeList(actor: SupportActor, query: SupportWelcomeQuery): Promise<SupportWelcomePage>;
@@ -84,7 +85,7 @@ export function newSupportTicket(actor: SupportActor, input: SupportCreateInput)
   return {
     id: input.clientTicketId, ownerId: actor.id, ownerLabel: actor.label, ownerEmail: actor.email,
     subject: input.subject, preferredLanguage: input.preferredLanguage ?? 'en', status: 'open', createdAt: now, updatedAt: now,
-    lastMessage: '', lastSender: 'customer', messageCount: 0,
+    lastMessage: '', lastSender: null, messageCount: 0,
     customerReadSequence: 0, customerReadAt: null, adminReadSequence: 0,
   };
 }
@@ -129,7 +130,7 @@ export function checkSupportReplay(actor: SupportActor, message: SupportMessageR
 export function publicSupportMessage(message: SupportMessageRecord): SupportMessage {
   return { id: message.id, ticketId: message.ticketId, sequence: message.sequence, sender: message.sender, body: message.body, createdAt: message.createdAt, ...(message.image ? { image: { ...message.image } } : {}), ...(message.kind === 'welcome' ? { kind: 'welcome' as const } : {}) };
 }
-export function publicSupportTicket(actor: SupportActor, ticket: SupportTicketRecord, unreadCount: number): SupportTicket {
+export function publicSupportTicket(actor: SupportActor, ticket: SupportTicketRecord, unreadCount: number, latestAdminMessageSequence = 0): SupportTicket {
   return {
     id: ticket.id, subject: ticket.subject, preferredLanguage: ticket.preferredLanguage ?? 'en', status: ticket.status, createdAt: ticket.createdAt,
     updatedAt: ticket.updatedAt, lastMessage: ticket.lastMessage, lastSender: ticket.lastSender,
@@ -137,7 +138,7 @@ export function publicSupportTicket(actor: SupportActor, ticket: SupportTicketRe
     ...(ticket.kind === 'welcome' ? { kind: 'welcome' as const } : {}),
     ...(actor.admin ? {
       ownerId: ticket.ownerId, ownerLabel: ticket.ownerLabel, ownerEmail: ticket.ownerEmail,
-      customerReadSequence: ticket.customerReadSequence, customerReadAt: ticket.customerReadAt,
+      customerReadSequence: ticket.customerReadSequence, customerReadAt: ticket.customerReadAt, latestAdminMessageSequence,
     } : {}),
   };
 }
@@ -166,12 +167,12 @@ export class MemorySupportStore implements SupportStore {
     const cursor = actor.admin ? ticket.adminReadSequence : ticket.customerReadSequence;
     const sender = actor.admin ? 'customer' : 'admin';
     const unread = this.messages.get(ticket.id)!.filter(message => message.sequence > cursor && message.sender === sender).length;
-    return publicSupportTicket(actor, ticket, unread);
+    return publicSupportTicket(actor, ticket, unread, this.messages.get(ticket.id)!.reduce((last, message) => message.sender === 'admin' ? Math.max(last, message.sequence) : last, 0));
   }
   async list(actor: SupportActor, input: SupportListQuery) {
     const query = checkedList(input);
     const visible = [...this.tickets.values()].filter(ticket => actor.admin || ticket.ownerId === actor.id);
-    const matching = visible.filter(ticket => (!actor.admin || ticket.kind !== 'welcome' || Boolean(ticket.firstReplyAt))
+    const matching = visible.filter(ticket => (!actor.admin || ticket.kind !== 'welcome' || Boolean(ticket.firstReplyAt) || this.messages.get(ticket.id)!.some(message => message.sender === 'admin' && message.kind !== 'welcome'))
       && (query.status === 'all' || ticket.status === query.status)
       && `${ticket.subject} ${actor.admin ? `${ticket.ownerLabel} ${ticket.ownerEmail} ${ticket.ownerId}` : ''}`.toLowerCase().includes(query.search.toLowerCase()))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id));
@@ -190,7 +191,7 @@ export class MemorySupportStore implements SupportStore {
     const input = checkedCreate(actor, raw, image);
     if (this.tickets.has(input.clientTicketId)) {
       const ticket = this.get(actor, input.clientTicketId), first = this.messages.get(ticket.id)![0]!;
-      if (ticket.subject !== input.subject || (ticket.preferredLanguage ?? 'en') !== input.preferredLanguage
+      if (!first || ticket.subject !== input.subject || (ticket.preferredLanguage ?? 'en') !== input.preferredLanguage
         || first.clientMessageId !== input.clientMessageId) throw supportConflict();
       checkSupportReplay(actor, first, input, image);
       return { ticket: this.dto(actor, ticket), message: publicSupportMessage(first), created: false, ownerId: ticket.ownerId };
@@ -207,6 +208,15 @@ export class MemorySupportStore implements SupportStore {
     const { ticket, message } = newSupportWelcome(actor);
     this.tickets.set(ticket.id, ticket); this.messages.set(ticket.id, [message]);
     return { ticket: this.dto(actor, ticket), message: publicSupportMessage(message), created: true, ownerId: actor.id };
+  }
+  async openChat(actor: SupportActor, customer: SupportActor) {
+    if (!actor.admin || customer.admin) throw supportForbidden();
+    const existing = [...this.tickets.values()].filter(ticket => ticket.ownerId === customer.id && ticket.status === 'open')
+      .sort((a, b) => Number(a.kind === 'welcome') - Number(b.kind === 'welcome') || b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id))[0];
+    if (existing) return { ticket: this.dto(actor, existing), created: false };
+    const ticket = newSupportTicket(customer, { clientTicketId: randomUUID(), clientMessageId: randomUUID(), subject: `Hi ${customer.email.split('@')[0] || customer.label}`.slice(0, 160), message: '' });
+    this.tickets.set(ticket.id, ticket); this.messages.set(ticket.id, []);
+    return { ticket: this.dto(actor, ticket), created: true };
   }
   async viewWelcome(actor: SupportActor) {
     if (actor.admin) throw supportForbidden();

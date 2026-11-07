@@ -1600,5 +1600,22 @@
   "{0} available for this key": "{0} available for this key",
   "{0} enabled overall": "{0} enabled overall",
   "Deprecated": "Deprecated",
-  "Unknown model lifecycle: {0}": "Unknown model lifecycle: {0}"
+  "Unknown model lifecycle: {0}": "Unknown model lifecycle: {0}",
+  "Chat": "Chat",
+  "Chat with {0}": "Chat with {0}",
+  "Choose a company": "Choose a company",
+  "Choose a company and connect with the OpenAI-compatible API.": "Choose a company and connect with the OpenAI-compatible API.",
+  "Companies": "Companies",
+  "Company integration": "Company integration",
+  "Concurrency": "Concurrency",
+  "Hi {0}": "Hi {0}",
+  "Manage your identity and sign-in credentials.": "Manage your identity and sign-in credentials.",
+  "No messages yet.": "No messages yet.",
+  "OpenAI-compatible API": "OpenAI-compatible API",
+  "Opening…": "Opening…",
+  "Please wait a moment and try again.": "Please wait a moment and try again.",
+  "Read by customer": "Read by customer",
+  "Sent to customer": "Sent to customer",
+  "Start the conversation by sending a message.": "Start the conversation by sending a message.",
+  "This customer is no longer online. Refresh Analytics and try again.": "This customer is no longer online. Refresh Analytics and try again."
 }

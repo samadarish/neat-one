@@ -1607,5 +1607,22 @@
   "{0} available for this key": "이 키로 사용 가능: {0}",
   "{0} enabled overall": "전체 활성화: {0}",
   "Deprecated": "사용 중단 예정",
-  "Unknown model lifecycle: {0}": "알 수 없는 모델 수명 주기 상태: {0}"
+  "Unknown model lifecycle: {0}": "알 수 없는 모델 수명 주기 상태: {0}",
+  "Chat": "채팅",
+  "Chat with {0}": "{0}님과 채팅",
+  "Choose a company": "회사 선택",
+  "Choose a company and connect with the OpenAI-compatible API.": "회사를 선택하고 OpenAI 호환 API로 연결하세요.",
+  "Companies": "회사",
+  "Company integration": "회사별 연동",
+  "Concurrency": "동시 요청 수",
+  "Hi {0}": "Hi {0}",
+  "Manage your identity and sign-in credentials.": "프로필과 로그인 정보를 관리하세요.",
+  "No messages yet.": "아직 메시지가 없습니다.",
+  "OpenAI-compatible API": "OpenAI 호환 API",
+  "Opening…": "여는 중…",
+  "Please wait a moment and try again.": "잠시 후 다시 시도하세요.",
+  "Read by customer": "고객이 읽음",
+  "Sent to customer": "고객에게 전송됨",
+  "Start the conversation by sending a message.": "메시지를 보내 대화를 시작하세요.",
+  "This customer is no longer online. Refresh Analytics and try again.": "이 고객은 현재 오프라인입니다. Analytics를 새로고침하고 다시 시도하세요."
 }

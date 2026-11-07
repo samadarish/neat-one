@@ -22,7 +22,8 @@ export async function consumeSupportStream(body: ReadableStream<Uint8Array>, onE
         if (!line) {
           if (data.length) {
             const event = JSON.parse(data.join('\n')) as SupportEvent;
-            if (!event || !['ready', 'message', 'tickets', 'read', 'presence'].includes(event.type)) throw new Error('Invalid support event.');
+            if (!event || !['ready', 'message', 'tickets', 'read', 'presence', 'notification-preferences'].includes(event.type)) throw new Error('Invalid support event.');
+            if ((event.type === 'notification-preferences' || event.preferences !== undefined) && (!event.preferences || typeof event.preferences.sound !== 'boolean' || typeof event.preferences.initialized !== 'boolean')) throw new Error('Invalid notification preferences.');
             if (event.type === 'message' && (typeof event.message?.id !== 'string' || !event.message.id || typeof event.message.ticketId !== 'string' || !event.message.ticketId || typeof event.message.body !== 'string' || !['admin', 'customer'].includes(event.message.sender))) throw new Error('Invalid support message.');
             onEvent(event);
           }

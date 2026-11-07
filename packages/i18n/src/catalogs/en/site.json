@@ -746,5 +746,7 @@
   "© 2026 {0}. All rights reserved.": "© 2026 {0}. All rights reserved.",
   "· account testing required": "· account testing required",
   "“kineticRouter,” “we,” and “us” mean kineticRouter. “Services” means the kineticRouter website, API gateway, console, documentation, and related offerings. “Content” includes prompts, files, inputs, and AI-generated outputs.": "“kineticRouter,” “we,” and “us” mean kineticRouter. “Services” means the kineticRouter website, API gateway, console, documentation, and related offerings. “Content” includes prompts, files, inputs, and AI-generated outputs.",
-  "Discounts vary by provider.": "Discounts vary by provider."
+  "Discounts vary by provider.": "Discounts vary by provider.",
+  "Activate message sounds on this page.": "Activate message sounds on this page.",
+  "Enable sound": "Enable sound"
 }

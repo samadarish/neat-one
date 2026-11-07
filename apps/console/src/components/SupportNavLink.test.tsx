@@ -21,7 +21,7 @@ describe('support navigation presence', () => {
     expect(html).toContain('aria-label="Support is Online, 112 unread messages"');
     expect(html).toContain('title="Support is Online"');
     expect(html).toContain('>99+</span>');
-    expect(html).toContain('class="support-nav-dot" aria-hidden="true"');
+    expect(html).toContain('support-nav-bubble');
   });
 
   it.each(['away', 'offline'] as const)('announces %s without showing an online state', status => {
@@ -43,10 +43,11 @@ describe('support navigation presence', () => {
     const html = renderLink({ unreadCount: 1 });
     expect(html).toContain('support-header-link support-nav-online active');
     expect(html).toContain('aria-label="Support is Online, 1 unread message"');
-    expect(html).toContain('class="support-nav-dot"');
+    expect(html).toContain('support-nav-glyph');
     expect(html).toContain('class="support-header-badge" aria-hidden="true">1</span>');
-    expect(html.match(/<svg/g)).toHaveLength(1);
+    expect(html.match(/<svg/g)).toHaveLength(2);
     expect(html).toContain('class="support-header-label" aria-hidden="true">Support</span>');
+    expect(html.indexOf('support-header-label')).toBeLessThan(html.indexOf('support-nav-icon'));
     expect(html).not.toContain('support-mobile-link');
   });
 });

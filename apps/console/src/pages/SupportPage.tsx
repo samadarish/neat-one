@@ -102,6 +102,10 @@ export function supportVisibleTickets(items: SupportTicket[], selected?: Support
     .filter(ticket => filter === 'all' || ticket.status === filter);
 }
 
+export function SupportReceipt({ seen }: { seen: boolean }) {
+  return <span className={`support-receipt${seen ? ' support-seen' : ''}`} role="img" aria-label={seen ? 'Read by customer' : 'Sent to customer'} title={seen ? 'Read by customer' : 'Sent to customer'}>{seen ? <CheckCheck size={14} aria-hidden="true" /> : <Check size={14} aria-hidden="true" />}</span>;
+}
+
 export const SupportMessageBubble = memo(function SupportMessageBubble({ message, admin, customerReadSequence = 0, showAuthor = true, customerLabel = 'Customer', conversationVisible = false }: {
   message: SupportMessage; admin: boolean; customerReadSequence?: number; showAuthor?: boolean; customerLabel?: string; conversationVisible?: boolean;
 }) {
@@ -113,7 +117,7 @@ export const SupportMessageBubble = memo(function SupportMessageBubble({ message
     <span className={showAuthor ? 'support-message-author' : 'support-visually-hidden'}>{own ? 'You' : message.sender === 'admin' ? 'kineticRouter Support' : customerLabel}</span>
     <div ref={bubbleRef} className={`support-message-bubble ${message.image ? 'support-message-with-image' : ''}`}>{message.image && <SupportMessageImage image={message.image} />}{message.kind === 'welcome' ? <WelcomeMessageContent body={message.body} /> : message.body && <SupportMessageText body={message.body} />}</div>
     {!admin && message.kind === 'welcome' && <WelcomeSeenTracker bubbleRef={bubbleRef} ticketId={message.ticketId} messageId={message.id} visible={conversationVisible} />}
-    <div className="support-message-meta"><time dateTime={message.createdAt} title={timestamp} aria-label={timestamp}>{messageTime.format(new Date(message.createdAt))}</time>{admin && own && <span className={seen ? 'support-seen' : ''}>{seen ? <CheckCheck size={13} /> : <Check size={13} />}{seen ? 'Seen' : 'Sent'}</span>}</div>
+    <div className="support-message-meta"><time dateTime={message.createdAt} title={timestamp} aria-label={timestamp}>{messageTime.format(new Date(message.createdAt))}</time>{admin && own && <SupportReceipt seen={seen} />}</div>
   </li>;
 });
 
@@ -202,6 +206,7 @@ export function SupportPage({ admin = false }: { admin?: boolean }) {
           {visibleTickets.length > 0 && <ul className="support-ticket-list">{visibleTickets.map(ticket => {
             const active = selected === ticket.id;
             const owner = ticket.ownerLabel || ticket.ownerEmail || 'Customer';
+            const latestAdmin = ticket.latestAdminMessageSequence ?? (ticket.lastSender === 'admin' ? ticket.messageCount : 0);
             return <li key={ticket.id} className={`support-ticket-row${active ? ' support-ticket-active' : ''}`}>
               <button type="button" className="support-ticket" aria-current={active ? 'page' : undefined} aria-describedby={`support-ticket-status-${ticket.id} support-ticket-count-${ticket.id}${ticket.unreadCount > 0 ? ` support-ticket-unread-${ticket.id}` : ''}`} onClick={() => openTicket(ticket.id)}>
                 <span className="support-ticket-top"><OriginalText><strong>{ticket.subject}</strong></OriginalText><time dateTime={ticket.updatedAt} title={stamp(ticket.updatedAt)}>{stamp(ticket.updatedAt, true)}</time></span>
@@ -211,6 +216,7 @@ export function SupportPage({ admin = false }: { admin?: boolean }) {
               <div className="support-ticket-footer">
                 <span id={`support-ticket-status-${ticket.id}`} className={`support-ticket-status support-ticket-status-${ticket.status}`}>{ticket.status === 'resolved' ? <CircleCheck size={12} /> : <MessageCircle size={12} />}{ticket.status === 'resolved' ? 'Resolved' : 'Open'}</span>
                 <div className="support-ticket-footer-actions">
+                  {admin && latestAdmin > 0 && <SupportReceipt seen={latestAdmin <= (ticket.customerReadSequence ?? 0)} />}
                   <span id={`support-ticket-count-${ticket.id}`} className="support-ticket-count" aria-label={`${ticket.messageCount} ${ticket.messageCount === 1 ? 'message' : 'messages'}`} title={`${ticket.messageCount} ${ticket.messageCount === 1 ? 'message' : 'messages'}`}><MessagesSquare size={12} aria-hidden="true" />{ticket.messageCount}</span>
                   {ticket.unreadCount > 0 && <span id={`support-ticket-unread-${ticket.id}`} className="support-unread" aria-label={`${ticket.unreadCount} unread messages`}>{ticket.unreadCount > 99 ? '99+' : ticket.unreadCount}</span>}
                   {active && admin && <Button variant="ghost" disabled={status.isPending && status.variables.ticketId === ticket.id} onClick={() => status.mutate({ ticketId: ticket.id, status: ticket.status === 'resolved' ? 'open' : 'resolved' })}>{ticket.status === 'resolved' ? <RotateCcw size={14} /> : <CircleCheck size={14} />}{status.isPending && status.variables.ticketId === ticket.id ? 'Updating…' : ticket.status === 'resolved' ? 'Reopen' : 'Resolve'}</Button>}
@@ -275,6 +281,9 @@ function NewTicket({ open, returnFocusRef, draftKey, onBack, onCreated }: { open
 }
 
 function TicketConversation({ admin, ticketId, draftKey, detail, visible }: { admin: boolean; ticketId: string; draftKey: string; detail: UseQueryResult<SupportDetail, Error>; visible: boolean }) {
+  const [params] = useSearchParams();
+  const composeRequested = params.get('compose') === '1';
+  const initialFocusDone = useRef(false);
   const prefix = admin ? '/admin/support' : '/support';
   const customerReadOnly = !admin && detail.data?.ticket.status === 'resolved';
   const client = useQueryClient();
@@ -282,6 +291,11 @@ function TicketConversation({ admin, ticketId, draftKey, detail, visible }: { ad
   const queryKey = ['support', 'detail', admin, ticketId];
   const [draft, setDraft] = useState(() => readDraft(draftKey));
   const textarea = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (composeRequested && detail.isSuccess && visible && !initialFocusDone.current) {
+      initialFocusDone.current = true; textarea.current?.focus({ preventScroll: true });
+    }
+  }, [composeRequested, detail.isSuccess, visible]);
   const sending = useRef(false);
   const attachment = useSupportImageDraft(draftKey, String(user?.id ?? ''), () => {
     const next = { ...draft, clientMessageId: crypto.randomUUID() };
@@ -433,6 +447,7 @@ function TicketConversation({ admin, ticketId, draftKey, detail, visible }: { ad
     <div className="support-message-area"><div className="support-message-scroll" ref={scroller} tabIndex={0} aria-label="Message history" onScroll={() => { const node = scroller.current; if (node) { nearBottom.current = node.scrollHeight - node.scrollTop - node.clientHeight < 90; if (nearBottom.current) setNewMessages(false); } }}>
       {nextBefore != null && <div className="support-earlier"><Button variant="ghost" disabled={loadingOlder} onClick={() => void loadEarlier()}>{loadingOlder ? 'Loading…' : 'Load earlier messages'}</Button></div>}
       {olderError && <p className="support-notice support-notice-error" role="alert">{olderError} <button type="button" onClick={() => void loadEarlier()}>Try again</button></p>}
+      {!messages.length && <p className="support-empty-conversation">{admin ? 'Start the conversation by sending a message.' : 'No messages yet.'}</p>}
       <ol className="support-messages" aria-label="Messages">{supportThreadEntries(messages).map(({ message, startsDay, startsGroup }) => <Fragment key={message.id}>
         {startsDay && <li className="support-date-divider"><time dateTime={message.createdAt}>{messageDay.format(new Date(message.createdAt))}</time></li>}
         <SupportMessageBubble message={message} admin={admin} customerReadSequence={ticket.customerReadSequence} showAuthor={startsGroup} customerLabel={ticket.ownerLabel || ticket.ownerEmail || 'Customer'} conversationVisible={visible} />

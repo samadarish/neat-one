@@ -196,3 +196,6 @@
   .support-ticket { padding:9px 11px 3px; }
   .support-ticket-footer { padding-inline:11px; }
 }
+.support-receipt { display:inline-flex; align-items:center; flex:none; color:var(--muted-foreground); }
+.support-receipt.support-seen { color:var(--primary); }
+.support-empty-conversation { margin:28px auto; padding:0 16px; color:var(--muted-foreground); text-align:center; font-size:13px; }

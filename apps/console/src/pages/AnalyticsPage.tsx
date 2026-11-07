@@ -1,10 +1,11 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, ArrowDownToLine, ArrowUpRight, Clock3, Eye, Globe2, MousePointer2, RefreshCw, Users, Zap } from 'lucide-react';
-import type { AnalyticsAcquisition, AnalyticsActions, AnalyticsBreakdown, AnalyticsLive, AnalyticsOverview, AnalyticsPages, AnalyticsPerformance, AnalyticsScope, PortalConfig } from '@kineticrouter/portal-contract';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
+import { Activity, ArrowDownToLine, ArrowUpRight, Clock3, Eye, Globe2, MessageSquare, MousePointer2, RefreshCw, Users, Zap } from 'lucide-react';
+import type { AnalyticsAcquisition, AnalyticsActions, AnalyticsBreakdown, AnalyticsLive, AnalyticsOverview, AnalyticsPages, AnalyticsPerformance, AnalyticsScope, PortalConfig, SupportTicket } from '@kineticrouter/portal-contract';
 import { Badge, Button, Card, EmptyState, ErrorState, LoadingState, PageHeader, StatCard } from '../components/Ui';
 import UsageDateRangePicker, { getUsagePresetRange } from '../components/UsageDateRangePicker';
-import { portalApi, PortalApiError, queryString } from '../lib/api';
+import { jsonBody, portalApi, PortalApiError, queryString } from '../lib/api';
 import { csvCell } from '../lib/csv';
 
 const AnalyticsTrend = lazy(() => import('../components/AnalyticsTrend'));
@@ -18,6 +19,11 @@ const delta = (current: number, previous: number, available: boolean) => !availa
 
 export function AnalyticsPage() {
   const client = useQueryClient();
+  const navigate = useNavigate();
+  const chat = useMutation({
+    mutationFn: (userId: string) => portalApi<{ ticket: SupportTicket; created: boolean }>(`/admin/support/customers/${encodeURIComponent(userId)}/chat`, { method: 'POST', ...jsonBody({}) }),
+    onSuccess: result => { void client.invalidateQueries({ queryKey: ['support'] }); navigate(`/admin/support?ticket=${encodeURIComponent(result.ticket.id)}&compose=1`); },
+  });
   const [tab, setTab] = useState<Tab>('live');
   const [surface, setSurface] = useState<AnalyticsScope>('all');
   const [range, setRange] = useState(() => getUsagePresetRange('last-7-days'));
@@ -110,7 +116,7 @@ export function AnalyticsPage() {
         {tab === 'live' && live.data && <>
           <div className="stats-grid compact"><StatCard label="Active visitors" value={number(live.data.visitors)} helper="Distinct browsers" icon={<Users size={19} />} /><StatCard label="Signed-in customers" value={number(live.data.customers)} helper="Across tabs and devices" icon={<Activity size={19} />} /><StatCard label="Active tabs" value={number(live.data.activeTabs)} helper="Visible pages" icon={<Eye size={19} />} /><StatCard label="Pages active now" value={number(live.data.pages.length)} helper="Website and console" icon={<Globe2 size={19} />} /></div>
           {!live.data.health.storageAvailable && <p className="analytics-notice" role="status">Historical storage is unavailable. Live activity can still update.</p>}
-          <TableCard title="People online" subtitle="Customers appear once, on their most recently visible page." empty={!live.data.total} emptyText="New visitors will appear here as they browse."><table className="data-table"><thead><tr><th>Visitor</th><th>Current page</th><th>Device</th><th>Tabs</th><th>Last seen</th></tr></thead><tbody>{live.data.items.map(item => <tr key={item.id}><td><span className="analytics-person"><span translate="no" className={`analytics-avatar ${item.authenticated ? 'identified' : ''}`}>{item.authenticated ? item.label.slice(0, 1).toUpperCase() : <Users size={15} />}</span><span><span translate="no">{item.label}</span><small>{item.authenticated ? 'Signed-in customer' : 'Anonymous visitor'}</small></span></span></td><td><PageLabel surface={item.surface} path={item.path} /></td><td>{item.device}</td><td>{item.tabs}</td><td>{timeFormat.format(new Date(item.lastSeen))}</td></tr>)}</tbody></table><Pagination page={page} total={live.data.total} pageSize={25} setPage={setPage} /></TableCard>
+          <TableCard title="People online" subtitle="Customers appear once, on their most recently visible page." empty={!live.data.total} emptyText="New visitors will appear here as they browse."><table className="data-table"><thead><tr><th>Visitor</th><th>Current page</th><th>Device</th><th>Tabs</th><th>Last seen</th><th>Chat</th></tr></thead><tbody>{live.data.items.map(item => <tr key={item.id}><td><span className="analytics-person"><span translate="no" className={`analytics-avatar ${item.authenticated ? 'identified' : ''}`}>{item.authenticated ? item.label.slice(0, 1).toUpperCase() : <Users size={15} />}</span><span><span translate="no">{item.label}</span><small>{item.authenticated ? 'Signed-in customer' : 'Anonymous visitor'}</small></span></span></td><td><PageLabel surface={item.surface} path={item.path} /></td><td>{item.device}</td><td>{item.tabs}</td><td>{timeFormat.format(new Date(item.lastSeen))}</td><td>{item.authenticated && item.userId && <div className="analytics-chat-action"><Button variant="secondary" disabled={chat.isPending} onClick={() => chat.mutate(item.userId!)} aria-label={`Chat with ${item.label}`}><MessageSquare size={15} />{chat.isPending && chat.variables === item.userId ? 'Opening\u2026' : 'Chat'}</Button>{chat.error && chat.variables === item.userId && <span role="alert">{chat.error.message}</span>}</div>}</td></tr>)}</tbody></table><Pagination page={page} total={live.data.total} pageSize={25} setPage={setPage} /></TableCard>
           <div className="analytics-grid"><TableCard title="Busiest pages right now" empty={!live.data.pages.length} emptyText="Active pages will appear as visitors arrive."><table className="data-table"><thead><tr><th>Page</th><th>Visitors</th><th>Tabs</th></tr></thead><tbody>{live.data.pages.slice(0, 10).map(item => <tr key={`${item.surface}:${item.path}`}><td><PageLabel surface={item.surface} path={item.path} /></td><td>{item.visitors}</td><td>{item.tabs}</td></tr>)}</tbody></table></TableCard><Card className="analytics-health"><div className="card-heading"><h2>Collection health</h2><Badge tone={live.data.health.storageAvailable ? 'success' : 'warning'}>{live.data.health.storageAvailable ? 'Collection ready' : 'Storage unavailable'}</Badge></div><dl><div><dt>Accepted observations</dt><dd>{number(live.data.health.collected)}</dd></div><div><dt>Rejected requests</dt><dd>{number(live.data.health.rejected)}</dd></div><div><dt>Uncommitted observations</dt><dd>{number(live.data.health.dropped)}</dd></div></dl><p>Administrator visits and known bots are excluded. Browser privacy signals do not disable collection. Counts are since the backend last started.</p></Card></div>
         </>}
         {tab === 'traffic' && overview.data && <>

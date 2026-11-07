@@ -3,16 +3,20 @@ import { consumeSupportStream } from './support-stream-client.js';
 import { scheduleSupportWelcome } from './support-welcome-client.js';
 
 export { consumeSupportStream, clearSupportDrafts } from './support-stream-client.js';
+export { SupportAudio, SupportAudioBlockedError } from './support-audio.js';
+export { claimSupportAlert, isIncomingSupportMessage, readSupportPreferences, supportPreferenceKey, SUPPORT_SOUND_URL } from './support-alerts.js';
+export { SupportSoundController } from './support-sound-client.js';
 export { SUPPORT_WELCOME_DELAY_MS, scheduleSupportWelcome } from './support-welcome-client.js';
 export const SUPPORT_REPLY_NOTICE_MS = 6_500;
 
 /** A single account-scoped listener. Showing a notice never marks a chat read. */
-export function startSupportNotifications({ origin, csrfToken, receive, clear, unauthorized, browser = window, page = document, fetchImpl = fetch }: {
+export function startSupportNotifications({ origin, csrfToken, receive, clear, unauthorized, preferences, browser = window, page = document, fetchImpl = fetch }: {
   origin: string;
   csrfToken: string;
   receive(message: SupportMessage, welcome: boolean): void;
   clear(): void;
   unauthorized(): void;
+  preferences?(value: import('./support.js').SupportNotificationPreferences): void;
   browser?: Pick<Window, 'addEventListener' | 'removeEventListener'>;
   page?: Pick<Document, 'visibilityState' | 'hasFocus' | 'addEventListener' | 'removeEventListener'>;
   fetchImpl?: typeof fetch;
@@ -78,6 +82,7 @@ export function startSupportNotifications({ origin, csrfToken, receive, clear, u
         if (!response.ok || !response.body) throw new Error('Support is unavailable.');
         await consumeSupportStream(response.body, event => {
           if (stopped) return;
+          if ((event.type === 'ready' || event.type === 'notification-preferences') && event.preferences) preferences?.(event.preferences);
           if (event.type === 'ready') { connected = true; failures = 0; refresh(); }
           if (event.type === 'message' && event.message && event.message.kind !== 'welcome') alert(event.message, false);
         }, connection.signal);

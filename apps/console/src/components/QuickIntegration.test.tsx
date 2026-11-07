@@ -3,7 +3,8 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { measureApiLatency } from '../lib/api-latency';
-import { publicModelChoices, defaultProviderModel } from '@kineticrouter/platform-config/models';
+import { defaultProviderModel } from '@kineticrouter/platform-config/models';
+import { activeProviderIds, getProviderDisplayStatus } from '@kineticrouter/platform-config/providers';
 import { QuickIntegration } from './QuickIntegration';
 
 vi.mock('../lib/api-latency', () => ({ measureApiLatency: vi.fn() }));
@@ -22,18 +23,11 @@ function element<T extends Element>(selector: string): T {
 async function click(selector: string) {
   await act(async () => element<HTMLElement>(selector).click());
 }
-async function selectModel(id: string) {
+async function selectProvider(id: string) {
   await click('.integration-model-trigger');
-  const option = Array.from(host.querySelectorAll<HTMLElement>('[role="option"]')).find((item) => item.textContent?.includes(id));
+  const option = Array.from(host.querySelectorAll<HTMLElement>('[role="option"]')).find(item => item.textContent === getProviderDisplayStatus(id).label);
   expect(option, id).toBeTruthy();
   await act(async () => option!.click());
-}
-async function searchModels(value: string) {
-  const input = element<HTMLInputElement>('[role="combobox"]');
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
 }
 function code() { return element<HTMLElement>('.integration-code').textContent!; }
 function deferred<T>() {
@@ -63,33 +57,18 @@ afterEach(async () => {
 });
 
 describe('dashboard quick integration', () => {
-  it('offers all 38 models grouped by company with provider icons', async () => {
-    expect(code()).toContain('openai/gpt-6-astra');
+  it('offers each active company once and uses its default example without changing URLs', async () => {
+    expect(code()).toContain(defaultProviderModel('openai').id);
     await click('.integration-model-trigger');
-    expect(host.querySelectorAll('[role="option"]')).toHaveLength(38);
-    expect(host.querySelectorAll('[role="group"][aria-labelledby]')).toHaveLength(8);
-    expect(host.querySelectorAll('.integration-model-group [data-provider-icon="unknown"]')).toHaveLength(0);
-    await act(async () => element('[role="combobox"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
-    for (const model of publicModelChoices.filter((item, index, all) => all.findIndex((other) => other.provider === item.provider) === index)) {
-      await selectModel(model.id);
-      expect(code()).toContain(model.id);
+    expect(host.querySelectorAll('[role="option"]')).toHaveLength(activeProviderIds.length);
+    expect(host.querySelectorAll('[role="group"][aria-labelledby]')).toHaveLength(0);
+    expect(element('.integration-model-trigger').textContent).not.toContain('gpt-');
+    await act(async () => element('[role="listbox"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    for (const provider of activeProviderIds) {
+      await selectProvider(provider);
+      expect(code()).toContain(defaultProviderModel(provider).id);
       expect(code()).toContain('https://api.kineticrouter.com/v1');
     }
-  });
-
-  it('marks the deprecated Kimi model in its option and selected state without disabling it', async () => {
-    await click('.integration-model-trigger');
-    const option = Array.from(host.querySelectorAll<HTMLElement>('[role="option"]')).find((item) => item.textContent?.includes('moonshot/kimi-k2.7-code'))!;
-    expect(option.querySelector('.model-deprecated')?.textContent).toBe('Deprecated');
-    await act(async () => option.click());
-    expect(element('.integration-model-trigger .model-deprecated').textContent).toBe('Deprecated');
-    expect(element('.integration-model-trigger').textContent).not.toContain('Available');
-    expect(code()).toContain('moonshot/kimi-k2.7-code');
-    await selectModel('moonshot/kimi-k3.1-pro');
-    expect(host.querySelector('.integration-model-trigger .model-deprecated')).toBeNull();
-    expect(code()).toContain('moonshot/kimi-k3.1-pro');
-    await selectModel('zhipu/glm-5.3-flash');
-    expect(code()).toContain('zhipu/glm-5.3-flash');
   });
 
   it('updates all code formats and retains the selected route across provider changes', async () => {
@@ -99,7 +78,7 @@ describe('dashboard quick integration', () => {
       expect(code()).toContain('https://cdn-api.kineticrouter.com/v1');
       expect(code()).not.toContain('https://api.kineticrouter.com/v1');
     }
-    await selectModel(defaultProviderModel('zhipu').id);
+    await selectProvider('zhipu');
     expect(code()).toContain('zhipu/glm-5.3');
     expect(element('[aria-label="Use Cloudflare CDN"]').getAttribute('aria-pressed')).toBe('true');
     await click('.copy-code-button');
@@ -128,14 +107,15 @@ describe('dashboard quick integration', () => {
     const pending = deferred<void>();
     clipboard.mockReturnValueOnce(pending.promise);
     await click('[aria-label="Copy Direct API URL"]');
-    await selectModel(defaultProviderModel('deepseek').id);
+    await selectProvider('deepseek');
     await act(async () => pending.resolve());
     expect(element('[aria-label="Copy Direct API URL"]').textContent).toBe('Copy URL');
     expect(element('.copy-announcement').textContent).toBe('');
   });
 
-  it.each(['anthropic/claude-opus-5-5', 'grok/grok-4.7'])('uses the OpenAI SDK and /v1 on both routes for %s', async (model) => {
-      await selectModel(model);
+  it.each(['anthropic', 'grok'] as const)('uses the OpenAI SDK and /v1 on both routes for %s', async (provider) => {
+      const model = defaultProviderModel(provider).id;
+      await selectProvider(provider);
       for (const [origin, label] of [['https://api.kineticrouter.com', 'Direct API'], ['https://cdn-api.kineticrouter.com', 'Cloudflare CDN']]) {
         await click('[aria-label="Use ' + label + '"]');
         await click('[aria-label="Copy ' + label + ' URL"]');
@@ -154,22 +134,18 @@ describe('dashboard quick integration', () => {
       }
   });
 
-  it('supports search, empty results, keyboard selection, escape, and restored focus', async () => {
+  it('supports keyboard selection, escape, and restored focus', async () => {
     await click('.integration-model-trigger');
-    expect(document.activeElement).toBe(element('[role="combobox"]'));
-    await searchModels('sonnet');
-    expect(host.querySelectorAll('[role="option"]')).toHaveLength(1);
-    await act(async () => element('[role="combobox"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
-    expect(code()).toContain('anthropic/claude-sonnet-5-5');
+    expect(document.activeElement).toBe(element('[role="listbox"]'));
+    for (const key of ['ArrowDown', 'Enter']) await act(async () => element('[role="listbox"]').dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
+    expect(code()).toContain(defaultProviderModel('anthropic').id);
     expect(document.activeElement).toBe(element('.integration-model-trigger'));
     await click('.integration-model-trigger');
-    await searchModels('does not exist');
-    expect(element('[role="status"].integration-model-empty').textContent).toContain('No models match');
-    await act(async () => element('[role="combobox"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
-    expect(host.querySelector('[role="combobox"]')).toBeNull();
+    await act(async () => element('[role="listbox"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    expect(host.querySelector('[role="listbox"]')).toBeNull();
     await click('.integration-model-trigger');
-    for (const key of ['End', 'ArrowDown', 'Home', 'Enter']) await act(async () => element('[role="combobox"]').dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
-    expect(code()).toContain('openai/gpt-6-astra');
+    for (const key of ['End', 'ArrowDown', 'Home', 'Enter']) await act(async () => element('[role="listbox"]').dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
+    expect(code()).toContain(defaultProviderModel('openai').id);
   });
 
   it('runs both host tests independently and keeps their results when providers change', async () => {
@@ -185,7 +161,7 @@ describe('dashboard quick integration', () => {
     expect(element('[aria-label="Cloudflare CDN ping result"]').textContent).toBe('35 ms');
     expect(element('[aria-label="Direct API ping result"]').textContent).toBe('Testing…');
     expect(element('[aria-label="Use Direct API"]').getAttribute('aria-pressed')).toBe('true');
-    await selectModel(defaultProviderModel('moonshot').id);
+    await selectProvider('moonshot');
     await act(async () => direct.resolve(60));
     expect(element('[aria-label="Direct API ping result"]').textContent).toBe('60 ms');
     expect(element('[aria-label="Cloudflare CDN ping result"]').textContent).toBe('35 ms');

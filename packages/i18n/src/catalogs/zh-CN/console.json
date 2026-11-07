@@ -1607,5 +1607,22 @@
   "{0} available for this key": "此密钥可用：{0}",
   "{0} enabled overall": "共启用 {0} 个",
   "Deprecated": "已弃用",
-  "Unknown model lifecycle: {0}": "未知的模型生命周期状态：{0}"
+  "Unknown model lifecycle: {0}": "未知的模型生命周期状态：{0}",
+  "Chat": "聊天",
+  "Chat with {0}": "与 {0} 聊天",
+  "Choose a company": "选择公司",
+  "Choose a company and connect with the OpenAI-compatible API.": "选择公司并通过兼容 OpenAI 的 API 连接。",
+  "Companies": "公司",
+  "Company integration": "公司集成",
+  "Concurrency": "并发请求数",
+  "Hi {0}": "Hi {0}",
+  "Manage your identity and sign-in credentials.": "管理您的个人资料和登录凭据。",
+  "No messages yet.": "暂无消息。",
+  "OpenAI-compatible API": "兼容 OpenAI 的 API",
+  "Opening…": "正在打开…",
+  "Please wait a moment and try again.": "请稍等片刻后重试。",
+  "Read by customer": "客户已读",
+  "Sent to customer": "已发送给客户",
+  "Start the conversation by sending a message.": "发送消息以开始对话。",
+  "This customer is no longer online. Refresh Analytics and try again.": "该客户已离线。请刷新 Analytics 后重试。"
 }

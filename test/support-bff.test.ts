@@ -69,7 +69,7 @@ async function animatedPng() {
   return Buffer.concat([png.subarray(0, 33), pngChunk('acTL', animation), frame(0), pngChunk('IDAT', Buffer.concat(imageData)),
     frame(1), pngChunk('fdAT', Buffer.concat([sequence, ...imageData])), pngChunk('IEND', Buffer.alloc(0))]);
 }
-async function fixture(options: { unconfigured?: boolean; now?: () => number } = {}) {
+async function fixture(options: { unconfigured?: boolean; now?: () => number; analyticsEnabled?: boolean } = {}) {
   const profile = { id: 3, username: 'Admin', email: 'admin@example.com', role: 'admin', status: 'active' };
   const upstream = vi.fn(async (url: string | URL | Request) => {
     if (new URL(String(url)).pathname.endsWith('/user/profile')) return Response.json({ code: 0, data: profile });
@@ -77,7 +77,7 @@ async function fixture(options: { unconfigured?: boolean; now?: () => number } =
   });
   const supportStore = options.unconfigured ? new PostgresSupportStore('') : new MemorySupportStore();
   const supportRealtime = new SupportRealtimeService('', options.now ?? Date.now, false);
-  const instance = createApp(undefined, { supportStore, supportRealtime, supportValidationIntervalMs: 20, analyticsEnabled: false, client: new Sub2ApiClient('https://account.invalid/api/v1', upstream as typeof fetch) });
+  const instance = createApp(undefined, { supportStore, supportRealtime, supportValidationIntervalMs: 20, analyticsEnabled: options.analyticsEnabled ?? false, client: new Sub2ApiClient('https://account.invalid/api/v1', upstream as typeof fetch) });
   cleanup.push(async () => {
     await supportRealtime.close();
     await Promise.all([supportStore.close(), instance.store.close(), instance.analytics.close(), instance.playgroundSettings.close(), instance.websiteSettings.close(), instance.conversations.close(), instance.authFlows.close()]);
@@ -106,6 +106,64 @@ async function fixture(options: { unconfigured?: boolean; now?: () => number } =
 }
 
 describe('public support notifications', () => {
+  it('shares sound preferences and atomic claims across origins without leaking them to another session', async () => {
+    const f = await fixture(), origin = config.publicSiteOrigins[0]!;
+    const publicRequest = (path: string, method = 'GET', body?: unknown) => f.app.request(`/portal/v1/support/${path}`, { method, headers: { ...headers(f.customer), origin }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    expect((await (await publicRequest('notification-preferences')).json()).data).toEqual({ sound: true, initialized: false });
+    const events: unknown[] = [], otherEvents: unknown[] = [];
+    const unsubscribe = await f.supportRealtime.subscribe({ actorId: f.customer.user.id, admin: false, sessionId: f.customer.id, receive: event => events.push(event), close: () => {} });
+    const otherSubscription = await f.supportRealtime.subscribe({ actorId: f.customer.user.id, admin: false, sessionId: f.other.id, receive: event => otherEvents.push(event), close: () => {} });
+    try {
+      expect((await publicRequest('notification-preferences', 'PATCH', { sound: false })).status).toBe(200);
+      expect((await (await f.request(f.customer, '/support/notification-preferences')).json()).data.sound).toBe(false);
+      expect(events).toEqual([{ type: 'notification-preferences', preferences: { sound: false, initialized: true } }]);
+      expect(otherEvents).toEqual([]);
+      const id = randomUUID();
+      expect((await (await publicRequest('notification-claims', 'POST', { messageId: id })).json()).data.claimed).toBe(false);
+      await publicRequest('notification-preferences', 'PATCH', { sound: true });
+      const claims = await Promise.all(Array.from({ length: 8 }, (_, index) => index % 2
+        ? publicRequest('notification-claims', 'POST', { messageId: id })
+        : f.request(f.customer, '/support/notification-claims', 'POST', { messageId: id })));
+      const values = await Promise.all(claims.map(async response => (await response.json()).data.claimed));
+      expect(values.filter(Boolean)).toHaveLength(1);
+      expect((await (await f.request(f.other, '/support/notification-claims', 'POST', { messageId: id })).json()).data.claimed).toBe(true);
+      await publicRequest('notification-preferences', 'PATCH', { sound: false });
+      await publicRequest('notification-preferences', 'PATCH', { sound: true, initialize: true });
+      expect((await (await publicRequest('notification-preferences')).json()).data.sound).toBe(false);
+      for (const [path, method] of [['notification-preferences', 'PATCH'], ['notification-claims', 'POST']]) {
+        const response = await f.app.request(`/portal/v1/support/${path}`, { method, headers: { ...headers(f.customer), origin, 'x-csrf-token': 'invalid' }, body: '{}' });
+        expect(response.status).toBe(403);
+        const denied = await f.app.request(`/portal/v1/support/${path}`, { method: 'OPTIONS', headers: { origin: 'https://evil.test' } });
+        expect(denied.status).toBe(403);
+      }
+    } finally { unsubscribe(); otherSubscription(); }
+  });
+
+  it('starts an empty chat only for a verified live customer and emits no message', async () => {
+    const f = await fixture({ analyticsEnabled: true }), origin = config.publicSiteOrigins[0]!, tabId = randomUUID();
+    const boot = await f.app.request('/portal/v1/analytics/bootstrap', { method: 'POST', headers: { ...headers(f.customer), origin }, body: JSON.stringify({ tabId }) });
+    const identity = (await boot.json()).data;
+    const cookies = [headers(f.customer).cookie, ...boot.headers.getSetCookie().map(value => value.split(';')[0])].join('; ');
+    const collect = await f.app.request('/portal/v1/analytics/collect', { method: 'POST', headers: { origin, cookie: cookies, 'content-type': 'text/plain' }, body: JSON.stringify({ token: identity.token, tabId, path: '/docs', visible: true, sentAt: Date.now(), sequence: 1, events: [] }) });
+    expect(collect.status).toBe(204);
+    expect(f.analytics.live('all', 1, 25).items[0]?.userId).toBe(f.customer.user.id);
+    const events: Array<{ type: string }> = [];
+    const unsubscribe = await f.supportRealtime.subscribe({ actorId: f.customer.user.id, admin: false, sessionId: f.customer.id, receive: event => events.push(event), close: () => {} });
+    try {
+      const path = `/admin/support/customers/${f.customer.user.id}/chat`;
+      expect((await f.request(f.customer, path, 'POST', {})).status).toBe(403);
+      const response = await f.request(f.admin, path, 'POST', {});
+      expect(response.status).toBe(200);
+      const data = (await response.json()).data;
+      expect(data.ticket).toMatchObject({ subject: 'Hi user1', messageCount: 0, lastSender: null });
+      expect(events).toEqual([{ type: 'tickets', ticketId: data.ticket.id }]);
+      expect((await (await f.request(f.admin, path, 'POST', {})).json()).data).toMatchObject({ created: false, ticket: { id: data.ticket.id } });
+      await f.request(f.admin, `/admin/support/tickets/${data.ticket.id}/messages`, 'POST', { clientMessageId: randomUUID(), message: 'Hi there' });
+      expect(events.at(-1)?.type).toBe('message');
+      expect((await f.request(f.admin, '/admin/support/customers/unknown/chat', 'POST', {})).status).toBe(404);
+    } finally { unsubscribe(); }
+  });
+
   it('offers notification credentials only to active customers with configured support', async () => {
     const f = await fixture();
     const presentation = async (session?: PortalSession) => (await (await f.app.request('/portal/v1/public-session', { headers: { origin: config.publicSiteOrigins[0]!, ...(session ? { cookie: `${config.sessionCookieName}=${session.id}` } : {}) } })).json()).data;

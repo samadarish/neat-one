@@ -748,5 +748,7 @@
   "Use zhipu/glm-5.3-flash with the OpenAI-compatible https://api.kineticrouter.com/v1 base URL and your kineticRouter API key.": "Используйте zhipu/glm-5.3-flash с OpenAI совместимым https://api.kineticrouter.com/v1 базовый URL и ключ API kineticRouter.",
   "{0} - Deprecated": "{0} - Устарело",
   "{0} is deprecated on kineticRouter. View reference pricing and model details, or explore newer Kimi models in the catalog.": "{0} помечена как устаревшая на kineticRouter. Посмотрите справочные цены и сведения о модели или найдите более новые модели Kimi в каталоге.",
-  "Discounts vary by provider.": "Размер скидки зависит от провайдера."
+  "Discounts vary by provider.": "Размер скидки зависит от провайдера.",
+  "Activate message sounds on this page.": "Включите звуки сообщений на этой странице.",
+  "Enable sound": "Включить звук"
 }

@@ -1600,5 +1600,22 @@
   "{0} available for this key": "{0} khả dụng với khóa này",
   "{0} enabled overall": "Tổng cộng {0} đã bật",
   "Deprecated": "Không còn khuyến nghị",
-  "Unknown model lifecycle: {0}": "Trạng thái vòng đời mô hình không xác định: {0}"
+  "Unknown model lifecycle: {0}": "Trạng thái vòng đời mô hình không xác định: {0}",
+  "Chat": "Trò chuyện",
+  "Chat with {0}": "Trò chuyện với {0}",
+  "Choose a company": "Chọn công ty",
+  "Choose a company and connect with the OpenAI-compatible API.": "Chọn công ty và kết nối bằng API tương thích OpenAI.",
+  "Companies": "Công ty",
+  "Company integration": "Tích hợp theo công ty",
+  "Concurrency": "Yêu cầu đồng thời",
+  "Hi {0}": "Hi {0}",
+  "Manage your identity and sign-in credentials.": "Quản lý danh tính và thông tin đăng nhập của bạn.",
+  "No messages yet.": "Chưa có tin nhắn.",
+  "OpenAI-compatible API": "API tương thích OpenAI",
+  "Opening…": "Đang mở…",
+  "Please wait a moment and try again.": "Vui lòng chờ một chút rồi thử lại.",
+  "Read by customer": "Khách hàng đã đọc",
+  "Sent to customer": "Đã gửi cho khách hàng",
+  "Start the conversation by sending a message.": "Gửi tin nhắn để bắt đầu cuộc trò chuyện.",
+  "This customer is no longer online. Refresh Analytics and try again.": "Khách hàng này không còn trực tuyến. Hãy làm mới Analytics và thử lại."
 }

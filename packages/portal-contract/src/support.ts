@@ -15,9 +15,9 @@ export type SupportTicket = {
   id: string; subject: string; status: SupportStatus; createdAt: string; updatedAt: string;
   preferredLanguage: SupportLanguage;
   kind?: 'welcome';
-  lastMessage: string; lastSender: SupportSender; messageCount: number; unreadCount: number;
+  lastMessage: string; lastSender: SupportSender | null; messageCount: number; unreadCount: number;
   /** These fields are returned only to an administrator. */
-  ownerId?: string; ownerLabel?: string; ownerEmail?: string; customerReadSequence?: number; customerReadAt?: string | null;
+  ownerId?: string; ownerLabel?: string; ownerEmail?: string; customerReadSequence?: number; customerReadAt?: string | null; latestAdminMessageSequence?: number;
 };
 export type SupportTicketPage = { items: SupportTicket[]; total: number; unreadCount: number };
 export type SupportDetail = { ticket: SupportTicket; messages: SupportMessage[]; nextBefore: number | null };
@@ -27,10 +27,13 @@ export type SupportWelcomeRecipient = {
   sentAt: string; firstViewedAt: string | null; firstReplyAt: string | null;
 };
 export type SupportWelcomePage = { items: SupportWelcomeRecipient[]; total: number };
+export type SupportNotificationPreferences = { sound: boolean; initialized: boolean };
 export type SupportEvent = {
-  type: 'ready' | 'message' | 'tickets' | 'read' | 'presence';
-  ticketId?: string; message?: SupportMessage; presence?: SupportPresence;
+  type: 'ready' | 'message' | 'tickets' | 'read' | 'presence' | 'notification-preferences';
+  ticketId?: string; message?: SupportMessage; presence?: SupportPresence; preferences?: SupportNotificationPreferences;
 };
+export const supportNotificationPreferencesSchema = z.object({ sound: z.boolean(), initialize: z.boolean().optional() }).strict();
+export const supportNotificationClaimSchema = z.object({ messageId: z.string().uuid() }).strict();
 export const supportCreateSchema = z.object({
   clientTicketId: z.string().uuid(), clientMessageId: z.string().uuid(),
   subject: z.string().trim().min(1).max(160), message: z.string().trim().max(10000),

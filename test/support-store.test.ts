@@ -42,6 +42,51 @@ for (const kind of ['memory', 'postgres'] as const) {
       }
     });
 
+    it('opens an empty named conversation once across concurrent admin clicks', async () => {
+      const results = await Promise.all(Array.from({ length: 10 }, () => store.openChat(admin, { ...customer, email: 'anwar.arish3@example.test' })));
+      expect(new Set(results.map(result => result.ticket.id)).size).toBe(1);
+      expect(results.filter(result => result.created)).toHaveLength(1);
+      const ticket = results[0]!.ticket;
+      expect(ticket).toMatchObject({ subject: 'Hi anwar.arish3', status: 'open', messageCount: 0, unreadCount: 0, lastMessage: '', lastSender: null, latestAdminMessageSequence: 0 });
+      expect((await store.detail(customer, ticket.id)).messages).toEqual([]);
+      expect((await store.list(customer, all)).unreadCount).toBe(0);
+      const sent = await store.reply(admin, ticket.id, reply('Hello from support'));
+      expect(sent.message.sequence).toBe(1);
+      expect((await store.detail(customer, ticket.id)).ticket.unreadCount).toBe(1);
+      await expect(store.openChat(customer, other)).rejects.toMatchObject({ status: 403 });
+      await expect(store.openChat(admin, admin)).rejects.toMatchObject({ status: 403 });
+    });
+
+    it('prefers the latest active ordinary ticket, then an open welcome, and leaves resolved history closed', async () => {
+      const welcome = await store.ensureWelcome(customer);
+      expect((await store.openChat(admin, customer)).ticket.id).toBe(welcome.ticket.id);
+      const first = await store.create(customer, input('First'));
+      const second = await store.create(customer, input('Second'));
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await store.reply(admin, first.ticket.id, reply());
+      expect((await store.openChat(admin, customer)).ticket.id).toBe(first.ticket.id);
+      await store.setStatus(admin, first.ticket.id, 'resolved');
+      expect((await store.openChat(admin, customer)).ticket.id).toBe(second.ticket.id);
+      await store.setStatus(admin, second.ticket.id, 'resolved');
+      expect((await store.openChat(admin, customer)).ticket.id).toBe(welcome.ticket.id);
+      await store.setStatus(admin, welcome.ticket.id, 'resolved');
+      const next = await store.openChat(admin, customer);
+      expect(next.created).toBe(true); expect(next.ticket.subject).toBe('Hi one');
+      expect((await store.detail(customer, welcome.ticket.id)).ticket.status).toBe('resolved');
+    });
+
+    it('promotes a manually contacted welcome and reports the latest admin receipt after customer replies', async () => {
+      const { ticket } = await store.ensureWelcome(customer);
+      expect((await store.list(admin, all)).items).toEqual([]);
+      await store.reply(admin, ticket.id, reply('Can I help?'));
+      await store.read(customer, ticket.id, 2);
+      await store.reply(customer, ticket.id, reply('Yes, please'));
+      const row = (await store.list(admin, all)).items[0]!;
+      expect(row).toMatchObject({ latestAdminMessageSequence: 2, customerReadSequence: 2, lastSender: 'customer', messageCount: 3 });
+      expect((await store.detail(customer, ticket.id)).ticket.latestAdminMessageSequence).toBeUndefined();
+      expect((await store.welcomeList(admin, { page: 1, search: '' })).items).toHaveLength(1);
+    });
+
     it('isolates customers and exposes only explicit public fields', async () => {
       const created = await store.create(customer, input());
       expect(created.created).toBe(true);
@@ -109,10 +154,10 @@ for (const kind of ['memory', 'postgres'] as const) {
       await expect(store.viewWelcome(admin)).rejects.toMatchObject({ status: 403 });
     });
 
-    it('moves a welcome into the normal inbox only on the first customer reply and retains its first reply time', async () => {
+    it('retains the first customer reply time after an admin contacts the welcome conversation', async () => {
       const welcome = await store.ensureWelcome(customer);
       await store.reply(admin, welcome.ticket.id, reply());
-      expect((await store.list(admin, all)).total).toBe(0);
+      expect((await store.list(admin, all)).total).toBe(1);
       const attachment = await image(), firstRequest = reply('');
       const first = await store.reply(customer, welcome.ticket.id, firstRequest, attachment);
       const inbox = await store.list(admin, all);

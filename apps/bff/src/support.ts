@@ -3,7 +3,7 @@ import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
 import {
   supportCreateSchema, supportHeartbeatSchema, supportListSchema, supportPresenceSchema,
-  supportReadSchema, supportReplySchema, supportStatusSchema, supportWelcomeListSchema, type SupportEvent,
+  supportReadSchema, supportReplySchema, supportStatusSchema, supportWelcomeListSchema, supportNotificationPreferencesSchema, supportNotificationClaimSchema, type SupportEvent,
 } from '@kineticrouter/portal-contract';
 import { SupportError, supportForbidden, supportInvalid, type SupportActor, type SupportStore } from './support-store.js';
 import type { SupportRealtime } from './support-realtime.js';
@@ -16,6 +16,8 @@ type SupportRoutesOptions = {
   sessionId(c: Context): string;
   validate(c: Context, admin: boolean): Promise<boolean>;
   rateLimit(c: Context): Promise<boolean>;
+  notificationRateLimit(c: Context): Promise<boolean>;
+  customer(userId: string): SupportActor | undefined;
   validationIntervalMs?: number;
 };
 const idSchema = z.string().uuid();
@@ -56,6 +58,26 @@ export function installSupportRoutes(app: Hono<any>, options: SupportRoutesOptio
   const writing = async (c: Context) => {
     if (await options.rateLimit(c)) throw new SupportError(429, 'SUPPORT_RATE_LIMITED', 'You are sending messages too quickly. Please wait a moment.');
   };
+
+  app.post('/portal/v1/admin/support/customers/:userId/chat', async c => {
+    await writing(c);
+    const person = options.customer(c.req.param('userId'));
+    if (!person) throw new SupportError(404, 'SUPPORT_CUSTOMER_UNAVAILABLE', 'This customer is no longer online. Refresh Analytics and try again.');
+    const result = await store.openChat(actor(c, true), person);
+    if (result.created) await publish({ type: 'tickets', ticketId: result.ticket.id }, person.id);
+    return success(c, result);
+  });
+  app.get('/portal/v1/support/notification-preferences', async c => success(c, await realtime.notificationPreferences(options.sessionId(c))));
+  app.patch('/portal/v1/support/notification-preferences', async c => {
+    if (await options.notificationRateLimit(c)) throw new SupportError(429, 'SUPPORT_RATE_LIMITED', 'Please wait a moment and try again.');
+    const input = supportNotificationPreferencesSchema.parse(await c.req.json());
+    return success(c, await realtime.setNotificationSound(options.sessionId(c), input.sound, input.initialize));
+  });
+  app.post('/portal/v1/support/notification-claims', async c => {
+    if (await options.notificationRateLimit(c)) throw new SupportError(429, 'SUPPORT_RATE_LIMITED', 'Please wait a moment and try again.');
+    const { messageId } = supportNotificationClaimSchema.parse(await c.req.json());
+    return success(c, { claimed: await realtime.claimSound(options.sessionId(c), messageId) });
+  });
 
   for (const admin of [false, true]) {
     const prefix = admin ? '/portal/v1/admin/support' : '/portal/v1/support';
@@ -150,7 +172,8 @@ export function installSupportRoutes(app: Hono<any>, options: SupportRoutesOptio
         }, options.validationIntervalMs ?? 15_000);
         timer.unref();
         try {
-          if (!stopped) await stream.writeSSE({ event: 'support', data: JSON.stringify({ type: 'ready' }) });
+          const preferences = await realtime.notificationPreferences(options.sessionId(c));
+          if (!stopped) await stream.writeSSE({ event: 'support', data: JSON.stringify({ type: 'ready', preferences }) });
           drain();
           await done;
         } finally { clearInterval(timer); c.req.raw.signal.removeEventListener('abort', close); close(); }

@@ -19,6 +19,8 @@ protectedNames.add('Tiếng Việt');
 function human(value) {
   const text = normalize(value);
   if (!text || text.length > 4000 || !/[a-zA-Z]{2}/.test(text) || protectedNames.has(text)) return false;
+  if (/^(?:SELECT|INSERT INTO|UPDATE [a-z_]+ SET|DELETE FROM|CREATE TABLE|CREATE INDEX|ALTER TABLE|DROP TABLE)\s/.test(text)) return false;
+  if (/^(?:GET|POST|PATCH|PUT|DELETE|OPTIONS)(?:, (?:GET|POST|PATCH|PUT|DELETE|OPTIONS))+$/.test(text)) return false;
   if (/^(?:https?:|\/|\.|@|#|--|data-|aria-|\$|\^)/.test(text)) return false;
   if (/=>|\b(?:const|import|export|function|return)\s|\n\s*(?:from|if)\s|[{}](?!\d+\})/.test(text.replace(/\{\d+\}/g, ''))) return false;
   if (/[<>]|(?:[\w-]+:){2}/.test(text)) return false;

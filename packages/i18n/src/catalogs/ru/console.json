@@ -1607,5 +1607,22 @@
   "{0} available for this key": "{0} доступно для этого ключа",
   "{0} enabled overall": "{0} включено всего",
   "Deprecated": "Устарело",
-  "Unknown model lifecycle: {0}": "Неизвестное состояние жизненного цикла модели: {0}"
+  "Unknown model lifecycle: {0}": "Неизвестное состояние жизненного цикла модели: {0}",
+  "Chat": "Чат",
+  "Chat with {0}": "Чат с {0}",
+  "Choose a company": "Выберите компанию",
+  "Choose a company and connect with the OpenAI-compatible API.": "Выберите компанию и подключитесь через API, совместимый с OpenAI.",
+  "Companies": "Компании",
+  "Company integration": "Интеграция компании",
+  "Concurrency": "Одновременные запросы",
+  "Hi {0}": "Hi {0}",
+  "Manage your identity and sign-in credentials.": "Управляйте профилем и данными для входа.",
+  "No messages yet.": "Сообщений пока нет.",
+  "OpenAI-compatible API": "API, совместимый с OpenAI",
+  "Opening…": "Открытие…",
+  "Please wait a moment and try again.": "Подождите немного и попробуйте снова.",
+  "Read by customer": "Прочитано клиентом",
+  "Sent to customer": "Отправлено клиенту",
+  "Start the conversation by sending a message.": "Начните разговор, отправив сообщение.",
+  "This customer is no longer online. Refresh Analytics and try again.": "Этот клиент больше не в сети. Обновите Analytics и попробуйте снова."
 }

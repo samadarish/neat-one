@@ -1,9 +1,9 @@
 import { createClient, type RedisClientType } from 'redis';
-import { supportPresenceSchema, type SupportEvent, type SupportPresence, type SupportPresenceMode, type SupportPresenceUpdate } from '@kineticrouter/portal-contract';
+import { supportPresenceSchema, type SupportEvent, type SupportPresence, type SupportPresenceMode, type SupportPresenceUpdate, type SupportNotificationPreferences } from '@kineticrouter/portal-contract';
 import { config } from './config.js';
 import { logger } from './logger.js';
 
-export type SupportAudience = { ownerId?: string; admins: boolean };
+export type SupportAudience = { ownerId?: string; admins: boolean; sessionId?: string };
 type Listener = { actorId: string; admin: boolean; sessionId: string; receive(event: SupportEvent): void; close(): void };
 type Envelope = { event: SupportEvent; audience: SupportAudience } | { revoke: string };
 export interface SupportRealtime {
@@ -13,6 +13,9 @@ export interface SupportRealtime {
   heartbeat(sessionId: string, tabId: string, active: boolean): Promise<SupportPresence>;
   setMode(mode: SupportPresenceMode): Promise<SupportPresence>;
   updatePresence(input: SupportPresenceUpdate): Promise<SupportPresence>;
+  notificationPreferences(sessionId: string): Promise<SupportNotificationPreferences>;
+  setNotificationSound(sessionId: string, sound: boolean, initialize?: boolean): Promise<SupportNotificationPreferences>;
+  claimSound(sessionId: string, messageId: string): Promise<boolean>;
   revoke(sessionId: string): Promise<void>;
   health(): Promise<boolean>;
   close(): Promise<void>;
@@ -41,6 +44,8 @@ function publicPresence(presence: SupportPresence): SupportPresence {
 export class SupportRealtimeService implements SupportRealtime {
   private readonly listeners = new Set<Listener>();
   private readonly beats = new Map<string, number>();
+  private readonly notificationSettings = new Map<string, { sound: boolean; until: number }>();
+  private readonly soundClaims = new Map<string, number>();
   private activity = 0;
   private lastSeen: number | null = null;
   private mode: SupportPresenceMode = 'automatic';
@@ -113,7 +118,8 @@ export class SupportRealtimeService implements SupportRealtime {
       return;
     }
     for (const listener of this.listeners) {
-      if (envelope.event.type !== 'presence' && !(listener.admin && envelope.audience.admins) && listener.actorId !== envelope.audience.ownerId) continue;
+      if (envelope.audience.sessionId && listener.sessionId !== envelope.audience.sessionId) continue;
+      if (!envelope.audience.sessionId && envelope.event.type !== 'presence' && !(listener.admin && envelope.audience.admins) && listener.actorId !== envelope.audience.ownerId) continue;
       const event = envelope.event.type === 'presence' && !listener.admin
         ? { ...envelope.event, presence: publicPresence(envelope.event.presence!) }
         : envelope.event;
@@ -132,6 +138,44 @@ export class SupportRealtimeService implements SupportRealtime {
       logger.warn({ err: error, type: event.type }, 'Support event delivery delayed; clients will refresh saved state');
       this.deliver(envelope);
     }
+  }
+
+  async notificationPreferences(sessionId: string): Promise<SupportNotificationPreferences> {
+    await this.ready();
+    if (this.client) {
+      const value = await this.client.withCommandOptions({ timeout: 1500 }).get(`${PREFIX}sound:${sessionId}`);
+      return { sound: value !== '0', initialized: value !== null };
+    }
+    const saved = this.notificationSettings.get(sessionId);
+    if (saved && saved.until > this.now()) return { sound: saved.sound, initialized: true };
+    this.notificationSettings.delete(sessionId);
+    return { sound: true, initialized: false };
+  }
+
+  async setNotificationSound(sessionId: string, sound: boolean, initialize = false) {
+    await this.ready();
+    if (this.client) {
+      await this.client.withCommandOptions({ timeout: 1500 }).set(`${PREFIX}sound:${sessionId}`, sound ? '1' : '0', { EX: config.sessionTtlSeconds, ...(initialize ? { NX: true } : {}) });
+    } else if (!initialize || !(await this.notificationPreferences(sessionId)).initialized) {
+      this.notificationSettings.set(sessionId, { sound, until: this.now() + config.sessionTtlSeconds * 1000 });
+    }
+    const preferences = await this.notificationPreferences(sessionId);
+    await this.publish({ type: 'notification-preferences', preferences }, { admins: true, sessionId });
+    return preferences;
+  }
+
+  async claimSound(sessionId: string, messageId: string) {
+    await this.ready();
+    const key = `${PREFIX}notified:${sessionId}:${messageId}`;
+    if (this.client) return Number(await this.client.withCommandOptions({ timeout: 1500 }).eval(
+      "if redis.call('GET', KEYS[1]) == '0' then return 0 end; if redis.call('SET', KEYS[2], '1', 'NX', 'EX', 86400) then return 1 end; return 0",
+      { keys: [`${PREFIX}sound:${sessionId}`, key], arguments: [] },
+    )) === 1;
+    if (!(await this.notificationPreferences(sessionId)).sound) return false;
+    for (const [id, until] of this.soundClaims) if (until <= this.now()) this.soundClaims.delete(id);
+    if (this.soundClaims.has(key)) return false;
+    this.soundClaims.set(key, this.now() + 86400000);
+    return true;
   }
 
   async presence(admin = false): Promise<SupportPresence> {
@@ -214,12 +258,14 @@ export class SupportRealtimeService implements SupportRealtime {
   }
 
   async revoke(sessionId: string) {
+    this.notificationSettings.delete(sessionId);
     this.deliver({ revoke: sessionId });
     for (const key of this.beats.keys()) if (key.startsWith(`${sessionId}:`)) this.beats.delete(key);
     if (this.client) {
       try {
         await this.ready();
         const client = this.client.withCommandOptions({ timeout: 1500 });
+        await client.del(`${PREFIX}sound:${sessionId}`);
         await client.publish(CHANNEL, JSON.stringify({ revoke: sessionId }));
         const keys = (await client.zRange(`${PREFIX}heartbeats`, 0, -1)).filter(key => key.startsWith(`${sessionId}:`));
         if (keys.length) await client.zRem(`${PREFIX}heartbeats`, keys);

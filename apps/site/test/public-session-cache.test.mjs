@@ -49,7 +49,7 @@ test('support notification credentials are optional, validated, and cleared on l
   }
 });
 
-test('anonymous availability is explicit and missing, malformed or failed reads hide Playground', async () => {
+test('anonymous availability is explicit and transient failures preserve known session state', async () => {
   for (const flag of [true, false, undefined, 'true', 1, null]) {
     const cache = createPublicSessionCache('http://localhost:5174', { fetchImpl: async () => Response.json({ ok: true, data: { authenticated: false, playgroundEnabled: flag } }) });
     assert.equal(cache.getSnapshot().playgroundEnabled, false);
@@ -61,7 +61,15 @@ test('anonymous availability is explicit and missing, malformed or failed reads 
   const cache = createPublicSessionCache('http://localhost:5174', { now: () => now, fetchImpl: async () => { if (fail) throw new Error('offline'); return userResponse(); } });
   await cache.refresh(); assert.equal(cache.getSnapshot().playgroundEnabled, true);
   now = 30_001; fail = true; await cache.refresh();
-  assert.equal(cache.getSnapshot().playgroundEnabled, false);
+  assert.equal(cache.getSnapshot().playgroundEnabled, true);
+  assert.equal(cache.getSnapshot().session.user.id, '7');
+});
+
+test('an explicit authentication expiry clears a previously authenticated snapshot', async () => {
+  let now = 0;
+  const cache = createPublicSessionCache('http://localhost:5174', { now: () => now, fetchImpl: async () => now ? new Response(null, { status: 401 }) : userResponse() });
+  await cache.refresh(); now = 30001; await cache.refresh();
+  assert.equal(cache.getSnapshot().session, null);
 });
 
 test('logout preserves known global availability and ignores an older read', async () => {

@@ -8,7 +8,7 @@ The conversation uses a centered reading column up to 760 pixels wide, without r
 
 **New ticket** opens a modal with Subject, Preferred language, Message, and an optional image. English is the default; German, Japanese, Chinese, Korean, French, Spanish, and Vietnamese are also available. This is a per-ticket reply preference, not automatic translation or a change to the English interface. Closing the modal preserves its text, language, and image draft as well as the conversation beneath it. Subject receives initial focus, keyboard focus stays in the dialog, and dismissal is disabled while creating a ticket. A successful submission clears the creation draft and opens the new conversation. The `?new=1` link opens the same modal, including when a `ticket` query parameter is present.
 
-The public footer links to sign-in with Support as the return destination. Customers can access only their own tickets. Customer message metadata shows timestamps without Sent/Seen labels or receipt ticks. Administrators retain Sent/Seen indicators on their own replies; customer responses and events never expose when an administrator read a message. A message is acknowledged after it is displayed in a focused, visible conversation; read acknowledgments pause while the new-ticket dialog covers it.
+The public footer links to sign-in with Support as the return destination. Customers can access only their own tickets. Customer message metadata shows timestamps without Sent/Seen labels or receipt ticks. Administrators see single/double receipt ticks on their replies and ticket rows, without visible Sent/Seen words; customer responses and events never expose when an administrator read a message. A message is acknowledged after it is displayed in a focused, visible conversation; read acknowledgments pause while the new-ticket dialog covers it.
 
 ## Storage and deployment
 
@@ -26,7 +26,7 @@ Automatic availability is Online after console interaction, Away after five minu
 
 The customer sidebar places availability and **New ticket** side by side below Search. A compact, high-contrast tooltip floats above the availability label with a small pointer and a short hover delay; keyboard focus and tapping show it immediately. It stays within the viewport, escapes sidebar clipping, and closes on Escape or outside interaction. Administrators use **Edit status** in Support settings to save one plain-text message up to 160 characters. Clearing it restores the availability-specific default wording. Availability and status text update live; an unavailable connection shows neutral wording instead of stale Online status. `PATCH /portal/v1/admin/support/presence` accepts `mode`, `statusText`, or both; customer presence responses/events include the text but never the administrator's selected mode.
 
-When connected and Online, the console's Support navigation label is green with a gently pulsing green dot. Away uses a static amber dot and Offline uses gray. A disconnected live stream displays a neutral status instead of claiming support is online. Tooltips and accessible link names include the status; unread badges remain independent. Mobile uses the same status on its Support icon. Reduced-motion preferences disable the pulse.
+The console Support navigation places one filled message icon to the right of its label. Online has a static green fill and centered checkmark, Away has an amber fill and centered clock, and Offline has a gray fill and centered X. A disconnected live stream displays a neutral status instead of claiming support is online. Tooltips and accessible link names include the status; unread badges remain independent. Mobile uses the same status inside its Support icon.
 
 When support is Away or Offline, the sidebar tooltip adds **Last seen** below its status message, formatted in the customer's local date and time. It reflects the latest genuine administrator activity reported by an active heartbeat, not a background heartbeat or a manually forced Online setting. Redis retains that timestamp without expiry; older installations can use their existing activity record until the next active heartbeat. An unknown timestamp displays **Last seen unavailable**. Online and disconnected states omit the line. Presence HTTP responses and live events include `lastSeenAt`, with `null` when unknown.
 
@@ -36,7 +36,7 @@ After five seconds in a visible, focused customer panel, the console calls `POST
 
 The dismissible notification offers **Open chat** and does not redirect or take focus. Its sound follows the existing preference and deduplication rules. The welcome remains saved and unread if notification delivery is interrupted. The conversation displays the current configured Telegram, WhatsApp, Instagram, Facebook, and X links with their icons and names. Blank links stay hidden, and a settings outage never restores removed default links. Customers can reply with text or an image; the same resolved-ticket policy applies.
 
-Administrators open **Welcome messages** from their Support sidebar to view `/admin/support/welcome`. Its searchable report shows recipient identity, sent time, first viewed time, first replied time, and a link to the conversation, with 30 entries per page ordered by send time. Unanswered welcomes are excluded from the regular admin inbox; the first customer reply brings the same conversation into that inbox and preserves the welcome report entry.
+Administrators open **Welcome messages** from their Support sidebar to view `/admin/support/welcome`. Its searchable report shows recipient identity, sent time, first viewed time, first replied time, and a link to the conversation, with 30 entries per page ordered by send time. Unanswered automated welcomes are excluded from the regular admin inbox. A manual administrator reply or the first customer reply brings the same conversation into that inbox and preserves the welcome report entry.
 
 `GET /portal/v1/admin/support/welcome` serves the administrator-only report. `POST /portal/v1/support/welcome/viewed` acknowledges the caller's welcome only when the actual message is visible in a focused, uncovered conversation. Notification delivery, history requests, read-cursor advancement, and administrator views do not count as viewing. First-view and first-reply timestamps are immutable, private to administrators, and do not change the ticket's status or activity ordering when viewed. Both metadata and the automated message are created atomically; existing ordinary tickets require no backfill. Deploy the additive backend changes before the console.
 
@@ -50,21 +50,19 @@ A persistent connection covers all console pages and stays active in background 
 
 ## Public-site notifications
 
-The public site, including documentation, also shows in-page welcome and reply
-notices for signed-in active customers when support is configured. One listener
-is mounted in the site root. It shares the console's stream parser and five-second
-foreground welcome scheduler; account-level welcome uniqueness remains server
-controlled. Reply notices disappear after 6.5 seconds, and both notices link to
-the matching console conversation. Displaying a notice does not mark it read.
-Logout and session expiry abort connections and clear notices. Console sound and
-desktop-notification preferences continue to apply only in the console.
+The public site, including documentation, shows bottom-right welcome and reply notices for signed-in active customers. Both app roots use the same audio engine and MP3. Clicks and keyboard interaction activate audio quietly; blocked playback offers **Enable sound**. Reply notices disappear after 6.5 seconds and link to the matching console conversation. Displaying a notice does not mark it read.
 
-The optional public-session `supportNotifications.csrfToken` authorizes welcome
-requests. Credentialed public-origin CORS is restricted to the customer event
-stream (`GET /portal/v1/support/events`) and welcome endpoint
-(`POST /portal/v1/support/welcome`). Welcome requests still validate Origin and
-CSRF; streams retain periodic session-revocation checks. Other support endpoints
-and account writes keep their console-only Origin requirements.
+Sound preferences are synchronized within the authenticated browser session. Existing per-account browser preferences initialize that session once. A ready tab prepares audio before asking the BFF for a sound claim; Redis grants one claim per session/message for 24 hours, including across public-site and console tabs. A blocked tab never claims the sound. Muting, logout, and session expiry cancel queued playback. Optional desktop-notification settings remain in the console. Public-session network failures preserve the last authenticated snapshot while retrying; explicit expiry clears it.
+
+The optional public-session `supportNotifications.csrfToken` authorizes notification writes. Credentialed public-origin CORS permits only the customer stream, welcome request, `GET/PATCH /portal/v1/support/notification-preferences`, and `POST /portal/v1/support/notification-claims`. Writes retain Origin, session, CSRF, and rate-limit checks. Preference events target only the current session; sound claims are atomic with the server mute check. Other support and account writes remain console-only.
+
+## Chat from Analytics
+
+Administrators can choose **Chat** beside a verified signed-in customer in **People online**, including customers browsing the public website. `POST /portal/v1/admin/support/customers/:userId/chat` resolves the target from the server's live authenticated analytics observations. Anonymous, expired, and administrator targets are unavailable.
+
+The server selects the most recently active open ordinary ticket, then an existing open welcome ticket. If neither exists, it creates an open conversation titled **Hi <email prefix>** with zero messages. No greeting is sent automatically and no message alert is emitted until the administrator sends a reply. Repeated concurrent actions reuse the same ticket through a per-owner PostgreSQL transaction lock. Closed tickets remain closed. The returned ticket opens with focus in the message composer.
+
+Ticket responses permit `lastSender: null` for empty conversations. Administrators additionally receive `latestAdminMessageSequence`, derived from history, for accurate sidebar receipts even after the customer replies. These changes need no database backfill. Deploy the BFF before the console and public site.
 
 ## Image attachments
 
@@ -78,7 +76,7 @@ Image bytes live in a separate PostgreSQL `bytea` table, saved atomically with t
 
 Run `npm test`, `npm run typecheck`, and `npm run build`. Support tests cover authorization, private receipts, idempotent concurrent sends, unread counts, history pagination, automatic presence, event isolation, shutdown/revocation, notification deduplication, and interrupted streams. To exercise real PostgreSQL persistence, set `TEST_SUPPORT_DATABASE_URL` to a disposable local test database before running `npx vitest run test/support-store.test.ts`; tests create and remove isolated schemas.
 
-Browser acceptance checks: create/reply/resolve/reopen with separate customer/admin sessions; confirm only admin sees Seen; resolve under Open and confirm the row disappears, then find it under Resolved and reopen as administrator; confirm selection cannot bypass search or pagination; change availability through Support settings and verify the navigation indicator; preserve a draft after navigation and a failed send; test audio while viewing another console page, another browser tab, and a minimized window; open two console tabs and verify one sound per incoming message; inspect the compact composer and mobile Back navigation in both themes and with reduced motion.
+Browser acceptance checks: create/reply/resolve/reopen with separate customer/admin sessions; confirm only the admin sees receipt ticks, including in ticket rows; resolve under Open and confirm the row disappears, then find it under Resolved and reopen as administrator; confirm selection cannot bypass search or pagination; change availability through Support settings and verify the navigation indicator; preserve a draft after navigation and a failed send; test audio while viewing another console page, another browser tab, and a minimized window; open two console tabs and verify one sound per incoming message; inspect the compact composer and mobile Back navigation in both themes and with reduced motion.
 
 For image and focus regressions, send consecutive replies with Enter and Send while checking focus during delayed and failed requests, and verify that navigation is not interrupted when a request completes. Upload and paste real images with browser canvas exports blocked or corrupted; compare served pixels with the expected content, confirm the stored size and dimensions, and verify original-image drafts across reloads, retry, and the legacy reattachment notice.
 

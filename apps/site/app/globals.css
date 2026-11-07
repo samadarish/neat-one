@@ -86,6 +86,8 @@ body {
 
 a, button, input, select, textarea { font: inherit; }
 button, a { -webkit-tap-highlight-color: transparent; }
+button:not(:disabled):not([aria-disabled="true"]), a[href]:not([aria-disabled="true"]), select:not(:disabled), summary, [role="button"]:not([aria-disabled="true"]), [role="tab"]:not([aria-disabled="true"]) { cursor:pointer; }
+button:disabled, [aria-disabled="true"] { cursor:not-allowed; }
 
 .brand-cta {
   background: var(--brand-gradient);
@@ -525,3 +527,5 @@ textarea:focus-visible {
 .public-support-notice button:hover { color: var(--foreground); background: var(--muted); }
 .public-support-notice :is(a, button):focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
 @media(max-width:640px) { .public-support-notices { right: 16px; bottom: 16px; } }
+.public-support-audio-hint { align-items:center; }
+.public-support-audio-hint > button { width:auto; padding:0 8px; white-space:nowrap; color:var(--primary); font-size:.8125rem; font-weight:600; }

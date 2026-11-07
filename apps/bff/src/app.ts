@@ -279,7 +279,7 @@ export function createApp(
     return success(c, { loggedOut: true });
   });
 
-  for (const path of ['/portal/v1/support/events', '/portal/v1/support/welcome']) {
+  for (const path of ['/portal/v1/support/events', '/portal/v1/support/welcome', '/portal/v1/support/notification-preferences', '/portal/v1/support/notification-claims']) {
     app.options(path, c => supportNotificationPreflight(c));
     app.use(path, async (c, next) => {
       if (isSupportNotificationRequest(c.req.path, c.req.method)) {
@@ -588,6 +588,8 @@ export function createApp(
     actor: c => { const user = requireSession(c).user; return { id: user.id, label: user.username || user.email, email: user.email, admin: user.role === 'admin' }; },
     sessionId: c => requireSession(c).id,
     rateLimit: c => store.hitRateLimit(`support:write:${requireSession(c).user.id}`, 30, 60),
+    notificationRateLimit: c => store.hitRateLimit(`support:notifications:${requireSession(c).id}`, 120, 60),
+    customer: userId => { const user = analytics.supportCustomer(userId); return user ? { id: user.id, label: user.username || user.email, email: user.email, admin: false } : undefined; },
     validationIntervalMs: options.supportValidationIntervalMs,
     validate: async (c, admin) => {
       const original = requireSession(c);
@@ -660,7 +662,9 @@ function isPublicSiteOrigin(origin: string | undefined) {
 
 function isSupportNotificationRequest(path: string, method: string) {
   return (path === '/portal/v1/support/events' && method === 'GET')
-    || (path === '/portal/v1/support/welcome' && method === 'POST');
+    || (path === '/portal/v1/support/welcome' && method === 'POST')
+    || (path === '/portal/v1/support/notification-preferences' && (method === 'GET' || method === 'PATCH'))
+    || (path === '/portal/v1/support/notification-claims' && method === 'POST');
 }
 
 function applySupportNotificationCors(c: Context<{ Variables: Variables }>): Response | undefined {
@@ -677,9 +681,10 @@ function applySupportNotificationCors(c: Context<{ Variables: Variables }>): Res
 function supportNotificationPreflight(c: Context<{ Variables: Variables }>) {
   const denied = applySupportNotificationCors(c);
   if (denied) return denied;
-  const welcome = c.req.path === '/portal/v1/support/welcome';
-  c.header('Access-Control-Allow-Methods', welcome ? 'POST, OPTIONS' : 'GET, OPTIONS');
-  c.header('Access-Control-Allow-Headers', welcome ? 'Accept, Content-Type, X-CSRF-Token' : 'Accept');
+  const methods = c.req.path.endsWith('/notification-preferences') ? 'GET, PATCH, OPTIONS'
+    : c.req.path.endsWith('/events') ? 'GET, OPTIONS' : 'POST, OPTIONS';
+  c.header('Access-Control-Allow-Methods', methods);
+  c.header('Access-Control-Allow-Headers', methods === 'GET, OPTIONS' ? 'Accept' : 'Accept, Content-Type, X-CSRF-Token');
   c.header('Access-Control-Max-Age', '600');
   return c.body(null, 204);
 }

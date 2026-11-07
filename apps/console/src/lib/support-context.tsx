@@ -3,10 +3,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { SupportEvent, SupportMessage, SupportPresence, SupportPresenceMode, SupportTicketPage, SupportWelcomeResult } from '@kineticrouter/portal-contract';
 import { useAuth } from './auth';
-import { jsonBody, portalApi } from './api';
+import { getCsrfToken, jsonBody, portalApi } from './api';
 import { clearSupportDrafts, consumeSupportStream } from './support-stream';
 import { claimSupportAlert, isIncomingSupportMessage, readSupportPreferences, supportPreferenceKey } from './support-alerts';
-import { SupportAudio, SupportAudioBlockedError } from './support-audio';
+import { SupportSoundController, SupportAudioBlockedError } from '@kineticrouter/portal-contract/support-client';
 import { clearSupportImageDrafts } from './support-image-drafts';
 import { scheduleSupportWelcome } from './support-welcome';
 
@@ -38,28 +38,34 @@ export function SupportProvider({ children }: PropsWithChildren) {
   const connectionRef = useRef(connection);
   connectionRef.current = connection;
   const welcomeTask = useRef<ReturnType<typeof scheduleSupportWelcome> | undefined>(undefined);
-  const audioRef = useRef<SupportAudio | null>(null), audioQueue = useRef(Promise.resolve()), audioEpoch = useRef(0);
+  const soundRef = useRef<SupportSoundController | null>(null), desktopQueue = useRef(Promise.resolve());
   const preferencesRef = useRef(preferences);
   preferencesRef.current = preferences;
   const session = useQuery({ queryKey: ['support', 'summary', userId, admin], queryFn: ({ signal }) => portalApi<SupportTicketPage>(`${prefix}/tickets?page=1`, { signal }), enabled: connection === 'connected', retry: false });
   const unreadCount = session.data?.unreadCount ?? 0;
-  const getAudio = useCallback(() => audioRef.current ?? (audioRef.current = new SupportAudio(state => { setSoundReady(state.ready); setSoundBlocked(state.blocked); })), []);
-  const cancelAudio = useCallback(() => { audioEpoch.current++; audioRef.current?.cancel(); }, []);
+  const getSound = useCallback(() => soundRef.current ?? (soundRef.current = new SupportSoundController({
+    userId, origin: window.location.origin, csrfToken: getCsrfToken, storage: localStore(), initializeFromStorage: true,
+    onState: state => { setSoundReady(state.ready); setSoundBlocked(state.blocked); },
+    onPreferences: sound => { const value = { ...preferencesRef.current, sound }; preferencesRef.current = value; setPreferences(value); },
+    onError: cause => setError(cause.message), unauthorized: () => window.dispatchEvent(new CustomEvent('portal:unauthorized')),
+  })), [userId]);
+  const cancelAudio = useCallback(() => { soundRef.current?.cancel(); }, []);
   const savePreferences = useCallback((value: { sound: boolean; desktop: boolean }) => {
+    const changed = value.sound !== preferencesRef.current.sound;
     if (!value.sound) cancelAudio();
     preferencesRef.current = value; setPreferences(value);
     try { localStore()?.setItem(supportPreferenceKey(userId), JSON.stringify(value)); } catch { /* Keep this tab's preference. */ }
-  }, [cancelAudio, userId]);
+    if (changed) void getSound().setSound(value.sound);
+  }, [cancelAudio, getSound, userId]);
   const enableSound = useCallback(async () => {
     savePreferences({ ...preferencesRef.current, sound: true });
-    try { await getAudio().activate(); }
+    try { await getSound().activate(); }
     catch (cause) { if (!(cause instanceof SupportAudioBlockedError)) setError((cause as Error).message); }
-  }, [getAudio, savePreferences]);
+  }, [getSound, savePreferences]);
   const testSound = useCallback(async () => {
-    const audio = getAudio(), epoch = audioEpoch.current;
-    try { await audio.prepare(); await audio.whenIdle(); if (epoch === audioEpoch.current) await audio.start(); }
+    try { await getSound().test(); }
     catch (cause) { if (!(cause instanceof SupportAudioBlockedError)) setError((cause as Error).message); }
-  }, [getAudio]);
+  }, [getSound]);
   const toggleSound = useCallback(() => {
     if (!preferencesRef.current.sound) { void enableSound(); return; }
     savePreferences({ ...preferencesRef.current, sound: false });
@@ -80,25 +86,22 @@ export function SupportProvider({ children }: PropsWithChildren) {
         const value = readSupportPreferences(userId, localStore());
         if (!value.sound) cancelAudio();
         preferencesRef.current = value; setPreferences(value);
+        void getSound().connect();
       }
       if (event.key === `kinetic-support-logout:${userId}`) window.dispatchEvent(new CustomEvent('portal:unauthorized'));
     };
-    const activate = (event: Event) => {
-      if (event.isTrusted && preferencesRef.current.sound) void getAudio().activate().catch(() => {});
-    };
+    const sound = getSound(); sound.start();
     window.addEventListener('storage', storage);
-    window.addEventListener('click', activate, { capture: true }); window.addEventListener('keydown', activate, { capture: true });
     return () => {
       window.removeEventListener('storage', storage);
-      window.removeEventListener('click', activate, { capture: true }); window.removeEventListener('keydown', activate, { capture: true });
-      audioEpoch.current++; audioRef.current?.close(); audioRef.current = null;
+      sound.close(); if (soundRef.current === sound) soundRef.current = null;
     };
-  }, [cancelAudio, getAudio, userId]);
+  }, [cancelAudio, getSound, userId]);
 
   useEffect(() => {
     const controller = new AbortController(), received = new Set<string>();
     let stopped = false, retryTimer: ReturnType<typeof setTimeout> | undefined, failures = 0;
-    const stop = () => { stopped = true; controller.abort(); clearTimeout(retryTimer); audioEpoch.current++; audioRef.current?.close(); audioRef.current = null; setNotice(undefined); setWelcomeNotice(undefined); try { clearSupportDrafts(window.sessionStorage); } catch { /* Restricted storage. */ } void clearSupportImageDrafts(userId); };
+    const stop = () => { stopped = true; controller.abort(); clearTimeout(retryTimer); soundRef.current?.close(); soundRef.current = null; setNotice(undefined); setWelcomeNotice(undefined); try { clearSupportDrafts(window.sessionStorage); } catch { /* Restricted storage. */ } void clearSupportImageDrafts(userId); };
     const signedOut = () => { stop(); try { localStore()?.setItem(`kinetic-support-logout:${userId}`, `${Date.now()}:${Math.random()}`); } catch { /* The server also expires streams. */ } };
     const retryLogout = () => { setRestart(value => value + 1); setWelcomeRestart(value => value + 1); };
     const refresh = () => { void client.invalidateQueries({ queryKey: ['support'] }); void portalApi<SupportPresence>(`${prefix}/presence`, { signal: controller.signal }).then(value => { if (!stopped) setPresenceState(value); }).catch(() => {}); };
@@ -111,33 +114,11 @@ export function SupportProvider({ children }: PropsWithChildren) {
         else setNotice(message);
       }
       const prefs = preferencesRef.current;
-      const wantsSound = prefs.sound, epoch = audioEpoch.current, receivedAt = Date.now();
+      if (prefs.sound) void getSound().notify(message.id);
       const wantsDesktop = prefs.desktop && 'Notification' in window && Notification.permission === 'granted' && (!document.hasFocus() || document.hidden);
-      if (!wantsSound && !wantsDesktop) return;
-      audioQueue.current = audioQueue.current.catch(() => {}).then(async () => {
+      if (!wantsDesktop) return;
+      desktopQueue.current = desktopQueue.current.catch(() => {}).then(async () => {
         if (stopped) return;
-        const eligible = () => !stopped && epoch === audioEpoch.current && preferencesRef.current.sound && Date.now() - receivedAt < 15000;
-        if (wantsSound && eligible()) {
-            try {
-              const audio = getAudio();
-              await audio.whenIdle();
-              if (eligible()) {
-                // Resume/decode outside the lock: a blocked tab never holds up a ready tab.
-                await audio.prepare();
-                let finished: Promise<void> | undefined;
-                await claimSupportAlert(userId, `${message.id}:sound`, async () => {
-                  if (!eligible()) return false;
-                  finished = audio.start();
-                }, localStore(), navigator.locks);
-                await finished;
-              }
-            } catch (cause) {
-              // Discard already queued alerts when activation is denied. A later
-              // gesture enables only future messages, without replaying old ones.
-              if (cause instanceof SupportAudioBlockedError) audioEpoch.current++;
-              else if (!stopped) setError((cause as Error).message);
-            }
-        }
         if (wantsDesktop && preferencesRef.current.desktop && !stopped && (!document.hasFocus() || document.hidden)) {
           await claimSupportAlert(userId, `${message.id}:desktop`, async () => {
             try {
@@ -151,6 +132,7 @@ export function SupportProvider({ children }: PropsWithChildren) {
     alertRef.current = alert;
     const onEvent = (event: SupportEvent) => {
       if (stopped) return;
+      if ((event.type === 'ready' || event.type === 'notification-preferences') && event.preferences) { const sound = getSound(); sound.start(); void sound.connect(event.preferences); }
       if (event.type === 'ready') { failures = 0; setConnection('connected'); refresh(); }
       else if (event.type === 'presence' && event.presence) setPresenceState(previous => ({ ...previous, ...event.presence }));
       else { void client.invalidateQueries({ queryKey: ['support'] }); if (event.type === 'message' && event.message && event.message.kind !== 'welcome') alert(event.message); }
@@ -185,7 +167,7 @@ export function SupportProvider({ children }: PropsWithChildren) {
       window.removeEventListener('portal:signing-out', stop); window.removeEventListener('portal:signed-out', signedOut); window.removeEventListener('portal:unauthorized', stop); window.removeEventListener('portal:sign-out-failed', retryLogout);
       window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', resumed);
     };
-  }, [admin, client, getAudio, prefix, restart, userId]);
+  }, [admin, client, getSound, prefix, restart, userId]);
 
   useEffect(() => {
     if (admin) return;

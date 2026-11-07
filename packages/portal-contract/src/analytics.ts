@@ -55,7 +55,7 @@ export type AnalyticsActions = { actions: Array<{ name: AnalyticsAction; count: 
 export type AnalyticsPerformance = { items: Array<{ surface: AnalyticsSurface; path: string; metric: 'LCP' | 'INP' | 'CLS'; p75: number; samples: number; rating: 'good' | 'needs-improvement' | 'poor' }>; estimated: boolean };
 export type AnalyticsLive = {
   generatedAt: string; activeWindowSeconds: number; visitors: number; customers: number; activeTabs: number;
-  items: Array<{ id: string; label: string; authenticated: boolean; surface: AnalyticsSurface; path: string; device: string; lastSeen: string; tabs: number }>;
+  items: Array<{ id: string; userId?: string; label: string; authenticated: boolean; surface: AnalyticsSurface; path: string; device: string; lastSeen: string; tabs: number }>;
   pages: Array<{ surface: AnalyticsSurface; path: string; visitors: number; tabs: number }>;
   total: number; page: number; pageSize: number;
   health: { collected: number; rejected: number; dropped: number; lastEventAt: string | null; storageAvailable: boolean; presenceResetAt: string };

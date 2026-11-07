@@ -1,0 +1,113 @@
+import type { SupportNotificationPreferences } from './support.js';
+import { SupportAudio, SupportAudioBlockedError } from './support-audio.js';
+import { readSupportPreferences, supportPreferenceKey } from './support-alerts.js';
+
+type Options = {
+  userId: string; origin: string; csrfToken(): string;
+  onState(state: { ready: boolean; blocked: boolean }): void;
+  onPreferences(sound: boolean): void; onError?(error: Error): void; unauthorized?(): void;
+  storage?: Pick<Storage, 'getItem' | 'setItem'>; fetchImpl?: typeof fetch;
+  initializeFromStorage?: boolean;
+};
+
+/** Audio is prepared locally, then claimed in the shared authenticated browser session. */
+export class SupportSoundController {
+  private readonly audio: SupportAudio;
+  private readonly controller = new AbortController();
+  private queue = Promise.resolve();
+  private writes = Promise.resolve();
+  private epoch = 0;
+  private stopped = false;
+  private pendingWrites = 0;
+  private enabled: boolean;
+  private readonly activateGesture = (event: Event) => {
+    if (event.isTrusted && this.enabled) void this.activate().catch(() => {});
+  };
+
+  constructor(private readonly options: Options) {
+    this.enabled = readSupportPreferences(options.userId, options.storage).sound;
+    this.audio = new SupportAudio(options.onState);
+  }
+  start() {
+    window.addEventListener('click', this.activateGesture, { capture: true });
+    window.addEventListener('keydown', this.activateGesture, { capture: true });
+  }
+  private async request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+    const response = await (this.options.fetchImpl ?? fetch)(new URL(`/portal/v1/support/${path}`, this.options.origin), {
+      method, credentials: 'include', cache: 'no-store',
+      signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(5000)]),
+      headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json', 'X-CSRF-Token': this.options.csrfToken() }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    if (response.status === 401) this.options.unauthorized?.();
+    const result = await response.json();
+    if (!response.ok || !result.ok) throw new Error(result.error?.message || 'Support notification settings are unavailable.');
+    return result.data as T;
+  }
+  private apply(sound: boolean) {
+    if (this.stopped) return;
+    if (!sound) this.cancel();
+    this.enabled = sound;
+    try {
+      const previous = readSupportPreferences(this.options.userId, this.options.storage);
+      this.options.storage?.setItem(supportPreferenceKey(this.options.userId), JSON.stringify({ ...previous, sound }));
+    } catch { /* Sound works without browser storage. */ }
+    this.options.onPreferences(sound);
+  }
+  async connect(preferences?: SupportNotificationPreferences) {
+    if (this.pendingWrites || this.stopped) return;
+    try {
+      await this.writes;
+      if (this.stopped || this.pendingWrites) return;
+      const value = preferences ?? await this.request<SupportNotificationPreferences>('notification-preferences');
+      // Migrate an explicit per-account setting once; a later tab never overwrites it.
+      let saved: string | null | undefined;
+      try { saved = this.options.storage?.getItem(supportPreferenceKey(this.options.userId)); } catch { /* Default on. */ }
+      if (!value.initialized && saved && this.options.initializeFromStorage) {
+        const initialized = await this.request<SupportNotificationPreferences>('notification-preferences', 'PATCH', { sound: this.enabled, initialize: true });
+        if (!this.pendingWrites) this.apply(initialized.sound);
+      } else if (!this.pendingWrites) {
+        // Public defaults must not win initialization over an existing console mute.
+        this.apply(!value.initialized && saved ? readSupportPreferences(this.options.userId, this.options.storage).sound : value.sound);
+      }
+    } catch (error) { if (!this.stopped) this.options.onError?.(error as Error); }
+  }
+  setSound(sound: boolean) {
+    this.apply(sound);
+    this.pendingWrites++;
+    this.writes = this.writes.catch(() => {}).then(async () => {
+      try { await this.request('notification-preferences', 'PATCH', { sound }); }
+      catch (error) { if (!this.stopped) this.options.onError?.(error as Error); }
+      finally { this.pendingWrites--; }
+    });
+    return this.writes;
+  }
+  activate() { return this.audio.activate(); }
+  async test() { await this.audio.prepare(); await this.audio.whenIdle(); if (!this.stopped) await this.audio.start(); }
+  notify(messageId: string) {
+    const epoch = this.epoch, at = Date.now();
+    const eligible = () => !this.stopped && this.enabled && epoch === this.epoch && Date.now() - at < 15000;
+    this.queue = this.queue.catch(() => {}).then(async () => {
+      if (!eligible()) return;
+      await this.writes;
+      const preferences = await this.request<SupportNotificationPreferences>('notification-preferences');
+      this.apply(preferences.sound);
+      if (!eligible()) return;
+      await this.audio.whenIdle();
+      await this.audio.prepare();
+      if (!eligible()) return;
+      const { claimed } = await this.request<{ claimed: boolean }>('notification-claims', 'POST', { messageId });
+      if (claimed && eligible()) await this.audio.start();
+    }).catch(error => {
+      if (error instanceof SupportAudioBlockedError) this.epoch++;
+      else if (!this.stopped) this.options.onError?.(error as Error);
+    });
+    return this.queue;
+  }
+  cancel() { this.epoch++; this.audio.cancel(); }
+  close() {
+    this.stopped = true; this.cancel(); this.controller.abort(); this.audio.close();
+    window.removeEventListener('click', this.activateGesture, { capture: true });
+    window.removeEventListener('keydown', this.activateGesture, { capture: true });
+  }
+}

@@ -89,13 +89,13 @@ describe('support read receipt privacy', () => {
   it('shows Seen only on an administrator reply the customer has read', () => {
     const seen = renderToStaticMarkup(<SupportMessageBubble message={messages[1]!} admin customerReadSequence={2} />);
     const sent = renderToStaticMarkup(<SupportMessageBubble message={messages[1]!} admin customerReadSequence={1} />);
-    expect(seen).toContain('Seen');
-    expect(sent).not.toContain('Seen');
+    expect(seen).toContain('aria-label="Read by customer"');
+    expect(sent).not.toContain('aria-label="Read by customer"');
     expect(sent).toContain('Sent');
   });
   it('never exposes a read state to customers, even if a receipt is accidentally supplied', () => {
     const html = renderPage({ selected: { ...ticket, customerReadSequence: 100 } });
-    expect(html).not.toContain('Seen');
+    expect(html).not.toContain('aria-label="Read by customer"');
     expect(html).not.toContain('customerReadSequence');
     expect(html).not.toContain('Sent');
     expect(html).not.toContain('Your availability');
@@ -103,7 +103,7 @@ describe('support read receipt privacy', () => {
   });
   it('does not attach Sent or Seen to an incoming customer message', () => {
     const html = renderToStaticMarkup(<SupportMessageBubble message={messages[0]!} admin customerReadSequence={100} />);
-    expect(html).not.toContain('Seen');
+    expect(html).not.toContain('aria-label="Read by customer"');
     expect(html).not.toContain('Sent');
     expect(html).toContain('data-incoming="true"');
   });
@@ -114,17 +114,17 @@ describe('support read receipt privacy', () => {
       const metadata = html.slice(html.indexOf('<div class="support-message-meta"'));
       expect(metadata).toContain(`<time dateTime="${message.createdAt}"`);
       expect(metadata).not.toContain('Sent');
-      expect(metadata).not.toContain('Seen');
+      expect(metadata).not.toContain('aria-label="Read by customer"');
       expect(metadata).not.toContain('<svg');
     }
   });
   it('retains private receipts and message tracking when a repeated author is visually hidden', () => {
     const adminHtml = renderToStaticMarkup(<SupportMessageBubble message={messages[1]!} admin showAuthor={false} customerReadSequence={2} />);
     const customerHtml = renderToStaticMarkup(<SupportMessageBubble message={messages[1]!} admin={false} showAuthor={false} customerReadSequence={2} />);
-    expect(adminHtml).toContain('Seen');
+    expect(adminHtml).toContain('aria-label="Read by customer"');
     expect(adminHtml).toContain('data-sequence="2"');
     expect(adminHtml).not.toContain('data-incoming');
-    expect(customerHtml).not.toContain('Seen');
+    expect(customerHtml).not.toContain('aria-label="Read by customer"');
     expect(customerHtml).not.toContain('Sent');
     expect(customerHtml).toContain('data-sequence="2"');
     expect(customerHtml).toContain('data-incoming="true"');
@@ -140,12 +140,21 @@ describe('support read receipt privacy', () => {
 });
 
 describe('support inbox and conversation', () => {
+  it('shows row receipts for the latest admin reply even after a customer response, without visible receipt words', () => {
+    const selected = { ...ticket, lastSender: 'customer' as const, messageCount: 3, latestAdminMessageSequence: 2, customerReadSequence: 2 };
+    const html = renderPage({ admin: true, items: [selected], selected });
+    const row = html.slice(html.indexOf('class="support-ticket-footer"'), html.indexOf('</li>', html.indexOf('class="support-ticket-footer"')));
+    expect(row).toContain('aria-label="Read by customer"');
+    expect(row).not.toMatch(/>(Seen|Sent)</);
+    const pending = renderPage({ admin: true, items: [{ ...selected, latestAdminMessageSequence: 3 }] });
+    expect(pending).toContain('aria-label="Sent to customer"');
+  });
   it('renders administrator customer identity, private receipt, and management controls', () => {
     const selected = { ...ticket, ownerEmail: 'customer@example.test', ownerLabel: 'Customer One', customerReadSequence: 2 };
     const html = renderPage({ admin: true, items: [selected], selected });
     expect(html).toContain('Support inbox');
     expect(html).toContain('customer@example.test');
-    expect(html).toContain('Seen');
+    expect(html).toContain('aria-label="Read by customer"');
     expect(html).toContain('aria-label="Support settings"');
     expect(html).toContain('>Resolve<');
     expect(html).toMatch(/<button[^>]*aria-pressed="true"[^>]*>Open<\/button>/);
@@ -184,7 +193,7 @@ describe('support inbox and conversation', () => {
     expect(rows[1]).toContain('support-message-continuation');
     expect(rows[2]).toContain('class="support-message-author">Customer One</span>');
     expect(rows[3]).toContain('class="support-message-author">You</span>');
-    expect(rows[3]).toContain('Seen');
+    expect(rows[3]).toContain('aria-label="Read by customer"');
     expect(rows[1]).toMatch(/<time[^>]*aria-label="[^"]+"/);
   });
   it('keeps resolved customer conversations read-only and excludes their actions from Open', () => {
@@ -262,7 +271,7 @@ describe('support inbox and conversation', () => {
       const html = renderToStaticMarkup(<SupportMessageBubble message={message} admin={admin} customerReadSequence={100} />);
       expect(html.includes('support-message-own')).toBe(own);
       expect(html.includes('data-incoming="true"')).toBe(!own);
-      expect(html.includes('Seen')).toBe(admin && own);
+      expect(html.includes('aria-label="Read by customer"')).toBe(admin && own);
     }
   });
   it('preserves exact accessible field names when stored drafts populate the controls', () => {
@@ -388,7 +397,7 @@ describe('support inbox and conversation', () => {
     expect(html).toContain('loading="lazy"');
     expect(html).toContain('width="1200" height="800"');
     expect(html).not.toContain('support-message-text');
-    expect(html).not.toContain('Seen');
+    expect(html).not.toContain('aria-label="Read by customer"');
   });
   it.each([false, true])('opens bare domains and HTTPS links in new tabs for both senders and image captions (admin=%s)', admin => {
     const image: NonNullable<SupportMessage['image']> = { url: '/portal/v1/support/tickets/ticket-1/messages/message-1/image', mimeType: 'image/webp', width: 1200, height: 800, byteSize: 94000 };

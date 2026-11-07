@@ -1607,5 +1607,22 @@
   "{0} available for this key": "このキーで利用可能: {0}",
   "{0} enabled overall": "有効なモデルの合計: {0}",
   "Deprecated": "非推奨",
-  "Unknown model lifecycle: {0}": "不明なモデルのライフサイクル状態: {0}"
+  "Unknown model lifecycle: {0}": "不明なモデルのライフサイクル状態: {0}",
+  "Chat": "チャット",
+  "Chat with {0}": "{0} とチャット",
+  "Choose a company": "企業を選択",
+  "Choose a company and connect with the OpenAI-compatible API.": "企業を選択して、OpenAI 互換 API に接続します。",
+  "Companies": "企業",
+  "Company integration": "企業別の連携",
+  "Concurrency": "同時リクエスト数",
+  "Hi {0}": "Hi {0}",
+  "Manage your identity and sign-in credentials.": "プロフィールとログイン情報を管理します。",
+  "No messages yet.": "メッセージはまだありません。",
+  "OpenAI-compatible API": "OpenAI 互換 API",
+  "Opening…": "開いています…",
+  "Please wait a moment and try again.": "しばらく待ってから再試行してください。",
+  "Read by customer": "お客様が既読",
+  "Sent to customer": "お客様に送信済み",
+  "Start the conversation by sending a message.": "メッセージを送って会話を始めましょう。",
+  "This customer is no longer online. Refresh Analytics and try again.": "このお客様は現在オフラインです。Analytics を更新して再試行してください。"
 }

@@ -1,4 +1,4 @@
-import { MessageSquare } from 'lucide-react';
+import { Check, Clock3, MessageSquare, X, HelpCircle } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
 import type { useSupport } from '../lib/support-context';
 
@@ -21,9 +21,10 @@ export function SupportNavLink({ to, presence, connection, unreadCount }: Suppor
     aria-label={label}
     className={({ isActive }) => `support-header-link support-nav-${status}${isActive ? ' active' : ''}`}
   >
-    <MessageSquare size={18} aria-hidden="true" />
     <span className="support-header-label" aria-hidden="true">Support</span>
-    <span className="support-nav-dot" aria-hidden="true" />
+    <MessageSquare size={23} className="support-nav-icon support-nav-bubble" aria-hidden="true">
+      {status === 'online' ? <Check x={6} y={4} size={12} className="support-nav-glyph" /> : status === 'away' ? <Clock3 x={6} y={4} size={12} className="support-nav-glyph" /> : status === 'offline' ? <X x={6} y={4} size={12} className="support-nav-glyph" /> : <HelpCircle x={6} y={4} size={12} className="support-nav-glyph" />}
+    </MessageSquare>
     {unreadCount > 0 && <span className="support-header-badge" aria-hidden="true">{unreadCount > 99 ? '99+' : unreadCount}</span>}
   </NavLink>;
 }

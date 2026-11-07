@@ -44,6 +44,7 @@ export function createPublicSessionCache(consoleOrigin, { fetchImpl = globalThis
         try {
           const response = await fetchImpl(consolePageUrl(consoleOrigin, '/portal/v1/public-session'), { credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' }, signal: requestController.signal });
           const payload = response.ok ? await response.json() : null;
+          if (response.status === 401 || response.status === 403) succeeded = true;
           if (payload?.ok && typeof payload.data?.authenticated === 'boolean') {
             succeeded = true;
             playgroundEnabled = payload.data.playgroundEnabled === true;
@@ -60,7 +61,9 @@ export function createPublicSessionCache(consoleOrigin, { fetchImpl = globalThis
           if (generation === version) {
             pending = undefined; controller = undefined;
             expiresAt = now() + (succeeded ? 30_000 : 5000);
-            publish({ loaded: true, session, playgroundEnabled });
+            // A transient network/server failure must not tear down the authenticated
+            // support stream. Only an explicit authentication result changes identity.
+            publish(succeeded ? { loaded: true, session, playgroundEnabled } : { ...snapshot, loaded: true });
           }
         }
       })();

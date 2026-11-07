@@ -1,0 +1,42 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SupportNotifications } from '../apps/site/components/support-notifications';
+
+const state = vi.hoisted(() => ({
+  session: { user: { id: 'customer-1' }, supportNotifications: { csrfToken: 'csrf' } } as { user: { id: string }; supportNotifications: { csrfToken: string } } | null,
+  signedOut: vi.fn(), sounds: [] as Array<{ notify: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }>,
+}));
+vi.mock('../apps/site/components/use-public-session', () => ({ usePublicSession: () => ({ session: state.session, consoleOrigin: 'https://console.example.test', signedOut: state.signedOut }) }));
+vi.mock('@kineticrouter/portal-contract/support-client', async importOriginal => ({
+  ...await importOriginal<object>(),
+  SupportSoundController: class {
+    notify = vi.fn(); close = vi.fn(); constructor() { state.sounds.push(this); }
+    start() {} connect() { return Promise.resolve(); } activate() { return Promise.resolve(); }
+  },
+}));
+afterEach(() => { vi.unstubAllGlobals(); state.sounds.length = 0; state.session = { user: { id: 'customer-1' }, supportNotifications: { csrfToken: 'csrf' } }; });
+
+describe('public-page notification UI', () => {
+  it('renders a streamed reply on any public page, links its chat, and triggers shared sound', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    let stream: ReadableStreamDefaultController<Uint8Array>;
+    const fetchImpl = vi.fn(async () => new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; controller.enqueue(new TextEncoder().encode('data: {"type":"ready","preferences":{"sound":true,"initialized":true}}\n\n')); } })));
+    vi.stubGlobal('fetch', fetchImpl);
+    const host = document.createElement('div'); document.body.appendChild(host); const root = createRoot(host);
+    try {
+      await act(async () => root.render(<SupportNotifications />));
+      const message = { id: 'reply-1', ticketId: 'ticket-1', sequence: 2, sender: 'admin', body: 'Hello from support', createdAt: new Date().toISOString() };
+      await act(async () => { stream!.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: 'message', message })}\n\n`)); await new Promise(resolve => setTimeout(resolve, 0)); });
+      expect(host.querySelector('.public-support-notice')?.textContent).toContain('Hello from support');
+      expect(host.querySelector('a')?.href).toBe('https://console.example.test/support?ticket=ticket-1');
+      expect(state.sounds[0]!.notify).toHaveBeenCalledExactlyOnceWith('reply-1');
+      expect(fetchImpl).toHaveBeenCalledWith('https://console.example.test/portal/v1/support/events', expect.objectContaining({ credentials: 'include' }));
+      state.session = null;
+      await act(async () => root.render(<SupportNotifications />));
+      expect(host.querySelector('.public-support-notice')).toBeNull();
+      expect(state.sounds[0]!.close).toHaveBeenCalled();
+    } finally { await act(async () => root.unmount()); host.remove(); }
+  });
+});

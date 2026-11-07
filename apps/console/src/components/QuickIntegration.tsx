@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Activity, Check, ChevronDown, Code2, Copy, ExternalLink, Globe2, LoaderCircle, TerminalSquare } from 'lucide-react';
-import { defaultModelId, getPublicModel } from '@kineticrouter/platform-config/models';
-import { IntegrationModelSelect } from './IntegrationModelSelect';
+import { defaultProviderModel } from '@kineticrouter/platform-config/models';
+import type { ActiveProviderId } from '@kineticrouter/platform-config/providers';
+import { IntegrationProviderSelect } from './IntegrationProviderSelect';
 import { isProviderIntegrationCopyable } from '../lib/provider-display-status';
 import {
   getIntegrationEndpoint,
@@ -41,9 +42,8 @@ const integrationGuides = [
 ];
 
 export function QuickIntegration() {
-  const [modelId, setModelId] = useState(defaultModelId);
-  const selectedModel = getPublicModel(modelId);
-  const providerId = selectedModel.provider;
+  const [providerId, setProviderId] = useState<ActiveProviderId>('openai');
+  const modelId = defaultProviderModel(providerId).id;
   const [routeId, setRouteId] = useState<IntegrationRouteId>('direct');
   const [language, setLanguage] = useState<Language>('python');
   const [copied, setCopied] = useState<CopyTarget | null>(null);
@@ -110,12 +110,14 @@ export function QuickIntegration() {
   return <section className="quick-integration" aria-labelledby="quick-integration-title">
     <Card className="quick-integration-card">
       <header className="quick-integration-header">
-        <div className="integration-title-icon"><Code2 size={19} /></div>
-        <div><h2 id="quick-integration-title">Quick Integration</h2><p>Choose a model and connect with the OpenAI-compatible API.</p></div>
+        <div className="quick-integration-heading">
+          <div className="integration-title-icon"><Code2 size={19} /></div>
+          <div><h2 id="quick-integration-title">Quick Integration</h2><p>Choose a company and connect with the OpenAI-compatible API.</p></div>
+        </div>
+        <IntegrationProviderSelect value={providerId} onChange={(id) => { setProviderId(id); clearCopyFeedback(); }} />
       </header>
 
-      <IntegrationModelSelect value={modelId} onChange={(id) => { setModelId(id); clearCopyFeedback(); }} />
-      <div className="provider-panel" aria-label="Model integration">
+      <div className="provider-panel" aria-label="Company integration">
         {!isAvailable && <div className="integration-availability-warning" role="status"><strong>{providerDisplay.badgeLabel} integration</strong><span>{providerDisplay.summary}</span></div>}
         <div className="integration-endpoints" role="group" aria-label="API connection">
           {integrationRouteIds.map(id => {
