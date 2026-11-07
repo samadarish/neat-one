@@ -532,6 +532,35 @@ describe('support HTTP authorization and persistence boundary', () => {
     expect((await f.request(f.other, `/support/tickets/${welcome.ticket.id}`)).status).toBe(404);
   });
 
+  it('keeps the admin contact marker private across welcome replies, lists, details, and reports', async () => {
+    const f = await fixture();
+    const welcomeResponse = await f.request(f.customer, '/support/welcome', 'POST');
+    expect(welcomeResponse.status).toBe(200);
+    const welcome = (await welcomeResponse.json()).data;
+    const response = await f.request(f.admin, `/admin/support/tickets/${welcome.ticket.id}/messages`, 'POST', { clientMessageId: randomUUID(), message: 'Can we help?' });
+    expect(response.status).toBe(200);
+    const sent = await response.json();
+    expect(sent.data).toMatchObject({ ticket: { status: 'open', kind: 'welcome', messageCount: 2 }, message: { sender: 'admin', sequence: 2 } });
+    expect(JSON.stringify(sent)).not.toContain('adminContactedAt');
+    const inbox = (await (await f.request(f.admin, '/admin/support/tickets')).json()).data;
+    expect(inbox).toMatchObject({ total: 1, items: [{ id: welcome.ticket.id }] });
+    expect(JSON.stringify(inbox)).not.toContain('adminContactedAt');
+
+    for (const [session, path] of [
+      [f.customer, '/support/tickets'],
+      [f.customer, `/support/tickets/${welcome.ticket.id}`],
+      [f.admin, `/admin/support/tickets/${welcome.ticket.id}`],
+      [f.admin, '/admin/support/welcome'],
+    ] as const) {
+      const result = await f.request(session, path);
+      expect(result.status).toBe(200);
+      expect(await result.text()).not.toContain('adminContactedAt');
+    }
+    const retry = await f.request(f.customer, '/support/welcome', 'POST');
+    expect(retry.status).toBe(200);
+    expect(await retry.text()).not.toContain('adminContactedAt');
+  });
+
   it('tracks explicit welcome viewing separately from read receipts and places the first reply in the inbox', async () => {
     const f = await fixture();
     const welcome = (await (await f.request(f.customer, '/support/welcome', 'POST')).json()).data;

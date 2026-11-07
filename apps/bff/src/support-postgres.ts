@@ -90,7 +90,7 @@ export class PostgresSupportStore implements SupportStore {
       const values = [actor.admin ? null : actor.id, query.status, query.search];
       const filter = `($1::text IS NULL OR t.owner_id=$1) AND ($2='all' OR t.status=$2)
         AND ($1::text IS NOT NULL OR (t.data->>'kind') IS DISTINCT FROM 'welcome' OR t.data->>'firstReplyAt' IS NOT NULL
-          OR EXISTS(SELECT 1 FROM kr_support_messages wm WHERE wm.ticket_id=t.id AND wm.sender='admin' AND wm.seq>1))
+          OR t.data->>'adminContactedAt' IS NOT NULL)
         AND ($3='' OR position(lower($3) in lower((t.data->>'subject') || CASE WHEN $1::text IS NULL THEN ' '||(t.data->>'ownerLabel')||' '||(t.data->>'ownerEmail')||' '||t.owner_id ELSE '' END))>0)`;
       const totals = await client.query(`SELECT count(*) AS total FROM kr_support_tickets t WHERE ${filter}`, values);
       const result = await client.query(`SELECT t.data,

@@ -3,7 +3,7 @@ import { Pool } from 'pg';
 import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SUPPORT_LANGUAGE_CODES, type SupportCreateInput, type SupportListQuery } from '@kineticrouter/portal-contract';
-import { MemorySupportStore, type SupportActor, type SupportStore } from '../apps/bff/src/support-store';
+import { MemorySupportStore, type SupportActor, type SupportStore, type SupportTicketRecord } from '../apps/bff/src/support-store';
 import { PostgresSupportStore, createSupportStore } from '../apps/bff/src/support-postgres';
 import { prepareSupportImage } from '../apps/bff/src/support-images';
 
@@ -40,6 +40,99 @@ for (const kind of ['memory', 'postgres'] as const) {
         if (!schema || !/^kr_support_test_[a-f0-9]{32}$/.test(schema)) throw new Error('Unsafe test schema');
         await root.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); await root.end(); root = undefined;
       }
+    });
+
+    async function storedTicket(id: string): Promise<SupportTicketRecord> {
+      if (store instanceof PostgresSupportStore) return (await store.pool.query('SELECT data FROM kr_support_tickets WHERE id=$1', [id])).rows[0].data;
+      return structuredClone((store as unknown as { tickets: Map<string, SupportTicketRecord> }).tickets.get(id)!);
+    }
+
+    // Model a pre-marker record without altering its status, timestamps, or message history.
+    async function removeAdminContactMarker(id: string) {
+      if (store instanceof PostgresSupportStore) await store.pool.query("UPDATE kr_support_tickets SET data=data-'adminContactedAt' WHERE id=$1", [id]);
+      else delete (store as unknown as { tickets: Map<string, SupportTicketRecord> }).tickets.get(id)!.adminContactedAt;
+    }
+
+    it('keeps historical admin-only welcomes out of the inbox while preserving reports and customer history', async () => {
+      const { ticket } = await store.ensureWelcome(customer);
+      expect((await storedTicket(ticket.id)).adminContactedAt).toBeUndefined();
+      const historical = await store.reply(admin, ticket.id, reply('Historical follow-up'));
+      await removeAdminContactMarker(ticket.id);
+      const regular = await store.create(other, input());
+      const before = await store.detail(customer, ticket.id);
+      const report = await store.welcomeList(admin, { page: 1, search: '' });
+
+      for (const status of ['all', 'open'] as const) {
+        const inbox = await store.list(admin, { ...all, status });
+        expect(inbox.items.map(item => item.id)).toEqual([regular.ticket.id]);
+        expect(inbox).toMatchObject({ total: 1, unreadCount: 1 });
+      }
+      expect((await store.list(admin, { ...all, search: 'Welcome' })).total).toBe(0);
+      expect((await store.list(customer, all)).items).toEqual([before.ticket]);
+      expect(before.messages).toEqual([expect.objectContaining({ kind: 'welcome', sequence: 1 }), historical.message]);
+      expect((await store.detail(admin, ticket.id)).messages).toEqual(before.messages);
+      expect((await store.ensureWelcome(customer)).created).toBe(false);
+      expect(await store.detail(customer, ticket.id)).toEqual(before);
+      expect(await store.welcomeList(admin, { page: 1, search: '' })).toEqual(report);
+      expect(report).toMatchObject({ total: 1, items: [{ ticketId: ticket.id, firstReplyAt: null }] });
+      expect((await storedTicket(ticket.id)).adminContactedAt).toBeUndefined();
+    });
+
+    it.each(['open', 'resolved'] as const)('does not promote a historical %s welcome on duplicate admin retries', async status => {
+      const { ticket } = await store.ensureWelcome(customer);
+      const request = reply('Historical follow-up'), historical = await store.reply(admin, ticket.id, request);
+      if (status === 'resolved') await store.setStatus(admin, ticket.id, status);
+      await removeAdminContactMarker(ticket.id);
+      const before = await store.detail(customer, ticket.id);
+      const report = await store.welcomeList(admin, { page: 1, search: '' });
+
+      const retries = await Promise.all(Array.from({ length: 3 }, () => store.reply(admin, ticket.id, request)));
+      expect(retries.every(result => !result.created && result.message.id === historical.message.id && result.ticket.status === status)).toBe(true);
+      await expect(store.reply(admin, ticket.id, { ...request, message: 'Changed retry' })).rejects.toMatchObject({ status: 409 });
+      expect((await store.list(admin, all)).items).toEqual([]);
+      expect((await store.list(admin, { ...all, status })).total).toBe(0);
+      expect((await storedTicket(ticket.id)).adminContactedAt).toBeUndefined();
+      expect(await store.detail(customer, ticket.id)).toEqual(before);
+      expect(await store.welcomeList(admin, { page: 1, search: '' })).toEqual(report);
+    });
+
+    it.each(['open', 'resolved'] as const)('promotes a historical %s welcome only on a new manual admin reply and keeps its status', async status => {
+      const { ticket } = await store.ensureWelcome(customer);
+      await store.reply(admin, ticket.id, reply('Historical follow-up'));
+      if (status === 'resolved') await store.setStatus(admin, ticket.id, status);
+      await removeAdminContactMarker(ticket.id);
+      const history = (await store.detail(customer, ticket.id)).messages;
+      const report = await store.welcomeList(admin, { page: 1, search: '' });
+      expect((await store.list(admin, all)).total).toBe(0);
+
+      const request = reply('A new manual reply'), sent = await store.reply(admin, ticket.id, request);
+      expect(sent).toMatchObject({ created: true, ticket: { status, messageCount: 3 }, message: { sequence: 3 } });
+      expect((await storedTicket(ticket.id)).adminContactedAt).toBe(sent.message.createdAt);
+      expect((await store.list(admin, { ...all, status })).items).toEqual([sent.ticket]);
+      expect((await store.list(admin, { ...all, status: status === 'open' ? 'resolved' : 'open' })).total).toBe(0);
+      expect((await store.reply(admin, ticket.id, request)).created).toBe(false);
+      await new Promise(resolve => setTimeout(resolve, 5));
+      const later = await store.reply(admin, ticket.id, reply('Another new reply'));
+      expect(later.message.createdAt).not.toBe(sent.message.createdAt);
+      expect((await storedTicket(ticket.id)).adminContactedAt).toBe(sent.message.createdAt);
+      const detail = await store.detail(customer, ticket.id);
+      expect(detail.ticket).toMatchObject({ status, messageCount: 4 });
+      expect(detail.messages).toEqual([...history, sent.message, later.message]);
+      expect(await store.welcomeList(admin, { page: 1, search: '' })).toEqual(report);
+      for (const result of [sent, later, detail, await store.detail(admin, ticket.id), await store.list(admin, all), report]) {
+        expect(JSON.stringify(result)).not.toContain('adminContactedAt');
+      }
+    });
+
+    it('still promotes a historical welcome on the first customer reply without backfilling admin contact', async () => {
+      const { ticket } = await store.ensureWelcome(customer);
+      const historical = await store.reply(admin, ticket.id, reply('Historical follow-up'));
+      await removeAdminContactMarker(ticket.id);
+      const sent = await store.reply(customer, ticket.id, reply('I have a question'));
+      expect((await store.list(admin, all)).items).toEqual([expect.objectContaining({ id: ticket.id, status: 'open', messageCount: 3 })]);
+      expect((await storedTicket(ticket.id)).adminContactedAt).toBeUndefined();
+      expect((await store.welcomeList(admin, { page: 1, search: '' })).items[0]).toMatchObject({ ticketId: ticket.id, firstReplyAt: sent.message.createdAt });
+      expect((await store.detail(customer, ticket.id)).messages.slice(1)).toEqual([historical.message, sent.message]);
     });
 
     it('opens an empty named conversation once across concurrent admin clicks', async () => {
@@ -103,6 +196,8 @@ for (const kind of ['memory', 'postgres'] as const) {
       const inspection = await store.detail(admin, id);
       expect(inspection.ticket).toMatchObject({ ownerId: customer.id, ownerLabel: customer.label, ownerEmail: customer.email, customerReadSequence: 0, unreadCount: 1 });
       expect(inspection.ticket).not.toHaveProperty('adminReadSequence');
+      await store.reply(admin, id, reply());
+      expect((await storedTicket(id)).adminContactedAt).toBeUndefined();
     });
 
     it('creates one Support welcome per account across concurrent requests and hides untouched welcomes from the admin inbox', async () => {

@@ -42,6 +42,7 @@ export type SupportTicketRecord = Omit<SupportTicket, 'unreadCount'> & {
   ownerId: string; ownerLabel: string; ownerEmail: string;
   customerReadSequence: number; customerReadAt: string | null; adminReadSequence: number;
   firstViewedAt?: string | null; firstReplyAt?: string | null;
+  adminContactedAt?: string | null;
 };
 export type SupportMessageRecord = SupportMessage & { clientMessageId: string; senderId: string; imageHash?: string };
 
@@ -105,6 +106,8 @@ export function applySupportMessage(ticket: SupportTicketRecord, message: Suppor
   ticket.messageCount = message.sequence; ticket.updatedAt = message.createdAt;
   ticket.lastMessage = message.body.slice(0, 240) || (message.image ? 'Image' : ''); ticket.lastSender = message.sender;
   if (ticket.kind === 'welcome' && message.sender === 'customer' && !ticket.firstReplyAt) ticket.firstReplyAt = message.createdAt;
+  if (ticket.kind === 'welcome' && message.sender === 'admin' && message.kind !== 'welcome' && !ticket.adminContactedAt)
+    ticket.adminContactedAt = message.createdAt;
 }
 export function newSupportWelcome(actor: SupportActor) {
   if (actor.admin) throw supportForbidden();
@@ -172,7 +175,7 @@ export class MemorySupportStore implements SupportStore {
   async list(actor: SupportActor, input: SupportListQuery) {
     const query = checkedList(input);
     const visible = [...this.tickets.values()].filter(ticket => actor.admin || ticket.ownerId === actor.id);
-    const matching = visible.filter(ticket => (!actor.admin || ticket.kind !== 'welcome' || Boolean(ticket.firstReplyAt) || this.messages.get(ticket.id)!.some(message => message.sender === 'admin' && message.kind !== 'welcome'))
+    const matching = visible.filter(ticket => (!actor.admin || ticket.kind !== 'welcome' || Boolean(ticket.firstReplyAt) || Boolean(ticket.adminContactedAt))
       && (query.status === 'all' || ticket.status === query.status)
       && `${ticket.subject} ${actor.admin ? `${ticket.ownerLabel} ${ticket.ownerEmail} ${ticket.ownerId}` : ''}`.toLowerCase().includes(query.search.toLowerCase()))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id));
