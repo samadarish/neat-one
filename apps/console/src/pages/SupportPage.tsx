@@ -1,7 +1,7 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ArrowDown, ArrowLeft, Check, CheckCheck, ChevronLeft, ChevronRight, CircleCheck, MessageCircle, MessagesSquare, Plus, RotateCcw, Search, Send, Volume2 } from 'lucide-react';
+import { ArrowDown, ArrowLeft, Check, CheckCheck, ChevronLeft, ChevronRight, CircleCheck, MessageCircle, MessagesSquare, Plus, RotateCcw, Search, Send } from 'lucide-react';
 import { SUPPORT_LANGUAGE_CODES, SUPPORT_LANGUAGE_LABELS, type SupportDetail, type SupportLanguage, type SupportMessage, type SupportPresenceMode, type SupportTicket, type SupportTicketPage } from '@kineticrouter/portal-contract';
 import { Button, ErrorState, LoadingState } from '../components/Ui';
 import { Modal } from '../components/Modal';
@@ -194,7 +194,6 @@ export function SupportPage({ admin = false }: { admin?: boolean }) {
     <h1 className="support-visually-hidden">{admin ? 'Support inbox' : 'Support'}</h1>
     {(controlError || support.error) && <p className="support-notice support-notice-error" role="alert">{controlError || support.error}</p>}
     {support.connection !== 'connected' && <div className="support-notice" role="status"><span>{support.connection === 'unavailable' ? 'Live updates are unavailable. Refresh to check for replies.' : support.connection === 'reconnecting' ? 'Reconnecting to live updates…' : 'Connecting to live updates…'}</span>{support.connection === 'unavailable' && <Button variant="ghost" onClick={() => void client.invalidateQueries({ queryKey: ['support'] })}><RotateCcw size={14} />Refresh</Button>}</div>}
-    {support.soundEnabled && support.soundBlocked && <div className="support-audio-hint" role="status"><Volume2 size={15} /><span>Allow sound to hear new messages in this browser.</span><button type="button" onClick={() => void control(support.enableSound)}>Allow sound</button></div>}
     <div className={`support-workspace ${workspaceOpen ? 'support-workspace-detail' : ''}`} inert={creating || editingStatus || undefined}>
       <aside className="support-sidebar" aria-label="Tickets">
         <div className="support-list-tools"><label className="support-search"><Search size={16} aria-hidden="true" /><input value={search} maxLength={160} onChange={event => setSearch(event.target.value)} placeholder={admin ? 'Search conversations' : 'Search your tickets'} aria-label="Search tickets" /></label>

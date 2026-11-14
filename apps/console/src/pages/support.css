@@ -4,9 +4,6 @@
 .support-settings { display:flex; align-items:center; flex:none; }
 .support-settings > button { display:inline-flex; align-items:center; justify-content:center; width:34px; height:34px; padding:6px; border:0; border-radius:6px; color:var(--muted-foreground); background:transparent; cursor:pointer; }
 .support-settings > button:hover,.support-settings > button[aria-expanded=true] { color:var(--foreground); background:var(--muted); }
-.support-audio-hint { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:0 0 14px; color:var(--muted-foreground); font-size:12px; }
-.support-audio-hint > svg { flex:none; }
-.support-audio-hint > button { padding:0; border:0; color:var(--primary); background:transparent; text-decoration:underline; text-underline-offset:3px; cursor:pointer; }
 .support-notice { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:0 0 14px; padding:10px 12px; border:1px solid var(--brand-border); border-radius:6px; background:var(--brand-soft); font-size:12px; line-height:1.5; overflow-wrap:anywhere; }
 .support-notice-error { border-color:color-mix(in srgb,var(--danger) 28%,var(--border)); color:var(--danger); background:var(--danger-soft); }
 .support-notice button:not(.button) { flex:none; background:none; border:0; color:inherit; text-decoration:underline; }

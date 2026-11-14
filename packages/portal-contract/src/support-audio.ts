@@ -6,6 +6,27 @@ export class SupportAudioBlockedError extends Error {
 
 type SoundState = { ready: boolean; blocked: boolean };
 type Playback = { finished: Promise<void>; stop(): void };
+type AudioBrowser = Window & { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext; __kineticSupportAudio?: { context?: AudioContext } };
+
+/** Runs in the document head so interaction before hydration or session loading is retained. */
+export const SUPPORT_AUDIO_BOOTSTRAP_SCRIPT = String.raw`(() => {
+  const browser = window;
+  if (browser.__kineticSupportAudio) return;
+  const activation = {};
+  browser.__kineticSupportAudio = activation;
+  const activate = (event) => {
+    if (!event.isTrusted) return;
+    try {
+      if (!activation.context || activation.context.state === 'closed') {
+        const Constructor = browser.AudioContext ?? browser.webkitAudioContext;
+        if (!Constructor) return;
+        activation.context = new Constructor();
+      }
+      if (activation.context.state !== 'running') void activation.context.resume().catch(() => {});
+    } catch { /* Retry on a later interaction; never interrupt navigation. */ }
+  };
+  for (const name of ['click', 'keydown', 'pointerup']) browser.addEventListener(name, activate, { capture: true, passive: true });
+})();`;
 
 /** One quietly activated audio context per signed-in tab; activation never plays a sample. */
 export class SupportAudio {
@@ -30,7 +51,9 @@ export class SupportAudio {
     if (!this.context) {
       const Constructor = window.AudioContext ?? (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!Constructor) throw new Error('Message sounds are unavailable in this browser.');
-      this.context = new Constructor();
+      const primed = (window as AudioBrowser).__kineticSupportAudio;
+      this.context = primed?.context && primed.context.state !== 'closed' ? primed.context : new Constructor();
+      if (primed) primed.context = this.context;
       this.context.addEventListener('statechange', this.stateChanged);
       this.report();
     }
@@ -117,6 +140,8 @@ export class SupportAudio {
     if (this.closed) return;
     this.closed = true; this.current?.stop(); this.loadController?.abort();
     this.context?.removeEventListener('statechange', this.stateChanged);
+    const primed = (window as AudioBrowser).__kineticSupportAudio;
+    if (primed && primed.context === this.context) primed.context = undefined;
     void this.context?.close().catch(() => {});
     this.context = undefined; this.buffer = undefined; this.loading = undefined; this.blocked = false;
     this.report();

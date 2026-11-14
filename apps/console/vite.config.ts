@@ -3,8 +3,9 @@ import { createHash } from 'node:crypto';
 import react from '@vitejs/plugin-react';
 import { THEME_BOOTSTRAP_SCRIPT } from '@kineticrouter/platform-config/theme';
 import { LOCALE_BOOTSTRAP_SCRIPT } from '@kineticrouter/platform-config/locale';
+import { SUPPORT_AUDIO_BOOTSTRAP_SCRIPT } from '@kineticrouter/portal-contract/support-client';
 
-const preferenceScript = `${THEME_BOOTSTRAP_SCRIPT}\n${LOCALE_BOOTSTRAP_SCRIPT}`;
+const preferenceScript = `${THEME_BOOTSTRAP_SCRIPT}\n${LOCALE_BOOTSTRAP_SCRIPT}\n${SUPPORT_AUDIO_BOOTSTRAP_SCRIPT}`;
 const themeFile = `assets/preferences-${createHash('sha256').update(preferenceScript).digest('hex').slice(0, 12)}.js`;
 
 export default defineConfig({

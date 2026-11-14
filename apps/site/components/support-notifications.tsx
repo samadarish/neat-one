@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { SupportMessage } from '@kineticrouter/portal-contract';
 import { startSupportNotifications, SupportSoundController, SUPPORT_REPLY_NOTICE_MS } from '@kineticrouter/portal-contract/support-client';
 import { consolePageUrl } from '../data/public-console-origin.mjs';
@@ -15,8 +15,6 @@ export function SupportNotifications() {
   const [welcome, setWelcome] = useState<Notice>();
   const [reply, setReply] = useState<Notice>();
   const [restart, setRestart] = useState(0);
-  const sound = useRef<SupportSoundController | null>(null);
-  const [soundBlocked, setSoundBlocked] = useState(false);
   useEffect(() => {
     const retry = () => setRestart(value => value + 1);
     window.addEventListener('portal:sign-out-failed', retry);
@@ -28,16 +26,16 @@ export function SupportNotifications() {
     try { storage = window.localStorage; } catch { /* Restricted browser storage. */ }
     const audio = new SupportSoundController({
       userId, origin: consoleOrigin, csrfToken: () => csrfToken, storage, unauthorized: signedOut,
-      onState: state => setSoundBlocked(state.blocked), onPreferences: () => {},
+      onState: () => {}, onPreferences: () => {},
     });
-    sound.current = audio; audio.start(); void audio.connect();
+    audio.start(); void audio.connect();
     const listener = startSupportNotifications({
       origin: consoleOrigin, csrfToken,
       receive: (message, isWelcome) => { (isWelcome ? setWelcome : setReply)({ ownerId: userId, message }); void audio.notify(message.id); },
       preferences: value => { void audio.connect(value); },
-      clear: () => { setWelcome(undefined); setReply(undefined); setSoundBlocked(false); audio.close(); }, unauthorized: signedOut,
+      clear: () => { setWelcome(undefined); setReply(undefined); audio.close(); }, unauthorized: signedOut,
     });
-    return () => { listener.stop(); audio.close(); if (sound.current === audio) sound.current = null; };
+    return () => { listener.stop(); audio.close(); };
   }, [userId, csrfToken, consoleOrigin, signedOut, restart]);
   useEffect(() => {
     if (!reply) return;
@@ -46,7 +44,6 @@ export function SupportNotifications() {
   }, [reply]);
 
   return <div className="public-support-notices" aria-live="polite" aria-relevant="additions">
-    {csrfToken && soundBlocked && <div className="public-support-notice public-support-audio-hint"><span>Activate message sounds on this page.</span><button type="button" onClick={() => { void sound.current?.activate().catch(() => {}); }}>Enable sound</button></div>}
     {csrfToken && [welcome, reply].map((notice, index) => notice && notice.ownerId === userId && <div key={notice.message.id} className="public-support-notice">
       <a href={consolePageUrl(consoleOrigin, `/support?ticket=${encodeURIComponent(notice.message.ticketId)}`)} onClick={() => (index === 0 ? setWelcome : setReply)(undefined)}>
         <strong>{index === 0 ? 'Welcome to kineticRouter!' : 'New support message'}</strong>

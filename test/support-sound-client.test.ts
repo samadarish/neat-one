@@ -13,7 +13,7 @@ vi.mock('../packages/portal-contract/src/support-audio', () => ({
   },
 }));
 const controllers: SupportSoundController[] = [];
-beforeEach(() => { audio.instances.length = 0; });
+beforeEach(() => { audio.instances.length = 0; localStorage.clear(); });
 afterEach(() => { controllers.splice(0).forEach(controller => controller.close()); vi.restoreAllMocks(); });
 function fixture({ sound = true, initialized = true } = {}) {
   const preferences = { sound, initialized }, claims = new Set<string>();
@@ -34,6 +34,42 @@ function fixture({ sound = true, initialized = true } = {}) {
   return { create, fetchImpl, preferences, claims };
 }
 describe('shared support sound delivery', () => {
+  it('activates sound on startup by default without a separate enable step or a sample sound', async () => {
+    const f = fixture(), controller = f.create();
+    controller.start(); controller.start();
+    expect(audio.instances[0]!.activate).toHaveBeenCalledOnce();
+    expect(audio.instances[0]!.start).not.toHaveBeenCalled();
+    expect(f.fetchImpl).not.toHaveBeenCalled();
+    await controller.notify('first-reply');
+    expect(audio.instances[0]!.start).toHaveBeenCalledOnce();
+  });
+  it('retries activation on ordinary clicks, typing, taps, and returning to the page and removes listeners on logout', () => {
+    const f = fixture(), controller = f.create(), listen = vi.spyOn(window, 'addEventListener');
+    controller.start();
+    const activation = audio.instances[0]!.activate;
+    for (const name of ['click', 'keydown', 'pointerup']) {
+      const listener = listen.mock.calls.find(([type]) => type === name)![1] as EventListener;
+      listener({ isTrusted: true } as Event);
+    }
+    window.dispatchEvent(new Event('focus')); window.dispatchEvent(new Event('pageshow'));
+    expect(activation).toHaveBeenCalledTimes(6);
+    window.dispatchEvent(new Event('click'));
+    expect(activation).toHaveBeenCalledTimes(6);
+    controller.close();
+    window.dispatchEvent(new Event('focus')); window.dispatchEvent(new Event('pageshow'));
+    expect(activation).toHaveBeenCalledTimes(6);
+  });
+  it('preserves an explicit local mute instead of automatically enabling it on startup or focus', async () => {
+    const f = fixture({ sound: false });
+    localStorage.setItem('kinetic-support-alerts:customer', JSON.stringify({ sound: false }));
+    const controller = f.create(localStorage); controller.start();
+    window.dispatchEvent(new Event('focus'));
+    expect(audio.instances[0]!.activate).not.toHaveBeenCalled();
+    await controller.notify('muted');
+    expect(audio.instances[0]!.start).not.toHaveBeenCalled();
+    await controller.setSound(true);
+    expect(audio.instances[0]!.activate).toHaveBeenCalledOnce();
+  });
   it('plays once when website and console tabs receive the same message', async () => {
     const f = fixture(), website = f.create(), consoleTab = f.create();
     await Promise.all([website.notify('message-1'), consoleTab.notify('message-1')]);

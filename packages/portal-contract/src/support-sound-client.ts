@@ -18,10 +18,14 @@ export class SupportSoundController {
   private writes = Promise.resolve();
   private epoch = 0;
   private stopped = false;
+  private started = false;
   private pendingWrites = 0;
   private enabled: boolean;
   private readonly activateGesture = (event: Event) => {
-    if (event.isTrusted && this.enabled) void this.activate().catch(() => {});
+    if (event.isTrusted) this.activateIfEnabled();
+  };
+  private readonly activateIfEnabled = () => {
+    if (!this.stopped && this.enabled) void this.activate().catch(() => {});
   };
 
   constructor(private readonly options: Options) {
@@ -29,8 +33,14 @@ export class SupportSoundController {
     this.audio = new SupportAudio(options.onState);
   }
   start() {
+    if (this.started || this.stopped) return;
+    this.started = true;
     window.addEventListener('click', this.activateGesture, { capture: true });
     window.addEventListener('keydown', this.activateGesture, { capture: true });
+    window.addEventListener('pointerup', this.activateGesture, { capture: true });
+    window.addEventListener('focus', this.activateIfEnabled);
+    window.addEventListener('pageshow', this.activateIfEnabled);
+    this.activateIfEnabled();
   }
   private async request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
     const response = await (this.options.fetchImpl ?? fetch)(new URL(`/portal/v1/support/${path}`, this.options.origin), {
@@ -47,7 +57,9 @@ export class SupportSoundController {
   private apply(sound: boolean) {
     if (this.stopped) return;
     if (!sound) this.cancel();
+    const changed = this.enabled !== sound;
     this.enabled = sound;
+    if (sound && changed && this.started) this.activateIfEnabled();
     try {
       const previous = readSupportPreferences(this.options.userId, this.options.storage);
       this.options.storage?.setItem(supportPreferenceKey(this.options.userId), JSON.stringify({ ...previous, sound }));
@@ -109,5 +121,8 @@ export class SupportSoundController {
     this.stopped = true; this.cancel(); this.controller.abort(); this.audio.close();
     window.removeEventListener('click', this.activateGesture, { capture: true });
     window.removeEventListener('keydown', this.activateGesture, { capture: true });
+    window.removeEventListener('pointerup', this.activateGesture, { capture: true });
+    window.removeEventListener('focus', this.activateIfEnabled);
+    window.removeEventListener('pageshow', this.activateIfEnabled);
   }
 }

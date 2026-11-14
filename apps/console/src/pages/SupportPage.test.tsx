@@ -291,7 +291,7 @@ describe('support inbox and conversation', () => {
     expect(html).toContain('Refresh');
     expect(html).toContain('My request failed.');
   });
-  it('groups preferences in settings and shows sound activation only after a blocked attempt', () => {
+  it('groups preferences in settings without requiring a separate sound activation step', () => {
     support.soundEnabled = true; support.soundReady = true; support.desktopEnabled = true;
     const html = renderPage();
     expect(html).toContain('aria-label="Support settings"');
@@ -300,7 +300,7 @@ describe('support inbox and conversation', () => {
     support.soundReady = false;
     expect(renderPage()).not.toContain('Allow sound');
     support.soundBlocked = true;
-    expect(renderPage()).toContain('Allow sound');
+    expect(renderPage()).not.toContain('Allow sound');
     support.soundEnabled = false;
     expect(renderPage()).not.toContain('Allow sound');
   });

@@ -12,7 +12,8 @@ vi.mock('../apps/site/components/use-public-session', () => ({ usePublicSession:
 vi.mock('@kineticrouter/portal-contract/support-client', async importOriginal => ({
   ...await importOriginal<object>(),
   SupportSoundController: class {
-    notify = vi.fn(); close = vi.fn(); constructor() { state.sounds.push(this); }
+    notify = vi.fn(() => this.options.onState({ ready: false, blocked: true })); close = vi.fn();
+    constructor(private options: { onState(state: { ready: boolean; blocked: boolean }): void }) { state.sounds.push(this); }
     start() {} connect() { return Promise.resolve(); } activate() { return Promise.resolve(); }
   },
 }));
@@ -32,6 +33,8 @@ describe('public-page notification UI', () => {
       expect(host.querySelector('.public-support-notice')?.textContent).toContain('Hello from support');
       expect(host.querySelector('a')?.href).toBe('https://console.example.test/support?ticket=ticket-1');
       expect(state.sounds[0]!.notify).toHaveBeenCalledExactlyOnceWith('reply-1');
+      expect(host.textContent).not.toContain('Enable sound');
+      expect(host.textContent).not.toContain('Activate message sounds');
       expect(fetchImpl).toHaveBeenCalledWith('https://console.example.test/portal/v1/support/events', expect.objectContaining({ credentials: 'include' }));
       state.session = null;
       await act(async () => root.render(<SupportNotifications />));

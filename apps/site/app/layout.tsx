@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import { THEME_BOOTSTRAP_SCRIPT } from '@kineticrouter/platform-config/theme';
 import { LOCALE_BOOTSTRAP_SCRIPT } from '@kineticrouter/platform-config/locale';
+import { SUPPORT_AUDIO_BOOTSTRAP_SCRIPT } from '@kineticrouter/portal-contract/support-client';
 import { loadCatalog } from '@kineticrouter/i18n';
 import { getRequestLocale, translateMetadata } from '@/data/locale';
 import { SiteLocaleProvider } from '@/components/site-locale';
@@ -58,7 +59,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
     // Browser auto-translation can rewrite server HTML before hydration. The
     // local catalogs own language selection and translation on both sites.
     <html lang={locale} translate="no" className="dark notranslate" suppressHydrationWarning>
-      <head><link rel="preload" href="/fonts/inter.woff2" as="font" type="font/woff2" crossOrigin="anonymous" /><script dangerouslySetInnerHTML={{ __html: `${THEME_BOOTSTRAP_SCRIPT}\n${LOCALE_BOOTSTRAP_SCRIPT}` }} /></head>
+      <head><link rel="preload" href="/fonts/inter.woff2" as="font" type="font/woff2" crossOrigin="anonymous" /><script dangerouslySetInnerHTML={{ __html: `${THEME_BOOTSTRAP_SCRIPT}\n${LOCALE_BOOTSTRAP_SCRIPT}\n${SUPPORT_AUDIO_BOOTSTRAP_SCRIPT}` }} /></head>
       <body><SiteLocaleProvider locale={locale} messages={messages}>{children}<AnalyticsTracker /><SupportNotifications /></SiteLocaleProvider></body>
     </html>
   );
