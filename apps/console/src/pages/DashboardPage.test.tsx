@@ -10,12 +10,13 @@ const view = vi.hoisted(() => ({
   queries: new Map<string, () => unknown>(),
   refresh: undefined as (() => void) | undefined,
   retry: undefined as (() => void) | undefined,
+  capabilities: {} as Record<string, boolean>,
 }));
 vi.mock('@tanstack/react-query', async importOriginal => ({
   ...await importOriginal<typeof import('@tanstack/react-query')>(),
   useQuery: ({ queryKey }: { queryKey: string[] }) => view.queries.get(queryKey[0]!)!(),
 }));
-vi.mock('../lib/auth', () => ({ useAuth: () => ({ capabilities: {} }) }));
+vi.mock('../lib/auth', () => ({ useAuth: () => ({ capabilities: view.capabilities }) }));
 vi.mock('../components/QuickIntegration', () => ({ QuickIntegration: () => null }));
 vi.mock('../components/Ui', async importOriginal => {
   const actual = await importOriginal<typeof import('../components/Ui')>();
@@ -40,7 +41,7 @@ const dashboard: Dashboard = {
 };
 type Readiness = { status: 'ready' | 'degraded' };
 const cleanup: Array<() => void> = [];
-afterEach(() => { cleanup.splice(0).forEach(run => run()); view.queries.clear(); view.refresh = undefined; view.retry = undefined; vi.restoreAllMocks(); });
+afterEach(() => { cleanup.splice(0).forEach(run => run()); view.queries.clear(); view.capabilities = {}; view.refresh = undefined; view.retry = undefined; vi.restoreAllMocks(); });
 
 function setup(readDashboard: () => Promise<Dashboard>, readReadiness: () => Promise<Readiness>, cached = true) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
@@ -49,8 +50,23 @@ function setup(readDashboard: () => Promise<Dashboard>, readReadiness: () => Pro
   const unsubscribeAccount = account.subscribe(() => {}), unsubscribeReadiness = readiness.subscribe(() => {});
   view.queries.set('dashboard', () => account.getCurrentResult());
   view.queries.set('readiness', () => readiness.getCurrentResult());
+  // Looked up only when the balance is low; idle here unless a test supplies a result.
+  const subscriptions = new QueryObserver(client, { queryKey: ['subscriptions'], queryFn: async () => [], enabled: false });
+  view.queries.set('subscriptions', () => subscriptions.getCurrentResult());
   cleanup.push(() => { unsubscribeAccount(); unsubscribeReadiness(); client.clear(); });
   return { account, readiness };
+}
+/** Renders the dashboard for one account, with the given answer to the subscription lookup. */
+function renderAccount(user: Partial<Dashboard['user']>, subscriptions?: { status: string }[] | 'failed') {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  const account = new QueryObserver(client, { queryKey: ['dashboard'], queryFn: async () => dashboard, initialData: { ...dashboard, user: { ...dashboard.user, ...user } }, enabled: false });
+  const readiness = new QueryObserver(client, { queryKey: ['readiness'], queryFn: async () => ({ status: 'ready' }) as Readiness, initialData: { status: 'ready' } as Readiness, enabled: false });
+  view.queries.set('dashboard', () => account.getCurrentResult());
+  view.queries.set('readiness', () => readiness.getCurrentResult());
+  view.queries.set('subscriptions', () => subscriptions === undefined ? { isSuccess: false, isError: false, data: undefined }
+    : subscriptions === 'failed' ? { isSuccess: false, isError: true, data: undefined } : { isSuccess: true, isError: false, data: subscriptions });
+  cleanup.push(() => client.clear());
+  return render();
 }
 function render() { return renderToStaticMarkup(<MemoryRouter><DashboardPage /></MemoryRouter>); }
 function deferred<T>() {
@@ -122,5 +138,56 @@ describe('Dashboard refresh', () => {
     expect(html).toContain('$40.00'); expect(html).toContain('Service status is unavailable.');
     expect(html).toContain('Use Refresh to try again.');
     expect(html).not.toContain('Refreshing…');
+  });
+});
+
+describe('Dashboard balance', () => {
+  const low = (html: string) => html.includes('overview-kpi-warning');
+
+  it('shows the usual balance card while credit is comfortable', () => {
+    const html = renderAccount({ balance: '12.50' }, []);
+    expect(low(html)).toBe(false);
+    expect(html).toContain('Available credit');
+    expect(html).not.toContain('Low balance');
+  });
+
+  it('says the balance is low, in words, and offers to redeem when the account can', () => {
+    view.capabilities = { redeemWrites: true };
+    const html = renderAccount({ balance: '0.40' }, []);
+    expect(low(html)).toBe(true);
+    expect(html).toContain('Low balance');
+    expect(html).not.toContain('Available credit');
+    expect(html).toMatch(/class="overview-kpi-action"[^>]*href="\/redeem"|href="\/redeem"[^>]*class="overview-kpi-action"/);
+  });
+
+  it('does not offer redemption inside the card when redeeming is switched off', () => {
+    const html = renderAccount({ balance: '0.40' }, []);
+    expect(low(html)).toBe(true);
+    expect(html).not.toContain('overview-kpi-action');
+  });
+
+  it('uses the customer\'s own alert amount when they set one', () => {
+    expect(low(renderAccount({ balance: '12.50', balanceNotifyEnabled: true, balanceNotifyThreshold: '20' }, []))).toBe(true);
+    expect(low(renderAccount({ balance: '12.50', balanceNotifyEnabled: false, balanceNotifyThreshold: '20' }, []))).toBe(false);
+    expect(low(renderAccount({ balance: '0.40', balanceNotifyEnabled: true, balanceNotifyThreshold: '0.25' }, []))).toBe(false);
+  });
+
+  it('stays quiet for an account that runs on an active subscription', () => {
+    expect(low(renderAccount({ balance: '0' }, [{ status: 'active' }]))).toBe(false);
+    expect(low(renderAccount({ balance: '0' }, [{ status: 'expired' }]))).toBe(true);
+  });
+
+  it('waits for the subscription lookup instead of flashing a warning, and warns if it cannot be made', () => {
+    expect(low(renderAccount({ balance: '0' }))).toBe(false);
+    expect(low(renderAccount({ balance: '0' }, 'failed'))).toBe(true);
+  });
+
+  it('never warns an account that does not spend from a balance', () => {
+    expect(low(renderAccount({ balance: '0', runMode: 'simple' }, []))).toBe(false);
+  });
+
+  it('skips the subscription lookup when subscriptions are not offered', () => {
+    view.capabilities = { subscriptions: false };
+    expect(low(renderAccount({ balance: '0' }))).toBe(true);
   });
 });

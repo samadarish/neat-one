@@ -70,7 +70,7 @@ function deferred<T>() {
 describe('Usage pricing and manual refresh', () => {
   it('opens public pricing separately without requiring Playground or an auth provider', () => {
     const html = fixture(false).render();
-    expect(html).toContain(`href="${publicSiteHref('/pricing')}" target="_blank" rel="noopener noreferrer">Public pricing</a>`);
+    expect(html).toContain(`href="${publicSiteHref('/pricing')}" target="_blank" rel="noopener noreferrer">Public pricing<svg`);
     expect(html).not.toContain('href="/playground"');
     expect(html).not.toContain('Model rates');
   });

@@ -4,6 +4,7 @@ import type { AnalyticsAcquisition, AnalyticsActions, AnalyticsOverview, Analyti
 import { ACTIONS, DAY_MS, SESSION_MS, analyticsDay, metricRating, previousRange, retentionDay, type Acquisition, type AnalyticsSession, type AnalyticsStore, type ReportKind, type StoredEvent } from './model.js';
 import { ANALYTICS_SCHEMA } from './schema.js';
 import { localHour } from '../metrics/time.js';
+import { logStorageFailure } from '../logger.js';
 import type { CustomerActivityObservation } from './model.js';
 
 const fields = `id uuid, "pageId" uuid, "sessionId" uuid, "visitorId" uuid, day date, surface text, path text, at bigint, name text, "engagementMs" bigint, metric text, "metricId" text, value double precision`;
@@ -19,7 +20,8 @@ export class PostgresAnalyticsStore implements AnalyticsStore {
   private partitionsReady = '';
   constructor(url: string, readonly timezone = 'Asia/Kolkata') {
     this.pool = new Pool({ connectionString: url, max: 4, connectionTimeoutMillis: 1500, idleTimeoutMillis: 30_000, statement_timeout: 5000, query_timeout: 6500, application_name: 'kineticrouter-analytics' });
-    this.pool.on('error', () => { /* Individual operations expose availability; never crash account APIs. */ });
+    // Individual operations expose availability; an idle connection error must never crash account APIs.
+    this.pool.on('error', error => logStorageFailure('analytics-pool', error));
   }
   async initialize() {
     if (this.initialized) return this.initialized;
@@ -49,7 +51,7 @@ export class PostgresAnalyticsStore implements AnalyticsStore {
     }
     this.partitionsReady = today;
   }
-  async session(visitorId: string, acquisition: Acquisition, now: number): Promise<AnalyticsSession> {
+  async session(visitorId: string, acquisition: Acquisition, now: number): Promise<AnalyticsSession & { created?: boolean }> {
     await this.initialize();
     const client = await this.pool.connect();
     try {
@@ -57,13 +59,14 @@ export class PostgresAnalyticsStore implements AnalyticsStore {
       await client.query('INSERT INTO kr_analytics_visitors(id, first_seen) VALUES($1,$2) ON CONFLICT DO NOTHING', [visitorId, now]);
       const visitor = (await client.query('SELECT * FROM kr_analytics_visitors WHERE id=$1 FOR UPDATE', [visitorId])).rows[0]!;
       const old = visitor.current_session ? (await client.query('SELECT * FROM kr_analytics_sessions WHERE id=$1', [visitor.current_session])).rows[0] : undefined;
-      let row = old;
+      let row = old, created = false;
       if (!row || now - Number(row.last_seen) >= SESSION_MS) {
+        created = true;
         row = (await client.query(`INSERT INTO kr_analytics_sessions(id,visitor_id,started_at,last_seen,referrer,source,medium,campaign,device,browser,os) VALUES($1,$2,$3,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`, [randomUUID(), visitorId, now, acquisition.referrer, acquisition.source, acquisition.medium, acquisition.campaign, acquisition.device, acquisition.browser, acquisition.os])).rows[0]!;
         await client.query('UPDATE kr_analytics_visitors SET current_session=$2 WHERE id=$1', [visitorId, row.id]);
       }
       await client.query('COMMIT');
-      return { id: row.id, visitorId, startedAt: Number(row.started_at), lastSeen: Number(row.last_seen), firstSeen: Number(visitor.first_seen), referrer: row.referrer, source: row.source, medium: row.medium, campaign: row.campaign, device: row.device, browser: row.browser, os: row.os };
+      return { id: row.id, visitorId, startedAt: Number(row.started_at), lastSeen: Number(row.last_seen), firstSeen: Number(visitor.first_seen), referrer: row.referrer, source: row.source, medium: row.medium, campaign: row.campaign, device: row.device, browser: row.browser, os: row.os, created };
     } catch (error) { await client.query('ROLLBACK').catch(() => {}); throw error; }
     finally { client.release(); }
   }

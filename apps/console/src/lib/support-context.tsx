@@ -9,6 +9,7 @@ import { claimSupportAlert, isIncomingSupportMessage, readSupportPreferences, su
 import { SupportSoundController, SupportAudioBlockedError } from '@kineticrouter/portal-contract/support-client';
 import { clearSupportImageDrafts } from './support-image-drafts';
 import { scheduleSupportWelcome } from './support-welcome';
+import { setTitleUnreadCount } from './page-title';
 
 type Connection = 'connecting' | 'connected' | 'reconnecting' | 'unavailable';
 type SupportContextValue = {
@@ -213,7 +214,7 @@ export function SupportProvider({ children }: PropsWithChildren) {
     window.addEventListener('focus', focus); heartbeat(); const interval = setInterval(heartbeat, 30000);
     return () => { disposed = true; clearInterval(interval); ['pointerdown', 'keydown', 'scroll', 'pointermove'].forEach(name => window.removeEventListener(name, activity)); window.removeEventListener('focus', focus); };
   }, [admin, connection, prefix]);
-  useEffect(() => { const original = document.title; document.title = unreadCount ? `(${unreadCount}) kineticRouter` : 'kineticRouter'; return () => { document.title = original; }; }, [unreadCount]);
+  useEffect(() => { setTitleUnreadCount(unreadCount); return () => setTitleUnreadCount(0); }, [unreadCount]);
   useEffect(() => { if (!notice) return; const timer = setTimeout(() => setNotice(undefined), 6500); return () => clearTimeout(timer); }, [notice]);
   const setPresence = useCallback(async (mode: SupportPresenceMode) => { const value = await portalApi<SupportPresence>(`${prefix}/presence`, { method: 'PATCH', ...jsonBody({ mode }) }); setPresenceState(value); }, [prefix]);
   const setStatusText = useCallback(async (statusText: string) => { const value = await portalApi<SupportPresence>(`${prefix}/presence`, { method: 'PATCH', ...jsonBody({ statusText }) }); setPresenceState(value); }, [prefix]);

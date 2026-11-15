@@ -17,7 +17,7 @@ export function WebsiteSettingsPage() {
   });
   return <>
     <PageHeader title="Website settings" description="Manage the social links in your website footer." />
-    {settings.isLoading ? <LoadingState label="Loading website settings" /> : settings.data
+    {settings.isLoading ? <LoadingState label="Loading website settings" shape="form" /> : settings.data
       ? <SocialLinksEditor key={user?.id} initial={settings.data} reload={async () => (await settings.refetch({ throwOnError: true })).data!} />
       : <ErrorState error={settings.error} retry={() => void settings.refetch()} />}
   </>;

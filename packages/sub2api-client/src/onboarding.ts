@@ -10,7 +10,12 @@ const cookieNames = new Set(['email_oauth_state', 'email_oauth_redirect', 'email
 // with the existing identity service; only its own tokens establish portal users.
 export class Sub2ApiOnboardingClient {
   private readonly client: Sub2ApiClient;
-  constructor(private readonly baseUrl: string, private readonly fetcher: typeof fetch = fetch) {
+  /**
+   * `oauthBaseUrl` serves only the Google sign-in exchange, which carries the
+   * identity service's own cookies and redirects. It can stay on the public
+   * address while the JSON calls use a private one.
+   */
+  constructor(baseUrl: string, private readonly fetcher: typeof fetch = fetch, private readonly oauthBaseUrl: string = baseUrl) {
     this.client = new Sub2ApiClient(baseUrl, fetcher);
   }
 
@@ -66,7 +71,7 @@ export class Sub2ApiOnboardingClient {
   private async oauthRequest(path: string, method: 'GET' | 'POST', body: unknown, cookies: OAuthCookieJar): Promise<OAuthReply> {
     let response: Response;
     try {
-      response = await this.fetcher(`${this.baseUrl.replace(/\/+$/, '')}/${path}`, {
+      response = await this.fetcher(`${this.oauthBaseUrl.replace(/\/+$/, '')}/${path}`, {
         method, redirect: 'manual', signal: AbortSignal.timeout(18_000),
         headers: { Accept: 'application/json', 'Accept-Language': 'en', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), Cookie: Object.entries(cookies).filter(([name, value]) => cookieNames.has(name) && /^[A-Za-z0-9_\-%.=]+$/.test(value)).map(([name, value]) => `${name}=${value}`).join('; ') },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),

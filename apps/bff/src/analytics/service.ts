@@ -3,9 +3,9 @@ import { Hono, type Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
-import { getConnInfo } from '@hono/node-server/conninfo';
 import { analyticsBootstrapSchema, analyticsCollectSchema, analyticsQuerySchema, type AnalyticsAction, type AnalyticsLive, type AnalyticsQuery, type AnalyticsScope, type AnalyticsSurface, type PortalUser } from '@kineticrouter/portal-contract';
 import { config } from '../config.js';
+import { clientAddress } from '../client-ip.js';
 import { logger } from '../logger.js';
 import { MemoryAnalyticsStore } from './memory-store.js';
 import { PostgresAnalyticsStore } from './postgres-store.js';
@@ -13,6 +13,10 @@ import { DAY_MS, analyticsDay, normalizePath, retentionDay, type Acquisition, ty
 
 const ACTIVE_MS = 90_000;
 const TOKEN_MS = 5 * 60_000;
+/** Per-minute allowances. A tab renews its identity every few minutes, so these sit far above honest use. */
+const BOOTSTRAPS_PER_CLIENT = 300;
+const NEW_VISITS_PER_CLIENT = 10;
+const NEW_VISITS_OVERALL = 300;
 const visitorCookie = 'kr_analytics_visitor';
 const legacyDisabledCookie = 'kr_analytics_disabled';
 type Identity = { visitorId: string; sessionId: string; tabId: string; origin: string; auth: string; userId?: string; device: string; expiresAt: number };
@@ -65,20 +69,26 @@ export class AnalyticsService {
       c.header('Access-Control-Allow-Methods', 'POST, OPTIONS'); c.header('Access-Control-Allow-Headers', 'Content-Type, Accept'); c.header('Access-Control-Max-Age', '600'); return c.body(null, 204);
     });
     app.post('/bootstrap', async c => {
+      const client = this.clientKey(c);
+      if (!this.allow(`bootstrap:${client}`, BOOTSTRAPS_PER_CLIENT)) return this.failure(c, 429, 'RATE_LIMITED', 'Analytics is busy.');
       const input = analyticsBootstrapSchema.parse(await c.req.json());
-      if (!this.allow(`bootstrap:${this.clientKey(c)}`, 2000)) return this.failure(c, 429, 'RATE_LIMITED', 'Analytics is busy.');
       const user = getCookie(c, config.sessionCookieName) ? await options.identify(getCookie(c, config.sessionCookieName)!).catch(() => undefined) : undefined;
       const disabled = user?.role === 'admin' || /bot|crawler|spider|headless|lighthouse/i.test(c.req.header('user-agent') ?? '');
+      const untracked = () => c.json({ ok: true, data: { enabled: false, timezone: config.serverTimezone } });
       if (!this.enabled || disabled) {
         const id = this.readVisitor(c);
         if (id) for (const [key, item] of this.presence) if (item.visitorId === id) this.presence.delete(key);
-        return c.json({ ok: true, data: { enabled: false, timezone: config.serverTimezone } });
+        return untracked();
       }
+      // This endpoint needs no sign-in and each new visit writes rows, so the visits one
+      // address may start are bounded. Beyond that the page simply goes untracked.
+      if (this.reached(`visits:${client}`, NEW_VISITS_PER_CLIENT) || this.reached('visits', NEW_VISITS_OVERALL)) return untracked();
       let visitorId = this.readVisitor(c);
       if (!visitorId) { visitorId = randomUUID(); this.cookie(c, visitorCookie, this.sign(visitorId, 'visitor')); }
       if (getCookie(c, legacyDisabledCookie)) deleteCookie(c, legacyDisabledCookie, { httpOnly: true, secure: config.production, sameSite: 'Lax', path: '/' });
       const acquisition = this.acquisition(input, c.req.header('user-agent') ?? '');
       const session = await this.store.session(visitorId, acquisition, this.now());
+      if (session.created) { this.allow(`visits:${client}`, NEW_VISITS_PER_CLIENT); this.allow('visits', NEW_VISITS_OVERALL); }
       this.health.storageAvailable = true;
       const identity: Identity = { visitorId, sessionId: session.id, tabId: input.tabId, origin: c.req.header('origin')!, auth: this.authBinding(getCookie(c, config.sessionCookieName)), userId: user?.id, device: acquisition.device, expiresAt: this.now() + TOKEN_MS };
       return c.json({ ok: true, data: { enabled: true, token: this.sign(JSON.stringify(identity), 'token'), expiresAt: identity.expiresAt, visitorId, sessionId: session.id, timezone: config.serverTimezone } });
@@ -148,10 +158,12 @@ export class AnalyticsService {
   private authBinding(value?: string) { return createHmac('sha256', config.sessionEncryptionKey).update(`analytics:auth:${value ?? ''}`).digest('base64url'); }
   revokeSession(cookie: string) { const binding = this.authBinding(cookie); this.revoked.set(binding, this.now() + TOKEN_MS); for (const [key, item] of this.presence) if (item.auth === binding) this.presence.delete(key); }
   private clientKey(c: Context) {
-    let address = 'unknown';
-    try { address = getConnInfo(c).remote.address ?? address; } catch { /* Request fixtures have no socket. */ }
-    if (config.trustProxy) address = c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? address;
-    return createHmac('sha256', config.sessionEncryptionKey).update(address).digest('hex').slice(0, 20);
+    return createHmac('sha256', config.sessionEncryptionKey).update(clientAddress(c) ?? 'unknown').digest('hex').slice(0, 20);
+  }
+  /** Read-only companion to allow(): true once the key has used its allowance for this minute. */
+  private reached(key: string, maximum: number) {
+    const item = this.rate.get(key);
+    return Boolean(item && item.until > this.now() && item.count >= maximum);
   }
   private allow(key: string, maximum: number) {
     const old = this.rate.get(key); const now = this.now();

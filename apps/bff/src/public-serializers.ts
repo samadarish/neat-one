@@ -23,9 +23,10 @@ export function publicGroup(group: InternalGroup): Group {
   };
 }
 
-export function publicApiKey(key: InternalApiKey): ApiKey {
+/** The secret is included only for a key that was just created; every other response is masked. */
+export function publicApiKey(key: InternalApiKey, includeSecret = false): ApiKey {
   return {
-    id: key.id, name: key.name, key: key.key, maskedKey: key.maskedKey, status: key.status,
+    id: key.id, name: key.name, ...(includeSecret ? { key: key.key } : {}), maskedKey: key.maskedKey, status: key.status,
     groupId: key.groupId,
     group: key.group ? publicGroup(key.group) : key.group,
     currentConcurrency: key.currentConcurrency,

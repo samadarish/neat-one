@@ -89,15 +89,16 @@ button, a { -webkit-tap-highlight-color: transparent; }
 button:not(:disabled):not([aria-disabled="true"]), a[href]:not([aria-disabled="true"]), select:not(:disabled), summary, [role="button"]:not([aria-disabled="true"]), [role="tab"]:not([aria-disabled="true"]) { cursor:pointer; }
 button:disabled, [aria-disabled="true"] { cursor:not-allowed; }
 
+/* The main action: a soft tint of the brand gradient inside a full-strength gradient border. */
 .brand-cta {
-  background: var(--brand-gradient);
-  color: var(--brand-on-gradient);
-  transition: filter .18s ease, transform .18s ease;
+  border: 1px solid transparent;
+  background: var(--brand-button-fill) padding-box, var(--brand-gradient) border-box;
+  color: var(--brand-button-text);
+  transition: transform .18s ease;
 }
 
-.brand-cta:hover:not(:disabled):not([aria-disabled="true"]),
-.docs-article .docs-home-button-primary:hover { filter: brightness(1.05) saturate(1.08); }
-.brand-cta:active { transform: translateY(1px); }
+.brand-cta:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--brand-button-fill-hover) padding-box, var(--brand-gradient) border-box; }
+.brand-cta:active { background: var(--brand-button-fill-active) padding-box, var(--brand-gradient) border-box; transform: translateY(1px); }
 
 .bg-primary.text-white {
   background-image: none;
@@ -441,7 +442,8 @@ textarea:focus-visible {
 .docs-home-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: .9rem; margin-top: 2rem; }
 .docs-article .docs-home-button { display: inline-flex; min-height: 3.25rem; align-items: center; justify-content: center; border: 1px solid var(--border); border-radius: .65rem; padding: .75rem 1.6rem; color: var(--foreground); font-size: .9rem; font-weight: 700; text-decoration: none; transition: filter .16s ease, transform .16s ease, border-color .16s ease; }
 .docs-article .docs-home-button:hover { transform: translateY(-1px); border-color: var(--brand-soft-border); }
-.docs-article .docs-home-button-primary { border-color: transparent; background: var(--brand-gradient); color: var(--brand-on-gradient); }
+.docs-article .docs-home-button-primary { border-color: transparent; background: var(--brand-button-fill) padding-box, var(--brand-gradient) border-box; color: var(--brand-button-text); }
+.docs-article .docs-home-button-primary:hover { border-color: transparent; background: var(--brand-button-fill-hover) padding-box, var(--brand-gradient) border-box; }
 .docs-home-protocols { margin-top: 1.5rem; border-top: 1px solid var(--border); padding-top: 2.5rem; }
 .docs-article .docs-home-protocols > h2 { margin: 0; border: 0; padding: 0; text-align: center; font-size: clamp(1.65rem, 4vw, 2.15rem); }
 .docs-home-protocols > [role='tablist'] { justify-content: center; overflow-x: auto; overscroll-behavior-inline: contain; }

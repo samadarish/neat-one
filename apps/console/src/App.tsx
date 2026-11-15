@@ -1,8 +1,10 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { useTranslations } from '@kineticrouter/i18n/react';
 import { PortalShell, RouteBoundary } from './components/PortalShell';
 import { ErrorState, LoadingState } from './components/Ui';
 import { useAuth } from './lib/auth';
+import { pageNameFor, setPageTitle } from './lib/page-title';
 import { SupportProvider } from './lib/support-context';
 import { PlaygroundGate, PlaygroundProvider } from './lib/playground-context';
 import { PlaygroundIntroductionProvider } from './lib/playground-introduction-context';
@@ -28,6 +30,9 @@ const SupportWelcomePage = lazy(() => import('./pages/SupportWelcomePage').then(
 export function App() {
   const auth = useAuth();
   const location = useLocation();
+  const { text } = useTranslations();
+  // Each tab says which page it holds, in the reader's language.
+  useEffect(() => { const name = pageNameFor(location.pathname); setPageTitle(name ? text(name) : ''); }, [location.pathname, text]);
   if (auth.loading) return <div className="app-loading"><span className="brand-mark app-loading-mark" /><LoadingState label="Opening your console" /></div>;
   if (auth.error) return <div className="app-loading"><ErrorState error={auth.error} retry={() => void auth.refresh()} /></div>;
   return <Routes>

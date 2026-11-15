@@ -62,6 +62,8 @@ describe('redemption route', () => {
       withLock: async () => { throw new Error('cache unavailable'); },
       ping: async () => {},
       hitRateLimit: async () => false,
+      peekRateLimit: async () => false,
+      userSessionIds: async () => [],
       close: async () => {},
     };
     const client = new Sub2ApiClient('https://account.invalid/api/v1', async () => jsonResponse({

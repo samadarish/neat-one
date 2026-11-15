@@ -187,6 +187,18 @@ describe('Turnstile authentication relay', () => {
     expect(resource.upstreamBodies('auth/send-verify-code')).toHaveLength(1);
   });
 
+  it('does not let failed proofs use up the code allowance of someone else\'s address', async () => {
+    const resource = setup();
+    // A stranger submits the address with proofs the account service rejects.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      expect((await resource.post('email/send-code', { email: credentials.email, turnstileToken: 'forged-proof' })).status).toBe(400);
+    }
+    // The owner of the address can still request a code, and that request is the one that counts.
+    expect((await resource.post('email/send-code', { email: credentials.email, turnstileToken: proof })).status).toBe(200);
+    expect((await resource.post('email/send-code', { email: credentials.email, turnstileToken: proof })).status).toBe(429);
+    expect(resource.upstreamBodies('auth/send-verify-code')).toHaveLength(4);
+  });
+
   it.each([
     ['empty', ''], ['oversized', 'x'.repeat(2049)], ['non-string', 123], ['null', null],
   ])('rejects %s proofs before upstream authentication', async (_label, turnstileToken) => {

@@ -224,7 +224,7 @@ export function SupportPage({ admin = false }: { admin?: boolean }) {
               {active && status.error && status.variables.ticketId === ticket.id && <p className="support-ticket-action-error" role="alert">{failure(status.error)} Try again.</p>}
             </li>;
           })}</ul>}
-          {tickets.isLoading ? <LoadingState label="Loading tickets" /> : tickets.error ? <ErrorState error={tickets.error} retry={() => void tickets.refetch()} /> : !visibleTickets.length && <div className="support-list-empty"><strong>{search.trim() ? 'No matching tickets' : filter === 'open' ? 'No open tickets' : filter === 'resolved' ? 'No resolved tickets' : 'No tickets yet'}</strong><p>{search.trim() ? 'Try another search.' : filter === 'resolved' ? 'Resolved tickets will appear here.' : admin ? 'New customer tickets will appear here.' : 'Create a new ticket if you need help.'}</p></div>}
+          {tickets.isLoading ? <LoadingState label="Loading tickets" shape="list" /> : tickets.error ? <ErrorState error={tickets.error} retry={() => void tickets.refetch()} /> : !visibleTickets.length && <div className="support-list-empty"><strong>{search.trim() ? 'No matching tickets' : filter === 'open' ? 'No open tickets' : filter === 'resolved' ? 'No resolved tickets' : 'No tickets yet'}</strong><p>{search.trim() ? 'Try another search.' : filter === 'resolved' ? 'Resolved tickets will appear here.' : admin ? 'New customer tickets will appear here.' : 'Create a new ticket if you need help.'}</p></div>}
         </div>
         {tickets.data && (page > 1 || tickets.data.total > tickets.data.items.length) && <nav className="support-pagination" aria-label="Ticket pages"><Button variant="ghost" disabled={page <= 1 || tickets.isFetching} onClick={() => setPage(value => value - 1)} aria-label="Previous ticket page"><ChevronLeft size={16} /></Button><span>Page {page}</span><Button variant="ghost" disabled={tickets.isFetching || page * 30 >= tickets.data.total} onClick={() => setPage(value => value + 1)} aria-label="Next ticket page"><ChevronRight size={16} /></Button></nav>}
       </aside>
@@ -439,7 +439,7 @@ function TicketConversation({ admin, ticketId, draftKey, detail, visible }: { ad
     sending.current = true;
     reply.mutate();
   }
-  if (detail.isLoading) return <LoadingState label="Loading conversation" />;
+  if (detail.isLoading) return <LoadingState label="Loading conversation" shape="thread" />;
   if (detail.error || !detail.data) return <ErrorState error={detail.error} retry={() => void detail.refetch()} />;
   const ticket = detail.data.ticket;
   return <>

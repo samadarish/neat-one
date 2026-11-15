@@ -29,3 +29,22 @@ export const logger = pino({
     censor: '[REDACTED]',
   },
 });
+
+const storageFailures = new Map<string, { until: number; suppressed: number }>();
+
+/**
+ * Storage failures reach clients as generic unavailable responses, so the cause
+ * is recorded here. One line per scope every five seconds keeps an outage readable.
+ */
+export function logStorageFailure(scope: string, error: unknown): void {
+  const now = Date.now();
+  const recent = storageFailures.get(scope);
+  if (recent && recent.until > now) { recent.suppressed += 1; return; }
+  const cause = error instanceof Error ? error : new Error(String(error));
+  logger.error({
+    scope,
+    failure: { name: cause.name, message: cause.message, errorCode: (cause as { code?: unknown }).code },
+    ...(recent?.suppressed ? { suppressed: recent.suppressed } : {}),
+  }, 'Storage operation failed');
+  storageFailures.set(scope, { until: now + 5_000, suppressed: 0 });
+}

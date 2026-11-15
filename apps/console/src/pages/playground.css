@@ -29,6 +29,23 @@
 .dark .playground-markdown pre { background: var(--card); }
 .playground-markdown code { font-size: .9em; background: var(--muted); border-radius: 3px; padding: 1px 4px; }
 .playground-markdown pre code { background: transparent; padding: 0; font-size: inherit; }
+/* Fenced code: a quiet bar with the language and a copy button, then the code. */
+.playground-markdown .playground-code { margin: 0 0 10px; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--background); }
+.dark .playground-markdown .playground-code { background: var(--card); }
+.playground-code-bar { min-height: 30px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 5px 0 12px; border-bottom: 1px solid var(--border); color: var(--muted-foreground); font: 500 11px/1 'JetBrains Mono', monospace; }
+.playground-code-bar button { width: 26px; height: 24px; display: grid; place-items: center; flex: none; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--muted-foreground); cursor: pointer; }
+.playground-code-bar button:hover { background: var(--muted); color: var(--foreground); }
+.playground-markdown .playground-code pre, .dark .playground-markdown .playground-code pre { margin: 0; border: 0; border-radius: 0; background: transparent; }
+/* Syntax colours use the console's own tokens, so both themes stay in key. */
+.playground-markdown .hljs-comment, .playground-markdown .hljs-quote, .playground-markdown .hljs-meta { color: var(--muted-foreground); }
+.playground-markdown .hljs-keyword, .playground-markdown .hljs-selector-tag, .playground-markdown .hljs-tag, .playground-markdown .hljs-name, .playground-markdown .hljs-doctag { color: var(--primary); }
+.playground-markdown .hljs-string, .playground-markdown .hljs-regexp, .playground-markdown .hljs-addition, .playground-markdown .hljs-selector-attr, .playground-markdown .hljs-selector-pseudo { color: var(--success); }
+.playground-markdown .hljs-number, .playground-markdown .hljs-literal, .playground-markdown .hljs-symbol, .playground-markdown .hljs-bullet, .playground-markdown .hljs-built_in, .playground-markdown .hljs-type { color: var(--warning); }
+.playground-markdown .hljs-title, .playground-markdown .hljs-section, .playground-markdown .hljs-selector-id, .playground-markdown .hljs-selector-class { color: color-mix(in srgb, var(--primary) 58%, var(--foreground)); }
+.playground-markdown .hljs-attr, .playground-markdown .hljs-attribute, .playground-markdown .hljs-property, .playground-markdown .hljs-variable, .playground-markdown .hljs-template-variable, .playground-markdown .hljs-params { color: color-mix(in srgb, var(--warning) 52%, var(--foreground)); }
+.playground-markdown .hljs-deletion { color: var(--danger); }
+.playground-markdown .hljs-emphasis { font-style: italic; }
+.playground-markdown .hljs-strong { font-weight: 600; }
 .playground-markdown blockquote { border-left: 2px solid var(--border); padding-left: 14px; margin-left: 0; color: var(--muted-foreground); }
 .playground-table-scroll { overflow-x: auto; margin: 12px 0; }
 .playground-markdown table { border-collapse: collapse; font-size: 14px; width: 100%; }
@@ -109,6 +126,8 @@
 .playground-page .playground-markdown li + li { margin-top: 2px; }
 .playground-page .playground-markdown li > :last-child { margin-bottom: 0; }
 .playground-page .playground-markdown pre { padding: 10px 12px; font-size: 13px; line-height: 1.5; }
+.playground-page .playground-markdown .playground-code { margin: 0 0 6px; }
+.playground-page .playground-markdown .playground-code pre { margin: 0; }
 .playground-page .playground-markdown blockquote { padding-left: 10px; }
 .playground-page .playground-markdown hr { border: 0; border-top: 1px solid var(--border); margin: 12px 0; }
 .playground-page .playground-markdown > :first-child { margin-top: 0; }

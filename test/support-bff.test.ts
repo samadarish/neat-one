@@ -1000,3 +1000,71 @@ describe('support presence and event privacy', () => {
     expect(owner.at(-1)).toEqual({ type: 'presence', presence: { status: 'online', statusText: '', lastSeenAt } });
   });
 });
+
+describe('support allowances', () => {
+  it('limits image uploads per account without blocking text replies', async () => {
+    const f = await fixture();
+    const { data } = await f.create();
+    const path = `/support/tickets/${data.ticket.id}/messages`;
+    const send = async () => f.upload(f.customer, path, imageForm({ clientMessageId: randomUUID(), message: '' }, await screenshot()));
+    for (let sent = 0; sent < 10; sent++) expect((await send()).status).toBe(200);
+    const refused = await send();
+    expect(refused.status).toBe(429);
+    expect((await refused.json()).error.code).toBe('SUPPORT_RATE_LIMITED');
+    expect((await f.request(f.customer, path, 'POST', { clientMessageId: randomUUID(), message: 'A text reply still goes through.' })).status).toBe(200);
+    // Another account has its own allowance.
+    expect((await f.upload(f.other, '/support/tickets', imageForm(imageFields(), await screenshot()))).status).toBe(200);
+  });
+
+  it('counts only tickets that were created against the new-ticket allowance', async () => {
+    const f = await fixture();
+    for (let attempt = 0; attempt < 4; attempt++) {
+      expect((await f.request(f.customer, '/support/tickets', 'POST', { ...imageFields('Rejected'), preferredLanguage: 'unsupported' })).status).toBe(400);
+    }
+    for (let created = 0; created < 15; created++) {
+      expect((await f.request(f.customer, '/support/tickets', 'POST', imageFields('Please help.'))).status).toBe(200);
+    }
+    const refused = await f.request(f.customer, '/support/tickets', 'POST', imageFields('One too many.'));
+    expect(refused.status).toBe(429);
+    expect((await (await f.request(f.customer, '/support/tickets')).json()).data.total).toBe(15);
+    expect((await f.request(f.other, '/support/tickets', 'POST', imageFields('A different account.'))).status).toBe(200);
+  });
+
+  it('limits the live connections one account can hold open and frees a slot when one closes', async () => {
+    const f = await fixture();
+    const readers: ReadableStreamDefaultReader<Uint8Array>[] = [];
+    cleanup.push(async () => { await Promise.all(readers.map(reader => reader.cancel().catch(() => {}))); });
+    for (let open = 0; open < 6; open++) {
+      const response = await f.request(f.customer, '/support/events');
+      expect(response.status).toBe(200);
+      const reader = response.body!.getReader();
+      readers.push(reader);
+      expect(new TextDecoder().decode((await reader.read()).value)).toContain('"type":"ready"');
+    }
+    const refused = await f.request(f.customer, '/support/events');
+    expect(refused.status).toBe(429);
+    await readers.shift()!.cancel();
+    await vi.waitFor(async () => {
+      const response = await f.request(f.customer, '/support/events');
+      expect(response.status).toBe(200);
+      readers.push(response.body!.getReader());
+    });
+  });
+
+  it('does not read an upload before the caller is signed in', async () => {
+    const f = await fixture();
+    let pulled = 0;
+    const endless = () => new ReadableStream<Uint8Array>({ pull(controller) { pulled += 64 * 1024; controller.enqueue(new Uint8Array(64 * 1024)); } });
+    const send = (session: PortalSession | undefined, path: string) => f.app.request(`/portal/v1${path}`, {
+      method: 'POST', body: endless(), duplex: 'half',
+      headers: { ...(session ? headers(session) : { origin: config.portalOrigin }), 'content-type': 'multipart/form-data; boundary=upload' },
+    } as RequestInit);
+    expect((await send(undefined, '/support/tickets')).status).toBe(401);
+    expect((await send(undefined, `/support/tickets/${randomUUID()}/messages`)).status).toBe(401);
+    expect(pulled).toBeLessThan(1024 * 1024);
+    // Once signed in, the same oversized body is measured and refused.
+    pulled = 0;
+    expect((await send(f.customer, '/support/tickets')).status).toBe(413);
+    expect(pulled).toBeGreaterThan(11 * 1024 * 1024);
+  });
+});

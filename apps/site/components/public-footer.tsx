@@ -2,6 +2,7 @@ import { SiteLink } from './site-link';
 import { Brand } from './brand';
 import { ProviderLogo } from './provider-logo';
 import { FooterSocialLinks } from './footer-social-links';
+import { ExternalIcon } from './icons';
 import { activeProviderIds } from '@kineticrouter/platform-config/providers';
 import type { SiteConfig } from '@/data/site-config';
 
@@ -32,6 +33,7 @@ export function PublicFooter({ content }: { content: SiteConfig }) {
                         {provider && <ProviderLogo provider={provider} className="h-3.5 w-3.5" />}
                         {link.label}
                         {status && <span className="text-[7px] tracking-wider opacity-60">{status.badgeLabel.toUpperCase()}</span>}
+                        {link.external && <ExternalIcon className="h-3 w-3" />}
                       </SiteLink>
                     </li>
                   );

@@ -17,7 +17,7 @@ export function PlaygroundSettingsPage() {
   const settings = useQuery({ queryKey: playgroundAdminSettingsKey(user?.id), queryFn: async ({ signal }) => playgroundSettingsSchema.parse(await portalApi<unknown>('/admin/playground/settings', { signal })), staleTime: Infinity, refetchOnWindowFocus: false, retry: false });
   return <>
     <PageHeader title="Model settings" description="Choose the shared models for Playground and API key groups." action={available && <Link to="/playground" className="button button-secondary">Open Playground ↗</Link>} />
-    {settings.isLoading ? <LoadingState label="Loading playground settings" /> : settings.data ? <SettingsEditor key={user?.id} settings={settings.data} reload={async () => { const result = await settings.refetch({ throwOnError: true }); return result.data!; }} /> : <ErrorState error={settings.error} retry={() => void settings.refetch()} />}
+    {settings.isLoading ? <LoadingState label="Loading playground settings" shape="form" /> : settings.data ? <SettingsEditor key={user?.id} settings={settings.data} reload={async () => { const result = await settings.refetch({ throwOnError: true }); return result.data!; }} /> : <ErrorState error={settings.error} retry={() => void settings.refetch()} />}
   </>;
 }
 

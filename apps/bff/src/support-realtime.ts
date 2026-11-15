@@ -1,4 +1,5 @@
-import { createClient, type RedisClientType } from 'redis';
+import type { RedisClientType } from 'redis';
+import { createRedisConnection, sharedRedisConnection, type RedisConnection } from './redis-connection.js';
 import { supportPresenceSchema, type SupportEvent, type SupportPresence, type SupportPresenceMode, type SupportPresenceUpdate, type SupportNotificationPreferences } from '@kineticrouter/portal-contract';
 import { config } from './config.js';
 import { logger } from './logger.js';
@@ -50,9 +51,9 @@ export class SupportRealtimeService implements SupportRealtime {
   private lastSeen: number | null = null;
   private mode: SupportPresenceMode = 'automatic';
   private statusText = '';
+  private readonly connection?: RedisConnection;
   private readonly client?: RedisClientType;
   private readonly subscriber?: RedisClientType;
-  private connecting?: Promise<void>;
   private subscribing?: Promise<void>;
   private subscribed = false;
   private closed = false;
@@ -64,9 +65,16 @@ export class SupportRealtimeService implements SupportRealtime {
     catch { logger.warn('Discarded invalid support event'); }
   };
 
-  constructor(private readonly url = config.redisUrl, private readonly now: () => number = Date.now, private readonly production = config.production) {
-    if (url) {
-      this.client = createClient({ url, socket: { connectTimeout: 1500, reconnectStrategy: false }, disableOfflineQueue: true });
+  /**
+   * With no argument the portal's shared connection carries commands when Redis
+   * is configured. A URL opens a connection of its own, and an empty string
+   * delivers events within this process only. Subscriptions always use a
+   * dedicated connection, because a subscribed connection cannot run commands.
+   */
+  constructor(source: string | RedisConnection = sharedRedisConnection('failfast') ?? '', private readonly now: () => number = Date.now, private readonly production = config.production) {
+    this.connection = typeof source === 'string' ? (source ? createRedisConnection(source, 'failfast') : undefined) : source;
+    if (this.connection) {
+      this.client = this.connection.client;
       this.subscriber = this.client.duplicate();
       for (const client of [this.client, this.subscriber]) client.on('error', error => {
         logger.warn({ err: error }, 'Support realtime connection interrupted');
@@ -77,10 +85,8 @@ export class SupportRealtimeService implements SupportRealtime {
   }
 
   private async ready() {
-    if (this.closed || (!this.url && this.production)) throw new Error('Support realtime is unavailable');
-    if (!this.client || this.client.isReady) return;
-    if (!this.connecting) this.connecting = this.client.connect().then(() => undefined).finally(() => { this.connecting = undefined; });
-    await this.connecting;
+    if (this.closed || (!this.connection && this.production)) throw new Error('Support realtime is unavailable');
+    await this.connection?.ready();
   }
 
   private async ensureSubscription() {
@@ -280,6 +286,7 @@ export class SupportRealtimeService implements SupportRealtime {
   async close() {
     this.closed = true;
     this.disconnectAll();
-    for (const client of [this.subscriber, this.client]) if (client?.isOpen) client.destroy();
+    if (this.subscriber?.isOpen) this.subscriber.destroy();
+    await this.connection?.close();
   }
 }

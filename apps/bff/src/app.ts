@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
-import { getConnInfo } from '@hono/node-server/conninfo';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { bodyLimit } from 'hono/body-limit';
 import { secureHeaders } from 'hono/secure-headers';
@@ -60,6 +59,7 @@ import { toCreateKeyBody, toUpdateKeyBody } from './api-key-payload.js';
 import { OPENAI_API_BASE_URL } from '@kineticrouter/platform-config/origins';
 import { DEFAULT_THEME } from '@kineticrouter/platform-config/theme';
 import { constantTimeEqual } from './crypto.js';
+import { clientAddress, forwardClientAddress, rememberClientAddress } from './client-ip.js';
 import { logger } from './logger.js';
 import { toPublicErrorCode, toPublicUpstreamMessage } from './public-errors.js';
 import {
@@ -105,7 +105,13 @@ type SettingsCache = {
 };
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
-const defaultUpstream = new Sub2ApiClient(config.sub2apiBaseUrl);
+/** Signed-in devices one account may hold; the oldest is signed out beyond this. */
+const MAX_SESSIONS_PER_ACCOUNT = 10;
+/** A profile read rewrites an unchanged session only this often, to keep its expiry sliding. */
+const SESSION_REFRESH_MS = 60 * 60 * 1000;
+// When enabled, account-service calls carry the address of the customer they are for.
+const upstreamFetch = config.forwardClientIp ? forwardClientAddress() : undefined;
+const defaultUpstream = new Sub2ApiClient(config.sub2apiBaseUrl, upstreamFetch);
 const configuredWriteGates: WriteGates = {
   keys: config.enableKeyWrites,
   profile: config.enableProfileWrites,
@@ -132,7 +138,26 @@ export function createApp(
   const analytics = new AnalyticsService({ store: options.analyticsStore, enabled: options.analyticsEnabled, now: options.analyticsNow, identify: async cookie => (await store.get(cookie))?.user });
   const adminProfiles = new Map<string, { until: number; value: Promise<boolean> }>();
   const metrics = new MetricsService(analytics, config.serverTimezone, options.analyticsNow);
+  const endSession = async (id: string) => {
+    const revoked = await store.revoke(id);
+    analytics.revokeSession(id);
+    void supportRealtime.revoke(id);
+    adminProfiles.delete(id);
+    if (revoked?.tokens.refreshToken) void revokeRefreshToken(client, id, revoked.tokens.refreshToken);
+  };
+  // Signs out an account's other sessions, oldest first, keeping the newest `keep`.
+  // Failures are logged: neither a sign-in nor a password change may fail because of them.
+  const endOtherSessions = async (userId: string, currentId: string, keep: number) => {
+    try {
+      const others = (await store.userSessionIds(userId)).filter(id => id !== currentId);
+      for (const id of others.slice(0, Math.max(0, others.length - keep))) await endSession(id);
+    } catch (error) {
+      logger.warn({ err: error, sessionId: currentId.slice(0, 8) }, 'Could not sign out other sessions of the account');
+    }
+  };
+  const enforceSessionLimit = (session: PortalSession) => endOtherSessions(session.user.id, session.id, MAX_SESSIONS_PER_ACCOUNT - 1);
 
+  if (config.forwardClientIp) app.use('*', rememberClientAddress);
   app.use('*', secureHeaders({
     contentSecurityPolicy: {
       defaultSrc: ["'none'"],
@@ -155,7 +180,10 @@ export function createApp(
       && (/^\/portal\/v1\/support\/tickets(?:\/[a-f0-9-]{36}\/messages)?$/i.test(c.req.path)
         || /^\/portal\/v1\/admin\/support\/tickets\/[a-f0-9-]{36}\/messages$/i.test(c.req.path))
       && c.req.header('content-type')?.split(';')[0]?.trim().toLowerCase() === 'multipart/form-data';
-    return supportImageUpload ? supportImageBodyLimit(c, next) : standardBodyLimit(c, next);
+    // A body without a length is buffered to measure it. For uploads that would be
+    // megabytes before sign-in is checked, so their limit is applied in the route,
+    // after the session, Origin, CSRF and rate-limit checks.
+    return supportImageUpload ? next() : standardBodyLimit(c, next);
   });
   app.use('*', async (c, next) => {
     const requestId = c.req.header('x-request-id')?.slice(0, 128) || randomUUID();
@@ -227,13 +255,13 @@ export function createApp(
 
   const authRateLimit = loginRateLimit(store);
   installOnboardingRoutes(app, {
-    client: options.onboardingClient ?? new Sub2ApiOnboardingClient(config.sub2apiBaseUrl),
+    client: options.onboardingClient ?? new Sub2ApiOnboardingClient(config.sub2apiBaseUrl, upstreamFetch, config.sub2apiOauthBaseUrl),
     flows: authFlows, sessions: store,
     gates: options.authGates ?? { emailSignup: config.enableEmailSignup, googleSignin: config.enableGoogleSignin },
     settings: () => getPublicSettings(client, settingsCache),
     requireOrigin, rateLimit: authRateLimit,
     finish: async (c, result) => {
-      const response = await establishSession(c, store, client, settingsCache, writeGates, defaultCapabilities, result, await publicPlaygroundEnabled(playgroundSettings));
+      const response = await establishSession(c, store, client, settingsCache, writeGates, defaultCapabilities, result, await publicPlaygroundEnabled(playgroundSettings), enforceSessionLimit);
       analytics.recordAction(c, result.user, 'sign_in', '/sign-in');
       return response;
     },
@@ -244,7 +272,7 @@ export function createApp(
     const result = await client.login(input);
     if (result.requires2fa) return success(c, { requires2fa: true, tempToken: result.tempToken, maskedEmail: result.maskedEmail });
 
-    const response = await establishSession(c, store, client, settingsCache, writeGates, defaultCapabilities, result, await publicPlaygroundEnabled(playgroundSettings));
+    const response = await establishSession(c, store, client, settingsCache, writeGates, defaultCapabilities, result, await publicPlaygroundEnabled(playgroundSettings), enforceSessionLimit);
     analytics.recordAction(c, result.user, 'sign_in', '/sign-in');
     return response;
   });
@@ -253,7 +281,7 @@ export function createApp(
     const input = totpInputSchema.parse(await c.req.json());
     const result = await client.login2fa({ tempToken: input.tempToken, code: input.code });
     if (result.requires2fa) throw new Sub2ApiError({ status: 400, code: 'TOTP_REQUIRED', message: 'A valid authenticator code is required.' });
-    const response = await establishSession(c, store, client, settingsCache, writeGates, defaultCapabilities, result, await publicPlaygroundEnabled(playgroundSettings));
+    const response = await establishSession(c, store, client, settingsCache, writeGates, defaultCapabilities, result, await publicPlaygroundEnabled(playgroundSettings), enforceSessionLimit);
     analytics.recordAction(c, result.user, 'sign_in', '/sign-in');
     return response;
   });
@@ -263,11 +291,7 @@ export function createApp(
     const sessionId = getCookie(c, config.sessionCookieName);
     if (sessionId) {
       try {
-        const revoked = await store.revoke(sessionId);
-        analytics.revokeSession(sessionId);
-        void supportRealtime.revoke(sessionId);
-        adminProfiles.delete(sessionId);
-        if (revoked?.tokens.refreshToken) void revokeRefreshToken(client, sessionId, revoked.tokens.refreshToken);
+        await endSession(sessionId);
       } catch (error) {
         logger.warn({ err: error, sessionId: sessionId.slice(0, 8) }, 'Session cleanup failed during sign out');
         applyLogoutCorsHeaders(c);
@@ -334,7 +358,8 @@ export function createApp(
         const value = authRequest(c, store, client, token => client.request('user/profile', {}, authOptions(token))).then(raw => {
           const profile = asRecord(raw);
           if (String(profile.id) !== session.user.id) return false;
-          void settleSessionUpdate(updateSessionUser(store, session.id, mapUser(profile), session.revision), session.id, 'profile');
+          const user = mapUser(profile);
+          if (profileNeedsSaving(session, user)) void settleSessionUpdate(updateSessionUser(store, session.id, user, session.revision), session.id, 'profile');
           return String(profile.id) === session.user.id && profile.role === 'admin' && profile.status === 'active';
         });
         entry = { until: Date.now() + 30_000, value }; adminProfiles.set(session.id, entry);
@@ -385,7 +410,7 @@ export function createApp(
       authRequest(c, store, client, (token) => client.request('usage/dashboard/stats', {}, authOptions(token))),
     ]);
     const user = sessionProfile(profileRaw, session);
-    void settleSessionUpdate(updateSessionUser(store, session.id, user, session.revision), session.id, 'profile');
+    if (profileNeedsSaving(session, user)) void settleSessionUpdate(updateSessionUser(store, session.id, user, session.revision), session.id, 'profile');
     return success(c, {
       user: publicUser(user),
       stats: publicDashboardStats(mapDashboardStats(statsRaw)),
@@ -396,7 +421,7 @@ export function createApp(
     const session = requireSession(c);
     const raw = await authRequest(c, store, client, (token) => client.request('user/profile', {}, authOptions(token)));
     const user = sessionProfile(raw, session);
-    void settleSessionUpdate(updateSessionUser(store, session.id, user, session.revision), session.id, 'profile');
+    if (profileNeedsSaving(session, user)) void settleSessionUpdate(updateSessionUser(store, session.id, user, session.revision), session.id, 'profile');
     return success(c, publicUser(user));
   });
 
@@ -418,11 +443,14 @@ export function createApp(
   });
 
   app.put('/portal/v1/me/password', requireFeature(writeGates, 'profile'), async (c) => {
+    const session = requireSession(c);
     const input = passwordUpdateSchema.parse(await c.req.json());
     await authWrite(c, store, client, (token) => client.request('user/password', {
       method: 'PUT',
       body: JSON.stringify({ old_password: input.oldPassword, new_password: input.newPassword }),
     }, authOptions(token)));
+    // Whoever knew the old password is signed out everywhere except this browser.
+    await endOtherSessions(session.user.id, session.id, 0);
     return success(c, { updated: true });
   });
 
@@ -453,13 +481,26 @@ export function createApp(
     return success(c, publicApiKey(mapApiKey(raw)));
   });
 
+  // Lists carry only the masked form; the secret is sent for one key, on request.
+  // A non-safe method keeps it behind the Origin and CSRF checks.
+  app.post('/portal/v1/api-keys/:id/reveal', async (c) => {
+    const session = requireSession(c);
+    if (await store.hitRateLimit(`key-reveal:${session.user.id}`, 30, 60)) return failure(c, 429, 'RATE_LIMITED', 'Too many requests. Try again shortly.');
+    const raw = asRecord(await authRequest(c, store, client, (token) => client.request(`keys/${encodeURIComponent(c.req.param('id'))}`, {}, authOptions(token))));
+    const owner = raw.user_id;
+    if ((owner !== undefined && owner !== null && String(owner) !== session.user.id) || typeof raw.key !== 'string' || !raw.key) {
+      return failure(c, 404, 'KEY_NOT_FOUND', 'The selected API key was not found.');
+    }
+    return success(c, { key: raw.key });
+  });
+
   app.post('/portal/v1/api-keys', requireFeature(writeGates, 'keys'), async (c) => {
     const input = createApiKeySchema.parse(await c.req.json());
     const raw = await authWrite(c, store, client, (token) => client.request('keys', {
       method: 'POST', body: JSON.stringify(toCreateKeyBody(input)),
     }, authOptions(token)));
     analytics.recordAction(c, requireSession(c).user, 'api_key_created', '/api-keys');
-    return success(c, isObjectWithKey(raw) ? publicApiKey(mapApiKey(raw)) : { created: true }, 201);
+    return success(c, isObjectWithKey(raw) ? publicApiKey(mapApiKey(raw), true) : { created: true }, 201);
   });
 
   app.patch('/portal/v1/api-keys/:id', requireFeature(writeGates, 'keys'), async (c) => {
@@ -588,6 +629,22 @@ export function createApp(
     actor: c => { const user = requireSession(c).user; return { id: user.id, label: user.username || user.email, email: user.email, admin: user.role === 'admin' }; },
     sessionId: c => requireSession(c).id,
     rateLimit: c => store.hitRateLimit(`support:write:${requireSession(c).user.id}`, 30, 60),
+    imageRateLimit: async c => {
+      const id = requireSession(c).user.id;
+      return await store.hitRateLimit(`support:image-minute:${id}`, 10, 60) || await store.hitRateLimit(`support:image-hour:${id}`, 60, 3600);
+    },
+    ticketLimit: {
+      reached: async c => {
+        const id = requireSession(c).user.id;
+        return await store.peekRateLimit(`support:ticket-recent:${id}`, 15) || await store.peekRateLimit(`support:ticket-day:${id}`, 30);
+      },
+      spend: async c => {
+        const id = requireSession(c).user.id;
+        await store.hitRateLimit(`support:ticket-recent:${id}`, 15, 600);
+        await store.hitRateLimit(`support:ticket-day:${id}`, 30, 86_400);
+      },
+    },
+    imageBodyLimit: async c => await supportImageBodyLimit(c, async () => {}) || undefined,
     notificationRateLimit: c => store.hitRateLimit(`support:notifications:${requireSession(c).id}`, 120, 60),
     customer: userId => { const user = analytics.supportCustomer(userId); return user ? { id: user.id, label: user.username || user.email, email: user.email, admin: false } : undefined; },
     validationIntervalMs: options.supportValidationIntervalMs,
@@ -611,12 +668,17 @@ export function createApp(
     },
   });
 
-  installPlaygroundRoutes(app, {
+  const playground = installPlaygroundRoutes(app, {
+    chatRateLimit: c => store.hitRateLimit(`playground:chat:${requireSession(c).user.id}`, 20, 60),
+    conversationLimits: {
+      create: c => store.hitRateLimit(`playground:chat-create:${requireSession(c).user.id}`, 30, 60),
+      import: c => store.hitRateLimit(`playground:chat-import:${requireSession(c).user.id}`, 10, 600),
+    },
     accountRequest: (c, path) => authRequest(c, store, client, token => client.request(path, {}, authOptions(token))),
     getUserId: c => requireSession(c).user.id,
     getOwner: c => { const user = requireSession(c).user; return { id: user.id, label: user.email || user.username }; },
     history: conversations,
-    client: options.playgroundClient ?? new PlaygroundClient(OPENAI_API_BASE_URL),
+    client: options.playgroundClient ?? new PlaygroundClient(config.sub2apiInferenceBaseUrl),
     settings: playgroundSettings,
     modelPricesEnabled: async () => (await getCapabilities(client, settingsCache, writeGates)).modelPlaza,
   });
@@ -642,11 +704,16 @@ export function createApp(
     if (error && typeof error === 'object' && 'issues' in error) {
       return failure(c, 400, 'VALIDATION_ERROR', 'Check the highlighted fields and try again.');
     }
+    // A body that is not valid JSON is the caller's mistake, not a portal failure.
+    if (error instanceof SyntaxError && !SAFE_METHODS.has(c.req.method)) {
+      logger.debug({ requestId, path: c.req.path }, 'Rejected an unreadable request body');
+      return failure(c, 400, 'VALIDATION_ERROR', 'Check the highlighted fields and try again.');
+    }
     logger.error({ err: error, requestId }, 'Unhandled portal error');
     return failure(c, 500, 'INTERNAL_ERROR', 'The portal could not complete the request.');
   });
 
-  return { app, store, analytics, playgroundSettings, websiteSettings, playgroundIntroduction, conversations, authFlows, supportStore, supportRealtime };
+  return { app, store, analytics, playground, playgroundSettings, websiteSettings, playgroundIntroduction, conversations, authFlows, supportStore, supportRealtime };
 }
 
 function isPublicPortalPath(path: string) {
@@ -776,10 +843,12 @@ async function establishSession(
   defaultCapabilities: CapabilityMap,
   result: Extract<LoginResult, { requires2fa: false }>,
   playgroundEnabled: boolean,
+  afterSave?: (session: PortalSession) => Promise<void>,
 ) {
   const capabilities = cachedCapabilities(settingsCache, writeGates) ?? defaultCapabilities;
   const session = createSession({ user: result.user, capabilities, tokens: result.tokens });
   await store.set(session);
+  await afterSave?.(session);
   setSessionCookie(c, session.id);
   refreshSessionCapabilities(store, client, settingsCache, writeGates, session.id, capabilities);
   return success(c, {
@@ -881,6 +950,11 @@ function sessionProfile(raw: unknown, session: PortalSession): PortalUser {
   const user = mapAuthUser(asRecord(raw));
   if (user.id !== session.user.id) throw invalidAuthResponse();
   return user;
+}
+
+/** Reading an unchanged profile does not need a locked rewrite of the whole session. */
+function profileNeedsSaving(session: PortalSession, user: PortalUser): boolean {
+  return Date.now() - session.updatedAt >= SESSION_REFRESH_MS || JSON.stringify(session.user) !== JSON.stringify(user);
 }
 
 async function updateSessionUser(store: SessionStore, id: string, user: PortalUser, expectedRevision?: number): Promise<void> {
@@ -1005,8 +1079,7 @@ function requireFeature(writeGates: WriteGates, feature: keyof WriteGates): Midd
 
 function loginRateLimit(store: SessionStore): MiddlewareHandler<{ Variables: Variables }> {
   return async (c, next) => {
-    const forwarded = config.trustProxy ? c.req.header('x-forwarded-for')?.split(',')[0]?.trim() : undefined;
-    const key = forwarded || getConnInfo(c).remote.address || 'local';
+    const key = clientAddress(c) || 'local';
     if (await store.hitRateLimit(key, 10, 60)) return failure(c, 429, 'RATE_LIMITED', 'Too many sign-in attempts. Try again shortly.');
     await next();
   };

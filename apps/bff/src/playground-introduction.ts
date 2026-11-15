@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createClient } from 'redis';
 import { config } from './config.js';
+import { logStorageFailure } from './logger.js';
+import { createRedisConnection, sharedRedisConnection, type RedisConnection } from './redis-connection.js';
 
 export class PlaygroundIntroductionError extends Error {
   constructor() { super('The portal could not complete the request.'); }
@@ -17,7 +18,10 @@ export interface PlaygroundIntroductionStore {
 
 async function available<T>(operation: () => Promise<T>): Promise<T> {
   try { return await operation(); }
-  catch { throw new PlaygroundIntroductionError(); }
+  catch (error) {
+    if (!(error instanceof PlaygroundIntroductionError)) logStorageFailure('playground-introduction', error);
+    throw new PlaygroundIntroductionError();
+  }
 }
 
 export class MemoryPlaygroundIntroductionStore implements PlaygroundIntroductionStore {
@@ -65,29 +69,25 @@ export class FilePlaygroundIntroductionStore implements PlaygroundIntroductionSt
 
 export const PLAYGROUND_INTRODUCTION_KEY = 'kr:portal:onboarding:playground:visited';
 export class RedisPlaygroundIntroductionStore implements PlaygroundIntroductionStore {
-  private readonly client;
-  private connection?: Promise<unknown>;
-  constructor(url: string) {
-    this.client = createClient({ url, disableOfflineQueue: true, socket: { connectTimeout: 1500, reconnectStrategy: false } });
-    this.client.on('error', () => {});
+  private readonly connection: RedisConnection;
+  /** A URL opens a connection of its own; the portal passes its shared one. */
+  constructor(source: string | RedisConnection) {
+    this.connection = typeof source === 'string' ? createRedisConnection(source, 'failfast') : source;
   }
-  private async ready() {
-    if (this.client.isReady) return;
-    if (!this.connection) this.connection = this.client.connect().finally(() => { this.connection = undefined; });
-    await this.connection;
-  }
+  private commands() { return this.connection.client.withCommandOptions({ timeout: 1500 }); }
   visited(userId: string) {
-    return available(async () => { await this.ready(); return (await this.client.withCommandOptions({ timeout: 1500 }).sIsMember(PLAYGROUND_INTRODUCTION_KEY, userId)) === 1; });
+    return available(async () => { await this.connection.ready(); return (await this.commands().sIsMember(PLAYGROUND_INTRODUCTION_KEY, userId)) === 1; });
   }
   markVisited(userId: string) {
-    return available(async () => { await this.ready(); await this.client.withCommandOptions({ timeout: 1500 }).sAdd(PLAYGROUND_INTRODUCTION_KEY, userId); });
+    return available(async () => { await this.connection.ready(); await this.commands().sAdd(PLAYGROUND_INTRODUCTION_KEY, userId); });
   }
-  async close() { if (this.client.isOpen) this.client.destroy(); }
+  async close() { await this.connection.close(); }
 }
 
 export function createPlaygroundIntroductionStore(): PlaygroundIntroductionStore {
   if (process.env.VITEST || config.nodeEnv === 'test') return new MemoryPlaygroundIntroductionStore();
-  if (config.redisUrl) return new RedisPlaygroundIntroductionStore(config.redisUrl);
+  const redis = sharedRedisConnection('failfast');
+  if (redis) return new RedisPlaygroundIntroductionStore(redis);
   if (config.production) throw new PlaygroundIntroductionError();
   const root = fileURLToPath(new URL('../../../', import.meta.url));
   return new FilePlaygroundIntroductionStore(resolve(root, '.cache/playground-introduction.json'));

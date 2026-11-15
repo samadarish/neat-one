@@ -80,6 +80,65 @@ and [Cloudflare request headers](https://developers.cloudflare.com/fundamentals/
 Validate the complete Caddyfile before reloading it. DNS-only deployments do not
 need this global proxy configuration.
 
+### Optional: reach Sub2API privately and pass customer addresses
+
+By default the BFF calls Sub2API at its public address, and Sub2API sees every
+portal customer as one address. When Sub2API runs in Docker on the same host,
+both can be changed. Each step is independent of the next; stop after any of them.
+
+**1. Private route.** Create a network that holds only the Sub2API application
+container and the BFF, and attach Sub2API to it:
+
+```sh
+docker network create kr-upstream
+docker network connect kr-upstream sub2api
+```
+
+`docker network connect` lasts until that container is recreated. To keep it,
+declare the network in Sub2API's own compose file (`kr-upstream` as an external
+network, listed under the application service). Do not join the BFF to
+Sub2API's default network: a Sub2API stack normally has its own `redis` and
+`postgres` services, and a shared network would expose each stack's stores to
+the other.
+
+Then set the two values in `deploy/.env` and add the override file:
+
+```sh
+SUB2API_DOCKER_NETWORK=kr-upstream
+SUB2API_INTERNAL_URL=http://sub2api:8080
+```
+
+```sh
+docker compose --env-file deploy/.env -f deploy/compose.yaml -f deploy/compose.private-upstream.yaml up -d
+curl --fail https://console.kineticrouter.com/readyz
+```
+
+`sub2api:8080` is the container name and port of a default Sub2API install;
+use your own if they differ. Sign in, open Usage, and send one Playground
+message. Google sign-in keeps using the public address; to move it too, test a
+full Google sign-in with `SUB2API_OAUTH_BASE_URL` set to
+`http://sub2api:8080/api/v1`, and remove the setting again if it fails.
+
+On the private route, Sub2API records a Docker-internal address for Playground
+requests where it recorded the server's address before.
+
+**2. Customer addresses.** Sub2API only believes a forwarded address from a
+proxy it trusts. Add the `kr-upstream` subnet to `server.trusted_proxies` in
+Sub2API's `config.yaml`, restart it, then set `SUB2API_FORWARD_CLIENT_IP=true`
+in `deploy/.env` and restart the BFF.
+
+```sh
+docker network inspect kr-upstream --format '{{(index .IPAM.Config 0).Subnet}}'
+```
+
+Check it with one deliberately wrong password from your own connection:
+Sub2API's log should show your address, not a `172.x` Docker address. This
+has no effect on the public route, where the proxy in front of Sub2API
+replaces the header.
+
+To go back, drop the override file from the compose command and set
+`SUB2API_FORWARD_CLIENT_IP=false`.
+
 ## 4. Verify before enabling writes
 
 ```sh

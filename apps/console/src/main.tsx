@@ -5,7 +5,7 @@ import { BrowserRouter } from 'react-router-dom';
 import { App } from './App';
 import { AnalyticsTracker } from './components/AnalyticsTracker';
 import { AuthProvider } from './lib/auth';
-import { ThemeProvider } from './lib/theme';
+import { ThemeProvider, syncThemeColor } from './lib/theme';
 import { applyTheme, readBrowserTheme } from '@kineticrouter/platform-config/theme';
 import { shouldRetryQuery } from './lib/query-policy';
 import { applyLocale, readBrowserLocale } from '@kineticrouter/platform-config/locale';
@@ -16,6 +16,7 @@ import './styles.css';
 
 // Select the correct high-contrast logo before React's first paint.
 applyTheme(document.documentElement, readBrowserTheme());
+syncThemeColor(readBrowserTheme());
 const locale = readBrowserLocale();
 applyLocale(document.documentElement, locale);
 

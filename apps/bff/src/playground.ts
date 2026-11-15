@@ -5,8 +5,8 @@ import { asRecord, mapPaginated, publicModelPrice, readOwnedPlaygroundKey, unava
 import { PlaygroundCatalog } from './playground-catalog.js';
 import type { PlaygroundSettingsStore } from './playground-settings.js';
 import { playgroundIdentityInstruction } from './playground-identity.js';
-import { installConversationRoutes } from './conversation-routes.js';
-import { ConversationError, recentContext, type ConversationStore, type Owner, type TurnUpdate } from './conversations.js';
+import { installConversationRoutes, type ConversationLimits } from './conversation-routes.js';
+import { ConversationError, recentContext, tooManyRequests, type ConversationStore, type Owner, type TurnUpdate } from './conversations.js';
 
 export type PlaygroundRouteOptions = {
   accountRequest(c: Context, path: string): Promise<unknown>;
@@ -16,7 +16,13 @@ export type PlaygroundRouteOptions = {
   client: PlaygroundGateway;
   settings: PlaygroundSettingsStore;
   modelPricesEnabled(): Promise<boolean>;
+  /** True when this account has started too many replies recently. */
+  chatRateLimit?(c: Context): Promise<boolean>;
+  conversationLimits?: ConversationLimits;
 };
+
+/** Replies one account may have streaming at the same time. */
+const MAX_ACTIVE_REPLIES = 3;
 
 /** Install after the application's session, Origin and CSRF middleware. */
 export function installPlaygroundRoutes(app: Hono<any>, options: PlaygroundRouteOptions) {
@@ -26,13 +32,28 @@ export function installPlaygroundRoutes(app: Hono<any>, options: PlaygroundRoute
   const success = (c: Context, data: unknown) => c.json({ ok: true, data, requestId: c.get('requestId') });
   const catalog = new PlaygroundCatalog(options.client);
   const active = new Map<string, AbortController>();
+  const replies = new Map<string, number>();
+  const running = new Set<Promise<void>>();
+  let draining = false;
+  // The slot is taken before any upstream work so simultaneous requests cannot all pass the check.
+  const reserveReply = (userId: string) => {
+    if ((replies.get(userId) ?? 0) >= MAX_ACTIVE_REPLIES) throw tooManyRequests();
+    replies.set(userId, (replies.get(userId) ?? 0) + 1);
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      const remaining = (replies.get(userId) ?? 1) - 1;
+      if (remaining > 0) replies.set(userId, remaining); else replies.delete(userId);
+    };
+  };
   app.use('/portal/v1/playground/*', async (c, next) => {
     const settings = await options.settings.read();
     if (!settings.playgroundEnabled) throw new Sub2ApiError({ status: 403, code: 'PLAYGROUND_DISABLED', message: 'Playground is currently disabled.' });
     c.set('playgroundSettings', settings);
     await next();
   });
-  installConversationRoutes(app, options.history, options.getOwner, id => active.get(id)?.abort());
+  installConversationRoutes(app, options.history, options.getOwner, id => active.get(id)?.abort(), options.conversationLimits);
   const discoverySignal = (c: Context) => AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(12_000)]);
 
   const listKeys = async (c: Context) => {
@@ -92,6 +113,14 @@ export function installPlaygroundRoutes(app: Hono<any>, options: PlaygroundRoute
   });
 
   app.post('/portal/v1/playground/chat', async c => {
+    if (draining) throw new ConversationError(503, 'SERVICE_RESTARTING', 'Too many requests. Try again shortly.');
+    if (await options.chatRateLimit?.(c)) throw tooManyRequests();
+    const release = reserveReply(options.getUserId(c));
+    try { return await reply(c, release); }
+    catch (error) { release(); throw error; }
+  });
+
+  const reply = async (c: Context, release: () => void) => {
     const raw = await c.req.json();
     if (raw && typeof raw === 'object' && 'messages' in raw) throw new ConversationError(409, 'PLAYGROUND_UPDATE_REQUIRED', 'Refresh the console to use saved conversations.');
     const input = playgroundTurnSchema.parse(raw);
@@ -107,6 +136,12 @@ export function installPlaygroundRoutes(app: Hono<any>, options: PlaygroundRoute
     const started = await options.history.begin(options.getUserId(c), input);
     const context = recentContext(started.history, input, systemPrompt);
     active.set(input.conversationId, controller);
+    // Shutdown waits for this turn to store its final state.
+    let settle = () => {};
+    const turn = new Promise<void>(resolve => { settle = resolve; });
+    running.add(turn);
+    const finishTurn = () => { release(); running.delete(turn); settle(); if (active.get(input.conversationId) === controller) active.delete(input.conversationId); };
+    if (draining) controller.abort();
     const began = performance.now();
     const progress: TurnUpdate = { assistantText: '', usage: null, firstTextMs: null, durationMs: null, limited: false, state: 'receiving' };
     let pending: Promise<boolean> | undefined;
@@ -130,7 +165,7 @@ export function installPlaygroundRoutes(app: Hono<any>, options: PlaygroundRoute
     catch (error) {
       clearInterval(checkpoint); progress.state = signal.aborted ? 'stopped' : 'failed';
       progress.durationMs = Math.round(performance.now() - began);
-      try { await persist(); } finally { if (active.get(input.conversationId) === controller) active.delete(input.conversationId); controller.abort(); }
+      try { await persist(); } finally { finishTurn(); controller.abort(); }
       throw error;
     }
     c.header('X-Accel-Buffering', 'no');
@@ -173,12 +208,21 @@ export function installPlaygroundRoutes(app: Hono<any>, options: PlaygroundRoute
           if (!disconnected && !c.req.raw.signal.aborted) await stream.writeSSE({ event: 'error', data: JSON.stringify(saveFailed ? storageError() : interruptedEvent(failure)) }).catch(() => {});
         }
         clearInterval(keepalive); controller.abort();
-        if (active.get(input.conversationId) === controller) active.delete(input.conversationId);
+        finishTurn();
       }
     });
     response.headers.set('Cache-Control', 'no-store, max-age=0');
     return response;
-  });
+  };
+
+  return {
+    /** Stops accepting replies, ends the running ones, and resolves once each has stored its final state. */
+    async drain() {
+      draining = true;
+      for (const controller of active.values()) controller.abort();
+      await Promise.allSettled([...running]);
+    },
+  };
 }
 
 function pagination(value: string | undefined, fallback: number, max: number) {

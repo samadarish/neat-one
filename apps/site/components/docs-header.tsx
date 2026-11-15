@@ -5,7 +5,7 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 const DocsSearch = lazy(() => import('./docs-search').then(module => ({ default: module.DocsSearch })));
 import { Brand } from './brand';
 import { DocsNavigation } from './docs-navigation';
-import { CloseIcon, MenuIcon, MoonIcon, SearchIcon, SunIcon } from './icons';
+import { CloseIcon, ExternalIcon, MenuIcon, MoonIcon, SearchIcon, SunIcon } from './icons';
 import { PublicAccountMenu } from './public-account-menu';
 import type { DocsNavigationGroup } from '@/data/docs-navigation';
 import type { SiteConfig, SiteNavigationItem } from '@/data/site-config';
@@ -52,6 +52,7 @@ export function DocsHeader({ route, navigation, headerLinks, brand }: DocsHeader
               return (
                 <SiteLink key={link.id} href={link.href} target={link.external ? '_blank' : undefined} rel={link.external ? 'noreferrer' : undefined} aria-current={active ? 'page' : undefined} className={`relative flex h-full shrink-0 items-center whitespace-nowrap hover:text-foreground ${active ? 'text-foreground' : ''}`}>
                   {link.label}
+                  {link.external && <ExternalIcon className="ml-1 h-3 w-3" />}
                   <span className={`absolute inset-x-0 bottom-0 h-0.5 bg-primary ${active ? 'opacity-100' : 'opacity-0'}`} />
                 </SiteLink>
               );

@@ -17,8 +17,28 @@ export function Badge({ children, tone = 'neutral' }: PropsWithChildren<{ tone?:
   return <span className={`badge badge-${tone}`}>{children}</span>;
 }
 
-export function LoadingState({ label = 'Loading' }: { label?: string }) {
-  return <div className="state-panel"><LoaderCircle className="spin" size={22} /><span>{label}</span></div>;
+export type LoadingShape = 'table' | 'cards' | 'panels' | 'chart' | 'form' | 'list' | 'thread';
+const count = (length: number) => Array.from({ length }, (_, index) => index);
+const bar = (width: string, key?: number) => <span className="skeleton" style={{ width }} key={key} />;
+const placeholders: Record<LoadingShape, () => ReactNode> = {
+  table: () => count(7).map(row => <div key={row}>{['62%', '78%', '48%', '56%', '40%'].map((width, cell) => bar(width, cell))}</div>),
+  cards: () => count(4).map(card => <div key={card}>{bar('44%')}{bar('68%')}{bar('52%')}</div>),
+  // Two wide cards per row, each with a header line, as on Channel Status and Subscriptions.
+  panels: () => count(4).map(panel => <div key={panel}><div><span className="skeleton" /><div>{bar('48%')}{bar('30%')}</div></div>{bar('100%')}{bar('82%')}{bar('64%')}</div>),
+  chart: () => <span className="skeleton" />,
+  form: () => <>{count(4).map(field => <div key={field}>{bar('26%')}<span className="skeleton" /></div>)}{bar('112px')}</>,
+  list: () => count(5).map(row => <div key={row}><span className="skeleton" /><div>{bar('46%')}{bar('72%')}</div></div>),
+  thread: () => ['58%', '42%', '66%', '36%'].map((width, message) => <span className="skeleton" style={{ width }} key={message} />),
+};
+
+/**
+ * With a `shape`, the wait is drawn as placeholders in the outline of what is
+ * loading, so the page does not jump when the content arrives. Without one it
+ * is a spinner, for moments when there is no layout to mirror yet.
+ */
+export function LoadingState({ label = 'Loading', shape }: { label?: string; shape?: LoadingShape }) {
+  if (!shape) return <div className="state-panel"><LoaderCircle className="spin" size={22} /><span>{label}</span></div>;
+  return <div className={`loading-skeleton loading-${shape}`} role="status" aria-busy="true"><span className="sr-only">{label}</span>{placeholders[shape]()}</div>;
 }
 
 export function EmptyState({ title, description, action }: { title: string; description: string; action?: ReactNode }) {

@@ -107,11 +107,34 @@ async function lowReasoningUnsupported(response: Response, signal: AbortSignal, 
   }
 }
 
+/**
+ * True for a host that is only reachable inside the deployment: a Docker service
+ * or container name, loopback, or a private network address. Plain HTTP is
+ * acceptable there and nowhere else, because API keys travel on these requests.
+ */
+export function isPrivateServiceHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.internal')) return true;
+  // A name without a dot is resolved by the container network, not public DNS.
+  if (/^[a-z]([a-z0-9_-]*[a-z0-9])?$/.test(host)) return true;
+  const address = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(host);
+  if (address) {
+    const first = Number(address[1]), second = Number(address[2]);
+    return first === 127 || first === 10 || (first === 172 && second >= 16 && second <= 31) || (first === 192 && second === 168);
+  }
+  return host === '::1' || /^f[cd][0-9a-f]{2}:/.test(host);
+}
+
+/** An upstream may be reached over HTTPS anywhere, or over HTTP on a private host. */
+export function isSafeUpstreamUrl(url: URL): boolean {
+  return (url.protocol === 'https:' || (url.protocol === 'http:' && isPrivateServiceHost(url.hostname))) && !url.username && !url.password;
+}
+
 export class PlaygroundClient implements PlaygroundGateway {
   private readonly baseUrl: string;
   constructor(baseUrl: string, private readonly fetcher: typeof fetch = fetch) {
     const url = new URL(baseUrl);
-    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) throw new Error('A fixed HTTPS inference base URL is required.');
+    if (!isSafeUpstreamUrl(url) || url.search || url.hash) throw new Error('A fixed inference base URL is required: HTTPS, or HTTP to a private service host.');
     this.baseUrl = baseUrl.replace(/\/+$/, '');
   }
 

@@ -1,0 +1,24 @@
+# Optional. Reach Sub2API over a private Docker network on the same host instead
+# of going out to its public address and back in. Add it after the main file:
+#
+#   docker compose --env-file deploy/.env -f deploy/compose.yaml -f deploy/compose.private-upstream.yaml up -d
+#
+# Leave it out to return to the public route. See deploy/README.md for the
+# one-time network setup and the two values this file reads from deploy/.env.
+
+services:
+  bff:
+    environment:
+      SUB2API_BASE_URL: ${SUB2API_INTERNAL_URL:?Set SUB2API_INTERNAL_URL in deploy/.env}/api/v1
+      SUB2API_INFERENCE_BASE_URL: ${SUB2API_INTERNAL_URL}/v1
+      # Google sign-in stays on the public address until it has been tested on the private one.
+      SUB2API_OAUTH_BASE_URL: ${SUB2API_OAUTH_BASE_URL:-https://api.kineticrouter.com/api/v1}
+    networks:
+      - backend
+      - upstream
+
+networks:
+  # A network holding only the Sub2API application container and the BFF.
+  upstream:
+    external: true
+    name: ${SUB2API_DOCKER_NETWORK:?Set SUB2API_DOCKER_NETWORK in deploy/.env}

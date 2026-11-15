@@ -2,6 +2,7 @@ import { Pool, type PoolClient } from 'pg';
 import { randomUUID } from 'node:crypto';
 import type { SupportCreateInput, SupportListQuery, SupportReplyInput, SupportStatus, SupportWelcomeQuery } from '@kineticrouter/portal-contract';
 import { config } from './config.js';
+import { logStorageFailure } from './logger.js';
 import {
   SupportError, advanceSupportRead, applySupportMessage, checkBefore, checkedCreate, checkedList, checkedReply, checkedWelcomeList,
   checkSequence, checkStatus, checkSupportReplay, checkTicketId, newSupportMessage, newSupportTicket,
@@ -44,7 +45,7 @@ export class PostgresSupportStore implements SupportStore {
       query_timeout: 6500, application_name: 'kineticrouter-support',
       ...(options.searchPath ? { options: `-c search_path=${options.searchPath}` } : {}),
     });
-    this.pool.on('error', () => {});
+    this.pool.on('error', error => logStorageFailure('support-pool', error));
   }
   private async initialize() {
     if (!this.url) throw supportUnavailable();
@@ -63,6 +64,7 @@ export class PostgresSupportStore implements SupportStore {
     } catch (error) {
       await client?.query('ROLLBACK').catch(() => {});
       if (error instanceof SupportError) throw error;
+      logStorageFailure('support', error);
       throw supportUnavailable();
     } finally { client?.release(); }
   }

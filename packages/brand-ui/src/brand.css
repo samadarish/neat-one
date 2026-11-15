@@ -9,7 +9,16 @@
   --brand-deep: #3789ef;
   --brand-gradient: linear-gradient(135deg, #53e1d2 0%, #38cce4 28%, #38b6e8 52%, #379dec 74%, #3789ef 100%);
   --brand-on-gradient: #08111f;
+  /* The main button, shared by the console and the website: the brand gradient
+     at low strength as its fill and at full strength as its border. Each app's
+     own --card is the surface the tint is mixed into, so it follows the theme. */
+  --brand-button-surface: var(--card, #ffffff);
+  --brand-button-fill: linear-gradient(135deg, color-mix(in srgb, #53e1d2 20%, var(--brand-button-surface)), color-mix(in srgb, #38b6e8 17%, var(--brand-button-surface)) 52%, color-mix(in srgb, #3789ef 24%, var(--brand-button-surface)));
+  --brand-button-fill-hover: linear-gradient(135deg, color-mix(in srgb, #53e1d2 32%, var(--brand-button-surface)), color-mix(in srgb, #38b6e8 28%, var(--brand-button-surface)) 52%, color-mix(in srgb, #3789ef 36%, var(--brand-button-surface)));
+  --brand-button-fill-active: linear-gradient(135deg, color-mix(in srgb, #53e1d2 42%, var(--brand-button-surface)), color-mix(in srgb, #38b6e8 38%, var(--brand-button-surface)) 52%, color-mix(in srgb, #3789ef 46%, var(--brand-button-surface)));
+  --brand-button-text: #0b4a9e;
 }
+.dark { --brand-button-text: #d9f5fc; }
 
 .brand-wordmark,.brand-mark { display:inline-block; flex-shrink:0; background-position:center; background-repeat:no-repeat; background-size:contain; }
 .brand-wordmark,.light .brand-wordmark { aspect-ratio:360/136; background-image:url('/brand/kineticrouter/wordmark-light.png'); background-image:image-set(url('/brand/kineticrouter/wordmark-light.webp') type('image/webp'),url('/brand/kineticrouter/wordmark-light.png') type('image/png')); }

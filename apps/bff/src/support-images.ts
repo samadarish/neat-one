@@ -1,13 +1,21 @@
-import { createHash } from 'node:crypto';
-import sharp from 'sharp';
+import { fork, type ChildProcess } from 'node:child_process';
+import { constants, setPriority } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { SupportError, type SupportImageRecord } from './support-store.js';
+import type { EncodedSupportImage, SupportImageRejection } from './support-image-pipeline.js';
 
-export const SUPPORT_IMAGE_MAX_BYTES = 512 * 1024;
 const MAX_SOURCE_BYTES = 10 * 1024 * 1024;
-const MAX_SOURCE_PIXELS = 32_000_000;
-const MAX_EDGE = 1600;
-let processing = 0;
+/** One upload is decoded at a time; this many more may wait. */
+const MAX_WAITING = 3;
+/** Covers waiting and decoding, so a request never outlasts the browser's own timeout. */
+const DEADLINE_MS = 20_000;
 const invalid = (message: string) => new SupportError(400, 'SUPPORT_IMAGE_INVALID', message);
+const busy = () => new SupportError(503, 'SUPPORT_IMAGE_BUSY', 'Images are being processed. Please retry in a moment.');
+const rejection: Record<SupportImageRejection, string> = {
+  unreadable: 'This image could not be opened. Choose a valid JPG, PNG, or WebP image.',
+  dimensions: 'Choose one still image no larger than 32 megapixels.',
+  'too-large': 'This image cannot fit within 512 KiB. Crop it or choose a smaller image.',
+};
 
 function animatedPng(source: Buffer) {
   // libvips may expose only the default frame of APNG, so check its animation control chunk.
@@ -22,48 +30,89 @@ function animatedPng(source: Buffer) {
   return false;
 }
 
+type Job = { source: Buffer; resolve(image: EncodedSupportImage): void; reject(error: SupportError): void; timer: ReturnType<typeof setTimeout>; child?: ChildProcess; done: boolean };
+type WorkerMessage = { ready: true } | { ok: true; bytes: Uint8Array; width: number; height: number; sha256: string } | { ok: false; reason: SupportImageRejection };
+const waiting: Job[] = [];
+let running: Job | undefined;
+let closed = false;
+// Tests exercise the same pipeline in-process; the worker needs the compiled output.
+const inline = Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
+const workerPath = fileURLToPath(new URL('./support-image-worker.js', import.meta.url));
+/** The only variables the worker is started with: what a process needs to run, nothing that identifies or unlocks anything. */
+const WORKER_VARIABLES = { PATH: true, Path: true, SystemRoot: true, SYSTEMROOT: true, windir: true, TEMP: true, TMP: true, TMPDIR: true, HOME: true, LANG: true, NODE_ENV: true };
+/** The worker parses untrusted bytes, so it is given no credentials or connection strings. */
+export const supportImageWorkerEnvironment = () => Object.fromEntries(
+  Object.keys(WORKER_VARIABLES).flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]!]]),
+);
+
+function settle(job: Job, outcome: () => void) {
+  if (job.done) return;
+  job.done = true;
+  clearTimeout(job.timer);
+  const position = waiting.indexOf(job);
+  if (position >= 0) waiting.splice(position, 1);
+  if (job.child) { job.child.removeAllListeners(); job.child.kill(constants.signals.SIGKILL); }
+  outcome();
+  if (running === job) { running = undefined; next(); }
+}
+
+function next() {
+  if (running || closed) return;
+  const job = waiting.shift();
+  if (!job) return;
+  running = job;
+  let child: ChildProcess;
+  try {
+    child = fork(workerPath, [], { serialization: 'advanced', env: supportImageWorkerEnvironment(), execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  } catch { settle(job, () => job.reject(busy())); return; }
+  job.child = child;
+  // Portal requests keep the processor when an image is being decoded.
+  try { if (child.pid) setPriority(child.pid, constants.priority.PRIORITY_LOW); } catch { /* The worker lowers itself as well. */ }
+  child.on('message', raw => {
+    const message = raw as WorkerMessage;
+    if ('ready' in message) { child.send({ source: job.source }, error => { if (error) settle(job, () => job.reject(busy())); }); return; }
+    if (message.ok) settle(job, () => job.resolve({ bytes: Buffer.from(message.bytes), width: message.width, height: message.height, sha256: message.sha256 }));
+    else settle(job, () => job.reject(invalid(rejection[message.reason] ?? rejection.unreadable)));
+  });
+  child.once('error', () => settle(job, () => job.reject(busy())));
+  // Ending without an answer means the decoder crashed or ran out of memory on these bytes.
+  child.once('exit', () => settle(job, () => job.reject(invalid(rejection.unreadable))));
+}
+
+function encodeInWorker(source: Buffer): Promise<EncodedSupportImage> {
+  // Checked again here, at the moment of queueing: uploads that arrive together
+  // all pass the earlier check while their bodies are still being read.
+  if (closed || waiting.length >= MAX_WAITING + (running ? 0 : 1)) return Promise.reject(busy());
+  return new Promise((resolve, reject) => {
+    const job: Job = { source, resolve, reject, done: false, timer: setTimeout(() => settle(job, () => reject(busy())), DEADLINE_MS) };
+    waiting.push(job);
+    next();
+  });
+}
+
+async function encodeInline(source: Buffer): Promise<EncodedSupportImage> {
+  const { encodeSupportImage, SupportImageRejected } = await import('./support-image-pipeline.js');
+  try { return await encodeSupportImage(source); }
+  catch (error) { throw invalid(rejection[error instanceof SupportImageRejected ? error.reason : 'unreadable']); }
+}
+
 /** Process only after authentication, write limiting, and (for replies) ticket ownership checks. */
 export async function prepareSupportImage(file: File): Promise<SupportImageRecord> {
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) throw invalid('Choose a JPG, PNG, or WebP image.');
   if (!file.size || file.size > MAX_SOURCE_BYTES) throw invalid('Choose a non-empty image no larger than 10 MiB.');
-  if (processing >= 4) throw new SupportError(503, 'SUPPORT_IMAGE_BUSY', 'Images are being processed. Please retry in a moment.');
-  processing++;
-  try {
-    const source = Buffer.from(await file.arrayBuffer());
-    const isJpeg = source.length >= 3 && source[0] === 0xff && source[1] === 0xd8 && source[2] === 0xff;
-    const isPng = source.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
-    const isWebp = source.length >= 12 && source.toString('ascii', 0, 4) === 'RIFF' && source.toString('ascii', 8, 12) === 'WEBP';
-    if (!isJpeg && !isPng && !isWebp) throw invalid('Choose a valid JPG, PNG, or WebP image.');
-    if (isPng && animatedPng(source)) throw invalid('Choose one still image, not an animation.');
-    const options = { limitInputPixels: MAX_SOURCE_PIXELS, failOn: 'warning' as const, sequentialRead: true };
-    const metadata = await sharp(source, options).metadata();
-    if (!['jpeg', 'png', 'webp'].includes(metadata.format ?? '') || !metadata.width || !metadata.height
-      || metadata.width * metadata.height > MAX_SOURCE_PIXELS || (metadata.pages ?? 1) > 1) {
-      throw invalid('Choose one still image no larger than 32 megapixels.');
-    }
-    // Retry identity uses uploaded bytes so it stays stable across encoder upgrades.
-    // Only the digest and normalized pixels are retained; source bytes are never persisted.
-    const sha256 = createHash('sha256').update(source).digest('hex');
-    let previousEdge = Infinity;
-    for (const edge of [MAX_EDGE, 1280, 1024]) {
-      const outputEdge = Math.min(edge, Math.max(metadata.width, metadata.height));
-      if (outputEdge === previousEdge) continue;
-      previousEdge = outputEdge;
-      for (const quality of [80, 70, 60]) {
-        // Decode the original directly: browser canvas protection cannot alter its pixels.
-        // rotate() applies EXIF orientation; Sharp strips metadata by default.
-        const result = await sharp(source, options).rotate()
-          .resize({ width: edge, height: edge, fit: 'inside', withoutEnlargement: true })
-          .webp({ quality, effort: 3 }).timeout({ seconds: 5 }).toBuffer({ resolveWithObject: true });
-        if (result.data.length <= SUPPORT_IMAGE_MAX_BYTES) return {
-          bytes: result.data, mimeType: 'image/webp', width: result.info.width, height: result.info.height,
-          byteSize: result.data.length, sha256,
-        };
-      }
-    }
-    throw invalid('This image cannot fit within 512 KiB. Crop it or choose a smaller image.');
-  } catch (error) {
-    if (error instanceof SupportError) throw error;
-    throw invalid('This image could not be opened. Choose a valid JPG, PNG, or WebP image.');
-  } finally { processing--; }
+  if (closed || (!inline && waiting.length >= MAX_WAITING)) throw busy();
+  const source = Buffer.from(await file.arrayBuffer());
+  const isJpeg = source.length >= 3 && source[0] === 0xff && source[1] === 0xd8 && source[2] === 0xff;
+  const isPng = source.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  const isWebp = source.length >= 12 && source.toString('ascii', 0, 4) === 'RIFF' && source.toString('ascii', 8, 12) === 'WEBP';
+  if (!isJpeg && !isPng && !isWebp) throw invalid('Choose a valid JPG, PNG, or WebP image.');
+  if (isPng && animatedPng(source)) throw invalid('Choose one still image, not an animation.');
+  const image = await (inline ? encodeInline(source) : encodeInWorker(source));
+  return { bytes: image.bytes, mimeType: 'image/webp', width: image.width, height: image.height, byteSize: image.bytes.length, sha256: image.sha256 };
+}
+
+/** Stops the worker during shutdown; uploads still in flight are told to retry. */
+export function closeSupportImages(): void {
+  closed = true;
+  for (const job of [...waiting, ...(running ? [running] : [])]) settle(job, () => job.reject(busy()));
 }

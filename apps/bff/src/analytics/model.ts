@@ -19,7 +19,8 @@ export type CustomerHour = { userId: string; period: string; firstSeen: number; 
 export type CustomerActivityHistory = { availableFrom: string | null; retainedFrom: string; items: CustomerHour[] };
 export interface AnalyticsStore {
   kind: 'memory' | 'postgres';
-  session(visitorId: string, acquisition: Acquisition, now: number): Promise<AnalyticsSession>;
+  /** `created` is set when this call started a new visit rather than continuing one. */
+  session(visitorId: string, acquisition: Acquisition, now: number): Promise<AnalyticsSession & { created?: boolean }>;
   write(events: StoredEvent[], observations?: CustomerActivityObservation[]): Promise<void>;
   customerActivity(startDate: string, endDate: string, now: number): Promise<CustomerActivityHistory>;
   report(kind: ReportKind, query: AnalyticsQuery, now: number): Promise<unknown>;

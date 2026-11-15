@@ -19,7 +19,7 @@ export function ProfilePage() {
   const updatePassword = useMutation({ mutationFn:()=>portalApi('/me/password',{method:'PUT',...jsonBody({oldPassword,newPassword})}), onSuccess:()=>{setOldPassword('');setNewPassword('');setConfirmPassword('');setNotice('Password updated.');} });
   function saveProfile(event:FormEvent){event.preventDefault();updateProfile.mutate();}
   function savePassword(event:FormEvent){event.preventDefault();if(newPassword!==confirmPassword){setNotice('New passwords do not match.');return;}setNotice('');updatePassword.mutate();}
-  if(query.isLoading)return <><PageHeader title="Profile"/><LoadingState label="Loading profile"/></>;
+  if(query.isLoading)return <><PageHeader title="Profile"/><LoadingState label="Loading profile" shape="form"/></>;
   if(query.error||!query.data)return <><PageHeader title="Profile"/><ErrorState error={query.error} retry={()=>void query.refetch()}/></>;
   const user=query.data;
   return <>

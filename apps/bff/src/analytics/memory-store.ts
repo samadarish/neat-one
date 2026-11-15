@@ -25,7 +25,7 @@ export class MemoryAnalyticsStore implements AnalyticsStore {
     this.sessions.set(session.id, session);
     this.visitors.set(visitorId, { firstSeen: session.firstSeen, current: session.id });
     if (this.sessions.size > 100_000) throw new Error('Development analytics capacity reached.');
-    return session;
+    return { ...session, created: true };
   }
 
   async write(events: StoredEvent[], observations: CustomerActivityObservation[] = []) {

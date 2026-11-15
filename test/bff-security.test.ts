@@ -147,6 +147,8 @@ describe('portal BFF security boundary', () => {
       withLock: async <T>(_id: string, callback: () => Promise<T>) => callback(),
       ping: async () => {},
       hitRateLimit: async () => false,
+      peekRateLimit: async () => false,
+      userSessionIds: async () => [],
       close: async () => {},
     };
     const isolated = createApp(failingStore);

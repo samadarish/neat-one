@@ -2,9 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createClient } from 'redis';
 import { playgroundSettingsSchema, type PlaygroundSettings, type PlaygroundSettingsUpdate } from '@kineticrouter/portal-contract';
 import { config } from './config.js';
+import { logStorageFailure } from './logger.js';
+import { ReadCache } from './read-cache.js';
+import { createRedisConnection, sharedRedisConnection, type RedisConnection } from './redis-connection.js';
 
 export class PlaygroundSettingsError extends Error {
   constructor(readonly status: 409 | 503) {
@@ -22,7 +24,7 @@ const empty = (): PlaygroundSettings => ({ revision: 0, enabledModelIds: [], mod
 function decode(raw: string | null): PlaygroundSettings {
   if (raw === null) return empty();
   try { return playgroundSettingsSchema.parse(JSON.parse(raw)); }
-  catch { throw new PlaygroundSettingsError(503); }
+  catch { logStorageFailure('playground-settings-stored-value', new Error('unreadable')); throw new PlaygroundSettingsError(503); }
 }
 function nextSettings(current: PlaygroundSettings, input: PlaygroundSettingsUpdate): PlaygroundSettings {
   if (current.revision !== input.revision) throw new PlaygroundSettingsError(409);
@@ -36,7 +38,7 @@ export async function publicPlaygroundEnabled(store: PlaygroundSettingsStore): P
 }
 async function guarded<T>(operation: () => Promise<T>): Promise<T> {
   try { return await operation(); }
-  catch (error) { if (error instanceof PlaygroundSettingsError) throw error; throw new PlaygroundSettingsError(503); }
+  catch (error) { if (error instanceof PlaygroundSettingsError) throw error; logStorageFailure('playground-settings', error); throw new PlaygroundSettingsError(503); }
 }
 
 export class MemoryPlaygroundSettingsStore implements PlaygroundSettingsStore {
@@ -78,39 +80,39 @@ export class FilePlaygroundSettingsStore implements PlaygroundSettingsStore {
 
 const POLICY_KEY = 'kr:portal:settings:playground';
 export class RedisPlaygroundSettingsStore implements PlaygroundSettingsStore {
-  private readonly client;
-  private connection?: Promise<unknown>;
-  constructor(url: string) {
-    this.client = createClient({ url, disableOfflineQueue: true, socket: { connectTimeout: 1500, reconnectStrategy: false } });
-    // Errors are returned as local settings errors, without connection details.
-    this.client.on('error', () => {});
+  private readonly connection: RedisConnection;
+  // These settings are read on nearly every Playground and session request.
+  private readonly cache = new ReadCache<PlaygroundSettings>(5_000);
+  /** A URL opens a connection of its own; the portal passes its shared one. */
+  constructor(source: string | RedisConnection) {
+    this.connection = typeof source === 'string' ? createRedisConnection(source, 'failfast') : source;
   }
-  private async ready() {
-    if (this.client.isReady) return;
-    if (!this.connection) this.connection = this.client.connect().finally(() => { this.connection = undefined; });
-    await this.connection;
-  }
-  private commands() { return this.client.withCommandOptions({ timeout: 1500 }); }
-  read() { return guarded(async () => { await this.ready(); return decode(await this.commands().get(POLICY_KEY)); }); }
+  private commands() { return this.connection.client.withCommandOptions({ timeout: 1500 }); }
+  read() { return guarded(() => this.cache.read(async () => { await this.connection.ready(); return decode(await this.commands().get(POLICY_KEY)); })); }
   save(input: PlaygroundSettingsUpdate) {
     return guarded(async () => {
-      await this.ready();
-      const raw = await this.commands().get(POLICY_KEY);
-      const next = nextSettings(decode(raw), input);
-      const saved = await this.commands().eval(
-        "local current = redis.call('GET', KEYS[1]); if ARGV[1] == 'missing' then if current then return 0 end elseif current ~= ARGV[2] then return 0 end; redis.call('SET', KEYS[1], ARGV[3]); return 1",
-        { keys: [POLICY_KEY], arguments: [raw === null ? 'missing' : 'present', raw ?? '', JSON.stringify(next)] },
-      );
-      if (saved !== 1) throw new PlaygroundSettingsError(409);
-      return next;
+      try {
+        await this.connection.ready();
+        // The compare-and-set needs the stored text itself, so a save never reads through the cache.
+        const raw = await this.commands().get(POLICY_KEY);
+        const next = nextSettings(decode(raw), input);
+        const saved = await this.commands().eval(
+          "local current = redis.call('GET', KEYS[1]); if ARGV[1] == 'missing' then if current then return 0 end elseif current ~= ARGV[2] then return 0 end; redis.call('SET', KEYS[1], ARGV[3]); return 1",
+          { keys: [POLICY_KEY], arguments: [raw === null ? 'missing' : 'present', raw ?? '', JSON.stringify(next)] },
+        );
+        if (saved !== 1) throw new PlaygroundSettingsError(409);
+        this.cache.set(next);
+        return next;
+      } catch (error) { this.cache.clear(); throw error; }
     });
   }
-  async close() { if (this.client.isOpen) this.client.destroy(); }
+  async close() { await this.connection.close(); }
 }
 
 export function createPlaygroundSettingsStore(): PlaygroundSettingsStore {
   if (process.env.VITEST || config.nodeEnv === 'test') return new MemoryPlaygroundSettingsStore();
-  if (config.redisUrl) return new RedisPlaygroundSettingsStore(config.redisUrl);
+  const redis = sharedRedisConnection('failfast');
+  if (redis) return new RedisPlaygroundSettingsStore(redis);
   if (config.production) throw new Error('Redis is required for playground settings in production.');
   const root = fileURLToPath(new URL('../../../', import.meta.url));
   return new FilePlaygroundSettingsStore(resolve(root, '.cache/playground-settings.json'));

@@ -1,8 +1,8 @@
-import { createClient } from 'redis';
 import type { OAuthCookieJar } from '@kineticrouter/sub2api-client';
 import { config } from './config.js';
 import { decryptJson, encryptJson, randomToken } from './crypto.js';
 import { logger } from './logger.js';
+import { createRedisConnection, sharedRedisConnection, type RedisConnection } from './redis-connection.js';
 
 export type AuthFlow = {
   stage: 'authorize' | 'registration';
@@ -20,15 +20,18 @@ export interface AuthFlowStore {
   close(): Promise<void>;
 }
 
-export function createAuthFlowStore(redisUrl = config.redisUrl, now = Date.now): AuthFlowStore {
+/**
+ * With no argument the portal's shared connection is used when Redis is
+ * configured. A URL opens a connection of its own, and an empty string keeps
+ * transactions in memory.
+ */
+export function createAuthFlowStore(source: string | RedisConnection = sharedRedisConnection('durable') ?? '', now = Date.now): AuthFlowStore {
   const memory = new Map<string, AuthFlow>();
-  const redis = redisUrl ? createClient({ url: redisUrl }) : undefined;
-  redis?.on('error', () => logger.warn('OAuth transaction storage is unavailable'));
-  let connection: Promise<unknown> | undefined;
+  const connection = typeof source === 'string' ? (source ? createRedisConnection(source, 'durable') : undefined) : source;
+  const redis = connection?.client;
   async function ready() {
-    if (!redis || redis.isReady) return;
-    connection ??= redis.connect().finally(() => { connection = undefined; });
-    await connection;
+    try { await connection?.ready(); }
+    catch (error) { logger.warn('OAuth transaction storage is unavailable'); throw error; }
   }
   const key = (id: string) => `kr:portal:oauth:${id}`;
   const validId = (id: string) => /^[A-Za-z0-9_-]{43}$/.test(id);
@@ -63,6 +66,6 @@ export function createAuthFlowStore(redisUrl = config.redisUrl, now = Date.now):
     },
     get: id => read(id, false),
     take: id => read(id, true),
-    async close() { memory.clear(); if (redis?.isOpen) await redis.quit(); },
+    async close() { memory.clear(); await connection?.close(); },
   };
 }

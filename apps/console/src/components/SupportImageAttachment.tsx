@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ClipboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { ImagePlus, LoaderCircle, Maximize2, X } from 'lucide-react';
+import { ExternalLink, ImagePlus, LoaderCircle, Maximize2, X } from 'lucide-react';
 import { prepareSupportImage, type PreparedSupportImage } from '../lib/support-images';
 import { readSupportImageDraft, supportImageDraftEpoch, supportImageDraftKey, SupportImageDraftNeedsReattachmentError, writeSupportImageDraft } from '../lib/support-image-drafts';
 import { Button } from './Ui';
@@ -88,7 +88,7 @@ function EnlargedImage({ image, close }: { image: MessageImage; close(): void })
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { const node = dialog.current; node?.showModal(); return () => node?.close(); }, []);
   return createPortal(<dialog ref={dialog} className="support-image-dialog" aria-label="Image attachment" onCancel={event => { event.preventDefault(); close(); }} onClick={event => { if (event.target === event.currentTarget) close(); }}>
-    <div className="support-image-viewer"><div className="support-image-viewer-bar"><span>Image attachment</span><a href={image.url} target="_blank" rel="noreferrer">Open full size</a><button type="button" className="icon-button" onClick={close} aria-label="Close image"><X size={20} /></button></div><img src={image.url} alt="Image attachment, enlarged" width={image.width} height={image.height} /></div>
+    <div className="support-image-viewer"><div className="support-image-viewer-bar"><span>Image attachment</span><a href={image.url} target="_blank" rel="noreferrer">Open full size<ExternalLink size={13} aria-hidden="true" /></a><button type="button" className="icon-button" onClick={close} aria-label="Close image"><X size={20} /></button></div><img src={image.url} alt="Image attachment, enlarged" width={image.width} height={image.height} /></div>
   </dialog>, document.body);
 }
 

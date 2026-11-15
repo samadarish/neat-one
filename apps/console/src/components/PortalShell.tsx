@@ -1,7 +1,7 @@
 import { Component, Suspense, type ReactNode, useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Activity, BookOpen, ChevronDown, CircleGauge, CreditCard, Gift,
+  Activity, BookOpen, ChevronDown, ChevronRight, CircleGauge, CreditCard, ExternalLink, Gift,
   KeyRound, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, PanelsTopLeft,
   Settings, Sun, UserRound, X, ChartNoAxesCombined, MessageSquare, Globe,
 } from 'lucide-react';
@@ -88,6 +88,8 @@ export function PortalShell() {
 
   const accountName = user?.username || user?.email || 'kineticRouter user';
   const initials = accountName.slice(0, 1).toUpperCase();
+  // Shown under the name in the sidebar, unless the name already is the email.
+  const accountEmail = user?.email && user.email !== accountName ? user.email : undefined;
   const visibleNav = nav.filter((item) => {
     if (item.to === '/playground') return playgroundEnabled;
     if (item.to === '/analytics' || item.to.startsWith('/admin/')) return user?.role === 'admin' && user.status === 'active';
@@ -109,19 +111,16 @@ export function PortalShell() {
           <Brand decorative className="sidebar-wordmark" />
           <span className="brand-mark sidebar-brand-mark" aria-hidden="true" />
         </a>
-        <button
-          aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          className="icon-button sidebar-collapse"
-          onClick={() => setSidebarCollapsed((value) => !value)}
-          title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-        >{sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}</button>
         <button aria-label="Close menu" className="icon-button sidebar-close" onClick={() => setMenuOpen(false)}><X size={19} /></button>
       </div>
 
       <button className="personal-account" onClick={() => navigate('/profile')} title={sidebarCollapsed ? 'Personal Account' : undefined}>
-        <span className="personal-account-icon"><UserRound size={17} /></span>
-        <span className="personal-account-copy"><small>Personal Account</small><strong translate="no">{accountName}</strong></span>
-        <ChevronDown className="personal-account-chevron" size={14} />
+        <span className="personal-account-avatar" translate="no" aria-hidden="true">{initials}</span>
+        <span className="personal-account-copy">
+          <strong translate="no">{accountName}</strong>
+          {accountEmail ? <small translate="no">{accountEmail}</small> : <small>Personal Account</small>}
+        </span>
+        <ChevronRight className="personal-account-chevron" size={15} aria-hidden="true" />
       </button>
 
       <nav className="sidebar-nav" aria-label="Customer portal">
@@ -138,7 +137,7 @@ export function PortalShell() {
       </nav>
 
       <div className="sidebar-bottom">
-        <a className="nav-link" href={publicSiteHref('/docs')} target="_blank" rel="noreferrer" title={sidebarCollapsed ? 'Documentation' : undefined}><BookOpen size={17} /><span>Documentation</span></a>
+        <a className="nav-link" href={publicSiteHref('/docs')} target="_blank" rel="noreferrer" title={sidebarCollapsed ? 'Documentation' : undefined}><BookOpen size={17} /><span>Documentation</span><ExternalLink className="nav-link-external" size={13} aria-hidden="true" /></a>
         <button className="nav-link theme-nav" onClick={toggle} title={sidebarCollapsed ? (theme === 'dark' ? 'Light mode' : 'Dark mode') : undefined}>{theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}<span>{theme === 'dark' ? 'Light mode' : 'Dark mode'}</span></button>
       </div>
     </aside>
@@ -150,10 +149,19 @@ export function PortalShell() {
         <a className="mobile-brand" href={publicSiteHref('/')} aria-label="Go to kineticRouter homepage">
           <Brand variant="header" decorative />
         </a>
+        <button
+          aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          aria-controls="portal-navigation"
+          aria-expanded={!sidebarCollapsed}
+          className="icon-button sidebar-toggle"
+          onClick={() => setSidebarCollapsed((value) => !value)}
+          title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+        >{sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}</button>
+        <span className="topbar-divider" aria-hidden="true" />
         <nav className="console-topnav" aria-label="Console links">
           {consoleLinks.map((item) => isPortalRoute(item.href)
             ? <NavLink key={item.id} to={item.href} className={({ isActive }) => ['console-topnav-link', isActive && 'active', item.id === 'playground' && highlightPlayground && 'playground-introduction-highlight'].filter(Boolean).join(' ')}>{item.label}</NavLink>
-            : <a key={item.id} className="console-topnav-link" href={siteLinkHref(item.href)} target={item.external ? '_blank' : undefined} rel={item.external ? 'noreferrer' : undefined}>{item.label}</a>)}
+            : <a key={item.id} className="console-topnav-link" href={siteLinkHref(item.href)} target={item.external ? '_blank' : undefined} rel={item.external ? 'noreferrer' : undefined}>{item.label}{item.external && <ExternalLink size={12} aria-hidden="true" />}</a>)}
         </nav>
         <div className="topbar-spacer" />
         <LanguageSelector />

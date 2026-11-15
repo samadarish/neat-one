@@ -1,9 +1,10 @@
-import { createClient, type RedisClientType } from 'redis';
+import type { RedisClientType } from 'redis';
 import type { CapabilityMap, PortalUser } from '@kineticrouter/portal-contract';
 import type { TokenBundle } from '@kineticrouter/sub2api-client';
 import { config } from './config.js';
 import { decryptJson, encryptJson, randomToken } from './crypto.js';
 import { logger } from './logger.js';
+import { createRedisConnection, sharedRedisConnection, type RedisConnection } from './redis-connection.js';
 
 const SESSION_LOCK_LEASE_MS = 60_000;
 const SESSION_LOCK_RENEW_MS = 15_000;
@@ -28,6 +29,10 @@ export interface SessionStore {
   withLock<T>(id: string, callback: () => Promise<T>, options?: { waitMs?: number }): Promise<T>;
   ping(): Promise<void>;
   hitRateLimit(key: string, limit: number, windowSeconds: number): Promise<boolean>;
+  /** Read-only: true when the next hit on this key would go over the limit. */
+  peekRateLimit(key: string, limit: number): Promise<boolean>;
+  /** Live session ids of one account, oldest first. */
+  userSessionIds(userId: string): Promise<string[]>;
   close(): Promise<void>;
 }
 
@@ -118,27 +123,33 @@ class MemorySessionStore implements SessionStore {
     current.count += 1;
     return current.count > limit;
   }
+
+  async peekRateLimit(key: string, limit: number): Promise<boolean> {
+    const current = this.rateLimits.get(key);
+    return Boolean(current && current.expiresAt > Date.now() && current.count >= limit);
+  }
+
+  async userSessionIds(userId: string): Promise<string[]> {
+    const now = Date.now();
+    return [...this.sessions.values()]
+      .filter(record => record.expiresAt > now && record.session.user.id === userId && !this.isRevoked(record.session.id))
+      .sort((left, right) => left.session.createdAt - right.session.createdAt)
+      .map(record => record.session.id);
+  }
 }
 
 class RedisSessionStore implements SessionStore {
+  private readonly connection: RedisConnection;
   private readonly client: RedisClientType;
-  private connection?: Promise<void>;
 
-  constructor(url: string) {
-    this.client = createClient({ url });
-    this.client.on('error', (error) => logger.error({ err: error }, 'Portal Redis error'));
+  /** A URL opens a connection of its own; the portal passes its shared one. */
+  constructor(source: string | RedisConnection) {
+    this.connection = typeof source === 'string' ? createRedisConnection(source, 'durable') : source;
+    this.client = this.connection.client;
   }
 
-  private async ready() {
-    if (this.client.isReady) return;
-    if (this.client.isOpen) return;
-    const connection = this.connection ?? this.client.connect().then(() => undefined);
-    this.connection = connection;
-    try {
-      await connection;
-    } finally {
-      if (this.connection === connection) this.connection = undefined;
-    }
+  private ready() {
+    return this.connection.ready();
   }
 
   async get(id: string): Promise<PortalSession | null> {
@@ -157,13 +168,28 @@ class RedisSessionStore implements SessionStore {
 
   async set(session: PortalSession): Promise<void> {
     await this.ready();
+    // The account's session list is written with the session, so it expires on the
+    // same schedule and sessions created before this list existed join on their next save.
     await this.client.eval(
-      "if redis.call('exists', KEYS[2]) == 1 then return 0 end; redis.call('set', KEYS[1], ARGV[1], 'EX', ARGV[2]); return 1",
+      "if redis.call('exists', KEYS[2]) == 1 then return 0 end; redis.call('set', KEYS[1], ARGV[1], 'EX', ARGV[2]); redis.call('zadd', KEYS[3], 'NX', ARGV[3], ARGV[4]); redis.call('expire', KEYS[3], ARGV[2]); return 1",
       {
-        keys: [this.sessionKey(session.id), this.revocationKey(session.id)],
-        arguments: [encryptJson(session, config.sessionEncryptionKey), String(config.sessionTtlSeconds)],
+        keys: [this.sessionKey(session.id), this.revocationKey(session.id), this.userSessionsKey(session.user.id)],
+        arguments: [encryptJson(session, config.sessionEncryptionKey), String(config.sessionTtlSeconds), String(session.createdAt), session.id],
       },
     );
+  }
+
+  async userSessionIds(userId: string): Promise<string[]> {
+    await this.ready();
+    const listKey = this.userSessionsKey(userId);
+    const ids = await this.client.zRange(listKey, 0, -1);
+    if (!ids.length) return [];
+    // Signed-out and expired sessions leave the list here rather than on every sign-out.
+    const live = await this.client.eval(
+      "local live = {}; for index = 2, #KEYS do if redis.call('exists', KEYS[index]) == 1 then live[#live + 1] = ARGV[index - 1] else redis.call('zrem', KEYS[1], ARGV[index - 1]) end end; return live",
+      { keys: [listKey, ...ids.map(id => this.sessionKey(id))], arguments: ids },
+    );
+    return Array.isArray(live) ? live.map(String) : [];
   }
 
   async delete(id: string): Promise<void> {
@@ -231,8 +257,7 @@ class RedisSessionStore implements SessionStore {
   }
 
   async close(): Promise<void> {
-    if (this.client.isOpen) await this.client.quit();
-    this.connection = undefined;
+    await this.connection.close();
   }
 
   async ping(): Promise<void> {
@@ -251,8 +276,17 @@ class RedisSessionStore implements SessionStore {
     return Number(count) > limit;
   }
 
+  async peekRateLimit(key: string, limit: number): Promise<boolean> {
+    await this.ready();
+    return Number(await this.client.get(`kr:portal:ratelimit:${key}`) ?? 0) >= limit;
+  }
+
   private sessionKey(id: string) {
     return `kr:portal:session:${id}`;
+  }
+
+  private userSessionsKey(userId: string) {
+    return `kr:portal:user-sessions:${userId}`;
   }
 
   private revocationKey(id: string) {
@@ -265,7 +299,8 @@ class RedisSessionStore implements SessionStore {
 }
 
 export function createSessionStore(): SessionStore {
-  if (config.redisUrl) return new RedisSessionStore(config.redisUrl);
+  const redis = sharedRedisConnection('durable');
+  if (redis) return new RedisSessionStore(redis);
   if (config.production) throw new Error('REDIS_URL is required in production.');
   logger.warn('Using the in-memory session store for local development.');
   return new MemorySessionStore();

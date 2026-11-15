@@ -34,6 +34,10 @@ export function ApiKeysPage() {
   const [editor, setEditor] = useState<ApiKey | 'create' | null>(null);
   const [deleteKey, setDeleteKey] = useState<ApiKey | null>(null);
   const [revealed, setRevealed] = useState<Set<string>>(new Set());
+  // The list carries masked keys only. A secret is fetched for one key when it is
+  // shown or copied, and lives in this page's memory until the list changes.
+  const [secrets, setSecrets] = useState<Record<string, string>>({});
+  const [revealing, setRevealing] = useState('');
   const [copied, setCopied] = useState('');
   const [notice, setNotice] = useState('');
   const copyTimer = useRef<number | undefined>(undefined);
@@ -47,7 +51,7 @@ export function ApiKeysPage() {
   const resultsPending = query.isPlaceholderData || search !== debouncedSearch;
 
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
-  useEffect(() => { setRevealed(new Set()); }, [page, debouncedSearch, status]);
+  useEffect(() => { setRevealed(new Set()); setSecrets({}); }, [page, debouncedSearch, status]);
   useEffect(() => {
     if (!query.isPlaceholderData && query.data && page > Math.max(1, query.data.pages)) setPage(Math.max(1, query.data.pages));
   }, [page, query.data, query.isPlaceholderData]);
@@ -82,19 +86,51 @@ export function ApiKeysPage() {
     onSuccess: async () => { setNotice('API key status updated.'); await refreshKeys(); },
   });
 
+  async function loadSecret(key: ApiKey): Promise<string> {
+    const known = secrets[key.id];
+    if (known) return known;
+    const { key: secret } = await portalApi<{ key: string }>(`/api-keys/${encodeURIComponent(key.id)}/reveal`, { method: 'POST' });
+    setSecrets((current) => ({ ...current, [key.id]: secret }));
+    return secret;
+  }
+
   async function copy(key: ApiKey) {
+    setNotice('');
+    const secret = loadSecret(key);
     try {
-      await navigator.clipboard.writeText(key.key);
+      // Some browsers only allow a clipboard write that begins inside the click,
+      // so the pending secret is handed over before it has arrived.
+      if (typeof ClipboardItem !== 'undefined' && typeof navigator.clipboard?.write === 'function') {
+        await navigator.clipboard.write([new ClipboardItem({ 'text/plain': secret.then((value) => new Blob([value], { type: 'text/plain' })) })])
+          .catch(async () => navigator.clipboard.writeText(await secret));
+      } else {
+        await navigator.clipboard.writeText(await secret);
+      }
       setCopied(key.id);
       window.clearTimeout(copyTimer.current);
       copyTimer.current = window.setTimeout(() => setCopied(''), 1600);
     } catch {
-      setNotice('Clipboard access was blocked. Reveal the key and copy it manually.');
+      // Say whether the key could not be fetched or the clipboard refused it.
+      const failure = await secret.then(() => undefined, (error: unknown) => error);
+      setNotice(failure instanceof Error ? failure.message : 'Clipboard access was blocked. Reveal the key and copy it manually.');
     }
   }
 
-  function toggleReveal(id: string) {
-    setRevealed((current) => { const next = new Set(current); next.has(id) ? next.delete(id) : next.add(id); return next; });
+  async function toggleReveal(key: ApiKey) {
+    if (revealed.has(key.id)) {
+      setRevealed((current) => { const next = new Set(current); next.delete(key.id); return next; });
+      return;
+    }
+    setNotice('');
+    setRevealing(key.id);
+    try {
+      await loadSecret(key);
+      setRevealed((current) => new Set(current).add(key.id));
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Something went wrong.');
+    } finally {
+      setRevealing('');
+    }
   }
 
   return <>
@@ -105,13 +141,13 @@ export function ApiKeysPage() {
     <Card className="toolbar-card"><div className="search-field"><Search size={15} /><input aria-label="Search API keys" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="Search key names…" /></div><select className="compact-select" aria-label="Filter by status" value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }}><option value="">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option><option value="quota_exhausted">Quota exhausted</option><option value="expired">Expired</option></select></Card>
     {(query.isFetching || resultsPending) && query.data && <p className="query-updating" role="status">Updating keys…{resultsPending ? ' Showing the previous results.' : ''}</p>}
     <Card className="table-card" aria-busy={query.isFetching || resultsPending}>
-      {query.isLoading ? <LoadingState label="Loading API keys" /> : query.error ? <ErrorState error={query.error} retry={() => void query.refetch()} /> : !query.data?.items.length ? <EmptyState title="No API keys yet" description="Create a key to start making requests through api.kineticrouter.com/v1." action={capabilities?.keyWrites && groups.isSuccess ? <Button disabled={noGroupsAvailable} onClick={() => { setNotice(''); setEditor('create'); }}><Plus size={16} /> Create your first key</Button> : undefined} /> : <>
+      {query.isLoading ? <LoadingState label="Loading API keys" shape="table" /> : query.error ? <ErrorState error={query.error} retry={() => void query.refetch()} /> : !query.data?.items.length ? <EmptyState title="No API keys yet" description="Create a key to start making requests through api.kineticrouter.com/v1." action={capabilities?.keyWrites && groups.isSuccess ? <Button disabled={noGroupsAvailable} onClick={() => { setNotice(''); setEditor('create'); }}><Plus size={16} /> Create your first key</Button> : undefined} /> : <>
         <div className="data-table-wrap">
           <table className="data-table keys-table">
             <thead><tr><th>Name</th><th>API key</th><th>Group</th><th>Status</th><th>Quota</th><th>Last used</th><th aria-label="Actions" /></tr></thead>
             <tbody>{query.data.items.map((key) => <tr key={key.id}>
               <td><div className="key-name-cell"><span><KeyRound size={15} /></span><div><strong translate="no">{key.name}</strong><small>Created {formatDate(key.createdAt)}</small></div></div></td>
-              <td><div className="secret-cell"><code>{revealed.has(key.id) ? key.key : key.maskedKey}</code><button aria-label={revealed.has(key.id) ? 'Hide API key' : 'Show API key'} onClick={() => toggleReveal(key.id)}>{revealed.has(key.id) ? <EyeOff size={14} /> : <Eye size={14} />}</button><button aria-label="Copy API key" onClick={() => void copy(key)}>{copied === key.id ? <Check size={14} /> : <Clipboard size={14} />}</button></div></td>
+              <td><div className="secret-cell"><code>{revealed.has(key.id) && secrets[key.id] ? secrets[key.id] : key.maskedKey}</code><button aria-label={revealed.has(key.id) ? 'Hide API key' : 'Show API key'} aria-busy={revealing === key.id} disabled={revealing === key.id} onClick={() => void toggleReveal(key)}>{revealed.has(key.id) ? <EyeOff size={14} /> : <Eye size={14} />}</button><button aria-label="Copy API key" onClick={() => void copy(key)}>{copied === key.id ? <Check size={14} /> : <Clipboard size={14} />}</button></div></td>
               <td>{apiKeyGroupLabel(key)}</td><td><StatusBadge status={key.status} /></td>
               <td><KeyQuota name={key.name} quota={key.quota} used={key.quotaUsed} /></td>
               <td>{formatDate(key.lastUsedAt, true)}</td>

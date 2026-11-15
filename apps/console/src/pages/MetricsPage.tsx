@@ -88,13 +88,13 @@ export function MetricsPage() {
       </Card>}
       {view === 'usage' && <>
         <section className="metrics-block" aria-label="Recorded usage"><div className="metrics-block-heading"><div><h3>Recorded usage</h3><p>Actual billed spend and requests for {usage.scope === 'today' ? 'today' : 'all available history'}.</p></div><Badge tone="info">Actual</Badge></div>
-          {usageData ? <RecordedUsage data={usageData} /> : averages.error ? <ReportError error={averages.error} retry={() => void averages.refetch()} /> : <LoadingState label="Loading recorded usage" />}
+          {usageData ? <RecordedUsage data={usageData} /> : averages.error ? <ReportError error={averages.error} retry={() => void averages.refetch()} /> : <LoadingState label="Loading recorded usage" shape="cards" />}
           {averages.error && usageData && <StaleNotice label="Usage totals" />}
-          {peakData ? <><MetricsTrend trend={peakData.usageTrend} timezone={timezone} metric={usage.metric} onMetricChange={changeUsageMetric} /><Updated at={peakData.generatedAt} timezone={timezone} label="Chart updated" /></> : peaks.error ? <ReportError error={peaks.error} retry={() => void peaks.refetch()} /> : <LoadingState label="Loading recorded usage chart" />}
+          {peakData ? <><MetricsTrend trend={peakData.usageTrend} timezone={timezone} metric={usage.metric} onMetricChange={changeUsageMetric} /><Updated at={peakData.generatedAt} timezone={timezone} label="Chart updated" /></> : peaks.error ? <ReportError error={peaks.error} retry={() => void peaks.refetch()} /> : <LoadingState label="Loading recorded usage chart" shape="chart" />}
           {peaks.error && peakData && <StaleNotice label="Usage chart" />}
         </section>
         <section className="metrics-block metrics-active-block" aria-label="Active-hour averages"><div className="metrics-block-heading"><div><h3>Active-hour averages</h3><p>{usage.scope === 'today' ? 'Today’s' : 'All-time'} usage rate, excluding hours with no requests.</p></div><Badge tone="neutral">Calculated</Badge></div>
-          {peakData ? <><MetricsActiveUsage data={peakData.activeUsage} timezone={timezone} /><Updated at={peakData.generatedAt} timezone={timezone} /></> : peaks.error ? <ReportError error={peaks.error} retry={() => void peaks.refetch()} /> : <LoadingState label="Loading active-hour averages" />}
+          {peakData ? <><MetricsActiveUsage data={peakData.activeUsage} timezone={timezone} /><Updated at={peakData.generatedAt} timezone={timezone} /></> : peaks.error ? <ReportError error={peaks.error} retry={() => void peaks.refetch()} /> : <LoadingState label="Loading active-hour averages" shape="cards" />}
           {peaks.error && peakData && <StaleNotice label="Active-hour averages" />}
         </section>
         <section className="metrics-block metrics-rates-block" aria-label="Overall averages"><div className="metrics-block-heading"><div><h3>Overall averages · Includes idle time</h3><p>{usage.scope === 'today' ? 'Uses all elapsed time today, including idle hours. The 7-day estimate uses only today’s data.' : 'Uses all elapsed time since the first available customer request, including idle hours.'}</p></div><Badge tone="neutral">Calculated</Badge></div>
@@ -107,17 +107,17 @@ export function MetricsPage() {
       </>}
       {view === 'customers' && <>
         {overview.error && <ReportError error={overview.error} retry={() => void overview.refetch()} />}
-        {overview.data ? <CustomerOverview data={overview.data} /> : !overview.error && <LoadingState label="Loading customer overview" />}
+        {overview.data ? <CustomerOverview data={overview.data} /> : !overview.error && <LoadingState label="Loading customer overview" shape="cards" />}
         <section className="metrics-block metrics-rankings" aria-label="Customer rankings"><div className="metrics-block-heading"><div><h3>Customer rankings</h3><p>Use the filters below to narrow this table.</p></div></div>
           <div className="metrics-user-controls"><label>Classification<select value={customerControls.cohort} onChange={event => dispatch({ type: 'customerFilters', cohort: event.target.value as MetricsQuery['cohort'] })}><option value="all">All customers</option><option value="heavy">Heavy</option><option value="light">Light</option><option value="regular">Regular</option><option value="none">No usage</option></select></label><label>Find a customer<input value={customerControls.input} onChange={event => dispatch({ type: 'customerFilters', input: event.target.value })} maxLength={100} placeholder="Name or email" /></label>{(customerControls.cohort !== 'all' || customerControls.input) && <Button variant="ghost" onClick={() => dispatch({ type: 'customerFilters', cohort: 'all', input: '' })}>Clear table filters</Button>}</div>
           {customers.error && <ReportError error={customers.error} retry={() => void customers.refetch()} />}
-          {customers.data && search === customerControls.input ? <CustomerTable data={customers.data} page={customerControls.page} setPage={page => dispatch({ type: 'page', view: 'customers', page })} /> : !customers.error && <LoadingState label="Loading customer rankings" />}
+          {customers.data && search === customerControls.input ? <CustomerTable data={customers.data} page={customerControls.page} setPage={page => dispatch({ type: 'page', view: 'customers', page })} /> : !customers.error && <LoadingState label="Loading customer rankings" shape="table" />}
         </section>
         {overview.data && <Coverage value={overview.data.coverage} timezone={timezone} />}
       </>}
       {view === 'activity' && <>
         {activity.error && <ReportError error={activity.error} retry={() => void activity.refetch()} />}
-        {activity.data ? <ActivityView key={`${activityControls.source}:${activityControls.allTime}:${activityControls.range.startDate}:${activityControls.range.endDate}:${activity.data.pagination?.page ?? 1}`} data={activity.data} metric={activityControls.source === 'console' ? 'users' : activityControls.metric} setMetric={metric => dispatch({ type: 'activityMetric', metric })} setPage={page => dispatch({ type: 'page', view: 'activity', page })} /> : !activity.error && <LoadingState label="Loading activity" />}
+        {activity.data ? <ActivityView key={`${activityControls.source}:${activityControls.allTime}:${activityControls.range.startDate}:${activityControls.range.endDate}:${activity.data.pagination?.page ?? 1}`} data={activity.data} metric={activityControls.source === 'console' ? 'users' : activityControls.metric} setMetric={metric => dispatch({ type: 'activityMetric', metric })} setPage={page => dispatch({ type: 'page', view: 'activity', page })} /> : !activity.error && <LoadingState label="Loading activity" shape="table" />}
       </>}
     </section>
   </div>;
@@ -187,7 +187,7 @@ export function PeakSection({ scope, data, error, retry }: { scope: MetricsPeaks
   const label = scope === 'today' ? "Today's" : 'All-time';
   return <section className="metrics-block metrics-windows" aria-label={`${label} busiest five-hour usage`}>
     <div className="metrics-block-heading"><div><h3>Busiest actual periods</h3><p>{label} highest combined usage within a completed 5-hour period.</p></div><Badge tone="info">Actual</Badge></div>
-    {data ? <PeakCards data={data} /> : error ? <ReportError error={error} retry={retry} /> : <LoadingState label={`Loading ${label.toLowerCase()} five-hour peaks`} />}
+    {data ? <PeakCards data={data} /> : error ? <ReportError error={error} retry={retry} /> : <LoadingState label={`Loading ${label.toLowerCase()} five-hour peaks`} shape="cards" />}
     {data && <><Updated at={data.generatedAt} timezone={data.timezone} /><details className="metrics-disclosure"><summary>About these periods</summary><p>All customers combined · Completed, hour-aligned five-hour periods · {data.timezone}. End times are exclusive. A window from 10 AM to 3 PM includes usage before 3 PM. Requests and spend can peak in different periods.</p></details></>}
     {data && !!error && <p className="metrics-notice" role="status">Five-hour peaks could not be refreshed. Showing the last successful report from today.</p>}
   </section>;

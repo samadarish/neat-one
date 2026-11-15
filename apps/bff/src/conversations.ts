@@ -2,9 +2,16 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { AdminConversation, Conversation, ConversationDetail, ConversationImportInput, ConversationPage, ConversationTurn, PlaygroundChatInput, PlaygroundTurnInput, PlaygroundUsage } from '@kineticrouter/portal-contract';
 
 export class ConversationError extends Error {
-  constructor(readonly status: 400 | 404 | 409 | 503, readonly code: string, message: string) { super(message); }
+  constructor(readonly status: 400 | 404 | 409 | 429 | 503, readonly code: string, message: string) { super(message); }
 }
+/** Live chats one account may keep, counting ones it has not sent a message in yet. */
+export const MAX_SAVED_CHATS = 2000;
+/** Customer-deleted chats are erased after this long; unused empty chats sooner. */
+export const DELETED_CHAT_RETENTION_DAYS = 30;
+export const EMPTY_CHAT_RETENTION_DAYS = 7;
 export const unavailableHistory = () => new ConversationError(503, 'HISTORY_UNAVAILABLE', 'Chat history could not be saved or loaded. Try again shortly.');
+export const tooManyRequests = () => new ConversationError(429, 'RATE_LIMITED', 'Too many requests. Try again shortly.');
+export const chatLimitReached = () => new ConversationError(409, 'CHAT_LIMIT_REACHED', 'You have reached the saved chat limit. Delete a chat to start a new one.');
 export const missingConversation = () => new ConversationError(404, 'CHAT_NOT_FOUND', 'This conversation is no longer available.');
 export const conflictingTurn = () => new ConversationError(409, 'CHAT_CHANGED', 'This conversation changed or already has a reply running. Reload it before sending.');
 export type Owner = { id: string; label: string };
@@ -28,6 +35,8 @@ export interface ConversationStore {
   remove(ownerId: string, id: string): Promise<void>;
   purge(adminId: string, id: string): Promise<void>;
   audit(adminId: string, action: 'list' | 'inspect', chatId?: string): Promise<void>;
+  /** Erases chats past their retention period, a bounded batch per call. */
+  sweep(): Promise<{ deleted: number; empty: number }>;
   close(): Promise<void>;
 }
 export function publicConversation(chat: ChatRecord): Conversation {
@@ -87,6 +96,9 @@ export class MemoryConversationStore implements ConversationStore {
   }
   async create(owner: Owner, id: string, imported?: ConversationImportInput) {
     if (this.chats.has(id)) { const chat = this.get(owner.id, id); if (chat.imported !== Boolean(imported)) throw conflictingTurn(); return structuredClone(chat); }
+    let owned = 0;
+    for (const chat of this.chats.values()) if (chat.ownerId === owner.id && !chat.deletedAt) owned++;
+    if (owned >= MAX_SAVED_CHATS) throw chatLimitReached();
     const chat = newChat(owner, id, Boolean(imported));
     const turns = imported ? importedTurns(chat, imported) : [];
     chat.turnCount = turns.length; if (turns.length) { chat.title = titleFrom(turns[0]!.userText); chat.selectedModel = turns.at(-1)!.model; }
@@ -125,5 +137,16 @@ export class MemoryConversationStore implements ConversationStore {
   async remove(owner: string, id: string) { const chat = this.get(owner, id); chat.deletedAt = new Date().toISOString(); chat.revision++; }
   async purge(adminId: string, id: string) { const chat = this.get(null, id); if (!chat.deletedAt) throw conflictingTurn(); this.audits.push({ adminId, action: 'purge', chatId: id }); this.chats.delete(id); this.turns.delete(id); }
   async audit(adminId: string, action: 'list' | 'inspect', chatId?: string) { this.audits.push({ adminId, action, chatId }); }
+  async sweep(now = Date.now()) {
+    const day = 86_400_000, result = { deleted: 0, empty: 0 };
+    for (const [id, chat] of this.chats) {
+      const expired = chat.deletedAt !== null && Date.parse(chat.deletedAt) < now - DELETED_CHAT_RETENTION_DAYS * day;
+      const unused = chat.deletedAt === null && chat.turnCount === 0 && Date.parse(chat.updatedAt) < now - EMPTY_CHAT_RETENTION_DAYS * day;
+      if (!expired && !unused) continue;
+      this.chats.delete(id); this.turns.delete(id);
+      if (expired) result.deleted++; else result.empty++;
+    }
+    return result;
+  }
   async close() {}
 }

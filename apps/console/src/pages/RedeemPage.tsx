@@ -79,7 +79,7 @@ export function RedeemPage() {
       </Card>
       <Card className="history-card">
         <div className="card-heading"><div><h2><History size={16} /> Redemption history</h2><p>Your 25 most recent codes.</p></div></div>
-        {history.isLoading ? <LoadingState label="Loading history" /> : history.error ? <ErrorState error={history.error} retry={() => void history.refetch()} /> : !history.data?.length ? <EmptyState title="No redeemed codes" description="Codes used on this account will appear here." /> : <div className="redemption-list">{history.data.map((item) => <div key={item.id}><span className="redemption-badge"><Gift size={15} /></span><div><strong>{item.groupName || item.type}</strong><small>{formatDate(item.usedAt, true)}{item.code ? ` · ${item.code}` : ''}</small></div><div><strong>{formatRedemptionValue(item.type, item.value, item.validityDays ?? undefined)}</strong><Badge>{item.type}</Badge></div></div>)}</div>}
+        {history.isLoading ? <LoadingState label="Loading history" shape="list" /> : history.error ? <ErrorState error={history.error} retry={() => void history.refetch()} /> : !history.data?.length ? <EmptyState title="No redeemed codes" description="Codes used on this account will appear here." /> : <div className="redemption-list">{history.data.map((item) => <div key={item.id}><span className="redemption-badge"><Gift size={15} /></span><div><strong>{item.groupName || item.type}</strong><small>{formatDate(item.usedAt, true)}{item.code ? ` · ${item.code}` : ''}</small></div><div><strong>{formatRedemptionValue(item.type, item.value, item.validityDays ?? undefined)}</strong><Badge>{item.type}</Badge></div></div>)}</div>}
       </Card>
     </div>
   </>;

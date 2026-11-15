@@ -241,7 +241,8 @@ export type ApiKeyStatus = 'active' | 'inactive' | 'quota_exhausted' | 'expired'
 export type ApiKey = {
     id: string;
     name: string;
-    key: string;
+    /** Present only in the response that creates the key; read it later through the reveal endpoint. */
+    key?: string;
     maskedKey: string;
     status: ApiKeyStatus;
     groupId?: string | null;

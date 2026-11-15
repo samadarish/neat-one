@@ -41,7 +41,9 @@ services:
       PORT: 3101
       PORTAL_ORIGIN: https://console.kineticrouter.com
       SUB2API_BASE_URL: https://api.kineticrouter.com/api/v1
-      REDIS_URL: redis://redis:6379/0
+      # A name unique to this stack. If the BFF ever shares a network with another
+      # stack that also has a service called "redis", "redis" could resolve to the wrong one.
+      REDIS_URL: redis://portal-redis:6379/0
       SUPPORT_DATABASE_URL: ${SUPPORT_DATABASE_URL:-}
       TRUST_PROXY: "true"
       ANALYTICS_ENABLED: ${ANALYTICS_ENABLED:-false}
@@ -51,6 +53,8 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+    # The BFF ends open replies and exits within 15 seconds of being asked to stop.
+    stop_grace_period: 20s
     cpus: 1.0
     mem_limit: 512m
     security_opt:
@@ -118,7 +122,9 @@ services:
         max-size: 10m
         max-file: "5"
     networks:
-      - backend
+      backend:
+        aliases:
+          - portal-redis
 
 networks:
   frontend:

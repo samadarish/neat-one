@@ -12,7 +12,7 @@ export function StatusPage() {
   return <>
     <PageHeader title="Channel Status" description="Live availability and latency for user-visible model channels." />
     {query.data?.length ? <div className="status-summary"><span className={healthy === query.data.length ? 'status-pulse healthy' : 'status-pulse degraded'} /><div><strong>{healthy === query.data.length ? 'All monitored channels operational' : `${healthy} of ${query.data.length} channels operational`}</strong><p>Status automatically refreshes every minute.</p></div></div> : null}
-    {query.isLoading ? <LoadingState label="Checking channel health" /> : query.error ? <ErrorState error={query.error} retry={() => void query.refetch()} /> : !query.data?.length ? <Card><EmptyState title="No public channel monitors" description="Channel monitoring is enabled, but no user-visible monitors are currently configured." /></Card> : <div className="channel-grid">{query.data.map((channel) => {
+    {query.isLoading ? <LoadingState label="Checking channel health" shape="panels" /> : query.error ? <ErrorState error={query.error} retry={() => void query.refetch()} /> : !query.data?.length ? <Card><EmptyState title="No public channel monitors" description="Channel monitoring is enabled, but no user-visible monitors are currently configured." /></Card> : <div className="channel-grid">{query.data.map((channel) => {
       const channelKind = resolveProvider({ provider: channel.provider, model: channel.primaryModel });
       return <Card className="channel-card" key={channel.id}>
         <div className="channel-card-header">

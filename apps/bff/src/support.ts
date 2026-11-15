@@ -8,6 +8,7 @@ import {
 import { SupportError, supportForbidden, supportInvalid, type SupportActor, type SupportStore } from './support-store.js';
 import type { SupportRealtime } from './support-realtime.js';
 import { prepareSupportImage } from './support-images.js';
+import { logStorageFailure } from './logger.js';
 
 type SupportRoutesOptions = {
   store: SupportStore;
@@ -16,16 +17,28 @@ type SupportRoutesOptions = {
   sessionId(c: Context): string;
   validate(c: Context, admin: boolean): Promise<boolean>;
   rateLimit(c: Context): Promise<boolean>;
+  /** Tighter limit for image decoding, the expensive write. */
+  imageRateLimit?(c: Context): Promise<boolean>;
+  /** Allowance of new tickets per account. Only tickets that are actually created count. */
+  ticketLimit?: { reached(c: Context): Promise<boolean>; spend(c: Context): Promise<void> };
+  /** Enforces the upload size once the caller is signed in and within its limits. */
+  imageBodyLimit?(c: Context): Promise<Response | undefined>;
   notificationRateLimit(c: Context): Promise<boolean>;
   customer(userId: string): SupportActor | undefined;
   validationIntervalMs?: number;
 };
+/** Open live connections per account; a browser tab holds one. */
+const MAX_EVENT_STREAMS = 6;
 const idSchema = z.string().uuid();
 const beforeSchema = z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional();
-const unavailable = () => new SupportError(503, 'SUPPORT_UNAVAILABLE', 'Support is temporarily unavailable. Please try again shortly.');
+const unavailable = (error?: unknown) => {
+  if (error !== undefined) logStorageFailure('support-realtime', error);
+  return new SupportError(503, 'SUPPORT_UNAVAILABLE', 'Support is temporarily unavailable. Please try again shortly.');
+};
+const isUpload = (c: Context) => c.req.header('content-type')?.split(';')[0]?.trim().toLowerCase() === 'multipart/form-data';
 
 async function messageInput(c: Context, uploadsAllowed: boolean) {
-  if (c.req.header('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'multipart/form-data') {
+  if (!isUpload(c)) {
     try { return { fields: await c.req.json(), image: undefined }; } catch { throw supportInvalid(); }
   }
   if (!uploadsAllowed) throw supportForbidden();
@@ -55,9 +68,18 @@ export function installSupportRoutes(app: Hono<any>, options: SupportRoutesOptio
     // Even an injected delivery implementation must not turn a committed write into a failed send.
     await realtime.publish(event, { admins: true, ownerId }).catch(() => {});
   };
+  const tooFast = () => new SupportError(429, 'SUPPORT_RATE_LIMITED', 'You are sending messages too quickly. Please wait a moment.');
   const writing = async (c: Context) => {
-    if (await options.rateLimit(c)) throw new SupportError(429, 'SUPPORT_RATE_LIMITED', 'You are sending messages too quickly. Please wait a moment.');
+    if (await options.rateLimit(c)) throw tooFast();
   };
+  // Uploads are checked for permission and rate before any of the body is read.
+  const uploading = async (c: Context, uploadsAllowed: boolean) => {
+    if (!isUpload(c)) return undefined;
+    if (!uploadsAllowed) throw supportForbidden();
+    if (await options.imageRateLimit?.(c)) throw tooFast();
+    return options.imageBodyLimit?.(c);
+  };
+  const eventStreams = new Map<string, number>();
 
   app.post('/portal/v1/admin/support/customers/:userId/chat', async c => {
     await writing(c);
@@ -95,16 +117,25 @@ export function installSupportRoutes(app: Hono<any>, options: SupportRoutesOptio
     if (!admin) app.post(`${prefix}/tickets`, async c => {
       if (options.actor(c).admin) throw supportForbidden();
       await writing(c);
+      if (await options.ticketLimit?.reached(c)) throw tooFast();
+      const tooLarge = await uploading(c, !options.actor(c).admin);
+      if (tooLarge) return tooLarge;
       const parsed = await messageInput(c, !options.actor(c).admin);
       const input = supportCreateSchema.parse(parsed.fields);
       const image = parsed.image ? await prepareSupportImage(parsed.image) : undefined;
       const result = await store.create(actor(c, false), input, image);
-      if (result.created) await publish({ type: 'message', ticketId: result.ticket.id, message: result.message }, result.ownerId);
+      if (result.created) {
+        // The ticket is saved; failing to count it must not turn the send into an error.
+        await options.ticketLimit?.spend(c).catch(() => {});
+        await publish({ type: 'message', ticketId: result.ticket.id, message: result.message }, result.ownerId);
+      }
       return success(c, { ticket: result.ticket, message: result.message });
     });
     app.post(`${prefix}/tickets/:id/messages`, async c => {
       await writing(c);
       const id = ticketId(c);
+      const tooLarge = await uploading(c, admin || !options.actor(c).admin);
+      if (tooLarge) return tooLarge;
       const parsed = await messageInput(c, admin || !options.actor(c).admin);
       const input = supportReplySchema.parse(parsed.fields);
       // Reject inaccessible tickets before any native image decoding takes place.
@@ -122,19 +153,28 @@ export function installSupportRoutes(app: Hono<any>, options: SupportRoutesOptio
       return success(c, { read: true });
     });
     app.get(`${prefix}/presence`, async c => {
-      try { return success(c, await realtime.presence(admin)); } catch { throw unavailable(); }
+      try { return success(c, await realtime.presence(admin)); } catch (error) { throw unavailable(error); }
     });
     app.get(`${prefix}/events`, async c => {
       // Administrator status is verified by the HTTP middleware; the stream
       // keeps its independent periodic privilege check.
       if (!admin && !await options.validate(c, false)) throw supportForbidden();
       const person = actor(c, admin);
+      if ((eventStreams.get(person.id) ?? 0) >= MAX_EVENT_STREAMS) throw new SupportError(429, 'SUPPORT_RATE_LIMITED', 'Please wait a moment and try again.');
+      eventStreams.set(person.id, (eventStreams.get(person.id) ?? 0) + 1);
+      let counted = true;
+      const release = () => {
+        if (!counted) return;
+        counted = false;
+        const open = (eventStreams.get(person.id) ?? 1) - 1;
+        if (open > 0) eventStreams.set(person.id, open); else eventStreams.delete(person.id);
+      };
       let unsubscribe: (() => void) | undefined;
       let stopped = false;
       let finish = () => {};
       let emit: (event: SupportEvent) => void = () => {};
       const pending: SupportEvent[] = [];
-      const close = () => { stopped = true; unsubscribe?.(); finish(); };
+      const close = () => { stopped = true; release(); unsubscribe?.(); finish(); };
       // Register before returning ready so writes cannot race initial client loading.
       try {
         unsubscribe = await realtime.subscribe({ actorId: person.id, admin, sessionId: options.sessionId(c), receive: event => {
@@ -142,7 +182,7 @@ export function installSupportRoutes(app: Hono<any>, options: SupportRoutesOptio
           if (pending.length >= 100) { close(); return; }
           pending.push(event); emit(event);
         }, close });
-      } catch { throw unavailable(); }
+      } catch (error) { release(); throw unavailable(error); }
       c.header('X-Accel-Buffering', 'no');
       const response = streamSSE(c, async stream => {
         let chain = Promise.resolve();
@@ -211,11 +251,11 @@ export function installSupportRoutes(app: Hono<any>, options: SupportRoutesOptio
   });
   app.patch('/portal/v1/admin/support/presence', async c => {
     const input = supportPresenceSchema.parse(await c.req.json());
-    try { return success(c, await realtime.updatePresence(input)); } catch { throw unavailable(); }
+    try { return success(c, await realtime.updatePresence(input)); } catch (error) { throw unavailable(error); }
   });
   app.post('/portal/v1/admin/support/heartbeat', async c => {
     const { tabId, active } = supportHeartbeatSchema.parse(await c.req.json());
-    try { return success(c, await realtime.heartbeat(options.sessionId(c), tabId, active)); } catch { throw unavailable(); }
+    try { return success(c, await realtime.heartbeat(options.sessionId(c), tabId, active)); } catch (error) { throw unavailable(error); }
   });
   app.get('/portal/v1/admin/support/health', async c => {
     const [storage, live] = await Promise.all([store.health().then(() => true).catch(() => false), realtime.health().catch(() => false)]);

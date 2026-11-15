@@ -32,13 +32,30 @@ const configuredPublicSiteOrigins = readList(process.env.PUBLIC_SITE_ORIGINS);
 const publicSiteOrigins = (configuredPublicSiteOrigins.length ? configuredPublicSiteOrigins : defaultPublicSiteOrigins)
   .map((value) => new URL(value).origin);
 
+// Account tokens and API keys travel to these addresses, so anything other than
+// HTTPS, or HTTP to a host inside the deployment, stops the service at start.
+const upstreamUrl = (name: string, value: string) => {
+  let url: URL | undefined;
+  try { url = new URL(value); } catch { /* Reported below. */ }
+  if (!url || !isSafeUpstreamUrl(url)) throw new Error(`${name} must be an HTTPS URL, or an HTTP URL to a private service host, without credentials.`);
+  return value.replace(/\/+$/, '');
+};
+const sub2apiBaseUrl = upstreamUrl('SUB2API_BASE_URL', process.env.SUB2API_BASE_URL || `${PRODUCTION_ORIGINS.api}/api/v1`);
+
 export const config = {
   nodeEnv,
   production: nodeEnv === 'production',
   port: readInteger(process.env.PORT, 3101),
   host: process.env.BFF_HOST ?? (nodeEnv === 'production' ? '0.0.0.0' : '127.0.0.1'),
   portalOrigin: new URL(portalOrigin).origin,
-  sub2apiBaseUrl: (process.env.SUB2API_BASE_URL ?? `${PRODUCTION_ORIGINS.api}/api/v1`).replace(/\/+$/, ''),
+  sub2apiBaseUrl,
+  // Google sign-in can stay on the public address when the other calls use a private one.
+  sub2apiOauthBaseUrl: upstreamUrl('SUB2API_OAUTH_BASE_URL', process.env.SUB2API_OAUTH_BASE_URL || sub2apiBaseUrl),
+  // Where Playground sends model requests. Customers are always shown the public address.
+  sub2apiInferenceBaseUrl: upstreamUrl('SUB2API_INFERENCE_BASE_URL', process.env.SUB2API_INFERENCE_BASE_URL || OPENAI_API_BASE_URL),
+  // Sends each customer's address to the account service. Only useful when that
+  // service is reached directly and trusts this one as a proxy.
+  forwardClientIp: readBoolean(process.env.SUB2API_FORWARD_CLIENT_IP),
   sessionCookieName: process.env.SESSION_COOKIE_NAME ?? (nodeEnv === 'production' ? '__Host-kr_session' : 'kr_session'),
   sessionEncryptionKey: sessionKey,
   sessionTtlSeconds: readInteger(process.env.SESSION_TTL_SECONDS, 7 * 24 * 60 * 60),
@@ -58,4 +75,5 @@ export const config = {
   playgroundDatabaseUrl: process.env.PLAYGROUND_DATABASE_URL ?? '',
   supportDatabaseUrl: process.env.SUPPORT_DATABASE_URL ?? '',
 } as const;
-import { PRODUCTION_ORIGINS } from '@kineticrouter/platform-config/origins';
+import { OPENAI_API_BASE_URL, PRODUCTION_ORIGINS } from '@kineticrouter/platform-config/origins';
+import { isSafeUpstreamUrl } from '@kineticrouter/sub2api-client';

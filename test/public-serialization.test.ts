@@ -84,7 +84,9 @@ describe('explicit public serializers', () => {
     const values = [publicGroup(group), publicApiKey(key), publicSubscription(subscription), publicUsageEvent(event)];
     for (const value of values) expectCustomerSafe(json(value));
     expect(json(publicGroup(group))).toEqual({ id: '7', name: 'OpenAI', description: 'Model access', platform: 'openai', subscriptionType: 'standard' });
-    expect(publicApiKey(key)).toMatchObject({ key: rawKey.key, quota: '25.5000', quotaUsed: '0.0123456789', usage5h: '0.001' });
+    expect(publicApiKey(key)).toMatchObject({ quota: '25.5000', quotaUsed: '0.0123456789', usage5h: '0.001' });
+    expect(publicApiKey(key)).not.toHaveProperty('key');
+    expect(publicApiKey(key, true).key).toBe(rawKey.key);
     expect(publicSubscription(subscription)).toMatchObject({ dailyUsageUsd: '0.0123456789', dailyLimitUsd: '10.25' });
     expect(publicUsageEvent(event)).toMatchObject({ actualCost: '0.0123456789', inputTokens: 123, outputTokens: 45, cacheReadTokens: 67, cacheCreationTokens: 8 });
     // Serialization cannot change the internal accounting/reference values.
@@ -196,7 +198,9 @@ describe('authenticated customer response serialization', () => {
     expect(summary.stats).toMatchObject({ actualCost: '0.0123456789', totalTokens: 243, totalInputTokens: 123, totalOutputTokens: 45, totalCacheReadTokens: 67, totalCacheCreationTokens: 8 });
     for (const rows of [summary.models, summary.trend, summary.groups, summary.endpoints]) expect(rows[0]).toMatchObject({ actualCost: '0.0123456789', totalTokens: 243 });
     const keys = await get('/api-keys');
-    expect(keys.items[0]).toMatchObject({ key: rawKey.key, quota: '25.5000', quotaUsed: '0.0123456789', rateLimit5h: '5.00', rateLimit1d: '12.00', rateLimit7d: '20.00', usage5h: '0.001', usage1d: '0.002', usage7d: '0.003', ipWhitelist: ['203.0.113.10'], ipBlacklist: ['198.51.100.25'] });
+    expect(keys.items[0]).not.toHaveProperty('key');
+    expect(await get('/api-keys/12')).not.toHaveProperty('key');
+    expect(keys.items[0]).toMatchObject({ quota: '25.5000', quotaUsed: '0.0123456789', rateLimit5h: '5.00', rateLimit1d: '12.00', rateLimit7d: '20.00', usage5h: '0.001', usage1d: '0.002', usage7d: '0.003', ipWhitelist: ['203.0.113.10'], ipBlacklist: ['198.51.100.25'] });
     expect(keys.items[0].maskedKey).not.toContain('1234567890');
     expect((await get('/subscriptions'))[0]).toMatchObject({ dailyUsageUsd: '0.0123456789', weeklyUsageUsd: '0.0234567890', monthlyUsageUsd: '0.0345678901', dailyLimitUsd: '10.25', weeklyLimitUsd: '40.50', monthlyLimitUsd: '99.00' });
     expect(await get('/me')).toMatchObject({ balance: '12.3456789000', concurrency: 3 });
@@ -209,7 +213,33 @@ describe('authenticated customer response serialization', () => {
     expect(response.status).toBe(status);
     const payload = await response.json();
     expectCustomerSafe(payload);
-    expect(payload.data).toMatchObject({ id: '12', key: rawKey.key, quotaUsed: '0.0123456789', group: { id: '7', name: 'OpenAI' } });
+    expect(payload.data).toMatchObject({ id: '12', quotaUsed: '0.0123456789', group: { id: '7', name: 'OpenAI' } });
+    // Only the response that creates a key carries its secret.
+    if (method === 'POST') expect(payload.data.key).toBe(rawKey.key);
+    else expect(payload.data).not.toHaveProperty('key');
+  });
+
+  it('sends an API key secret only through the reveal request', async () => {
+    for (const path of ['/api-keys', '/api-keys/12']) {
+      const listed = await (await instance.app.request(`/portal/v1${path}`, { headers })).text();
+      expect(listed).not.toContain(rawKey.key);
+    }
+    const revealed = await instance.app.request('/portal/v1/api-keys/12/reveal', { method: 'POST', headers });
+    expect(revealed.status).toBe(200);
+    expect((await revealed.json()).data).toEqual({ key: rawKey.key });
+    const withoutCsrf = await instance.app.request('/portal/v1/api-keys/12/reveal', { method: 'POST', headers: { cookie: headers.cookie!, origin: config.portalOrigin } });
+    expect(withoutCsrf.status).toBe(403);
+    expect((await instance.app.request('/portal/v1/api-keys/12/reveal', { method: 'POST' })).status).toBe(401);
+  });
+
+  it('does not reveal a key that belongs to another account, and limits how often keys are revealed', async () => {
+    fetcher.mockImplementation(async () => new Response(JSON.stringify({ code: 0, data: { ...rawKey, user_id: 999 } }), { headers: { 'content-type': 'application/json' } }));
+    const foreign = await instance.app.request('/portal/v1/api-keys/12/reveal', { method: 'POST', headers });
+    expect(foreign.status).toBe(404);
+    expect(await foreign.text()).not.toContain(rawKey.key);
+    let limited = 0;
+    for (let attempt = 0; attempt < 31; attempt++) if ((await instance.app.request('/portal/v1/api-keys/12/reveal', { method: 'POST', headers })).status === 429) limited++;
+    expect(limited).toBeGreaterThan(0);
   });
 
   it.each([['POST', '/api-keys', { created: true }], ['PATCH', '/api-keys/12', { updated: true }]] as const)('returns an allowlisted acknowledgement for %s without a key body', async (method, path, expected) => {

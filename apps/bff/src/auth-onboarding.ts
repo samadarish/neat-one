@@ -17,6 +17,16 @@ const prefix = '/portal/v1/auth';
 const cookieName = config.production ? '__Host-kr_onboarding' : 'kr_onboarding';
 const cookieOptions = { path: '/', httpOnly: true, secure: config.production, sameSite: 'Lax' as const };
 
+/** Counts one accepted verification-code request. The email has gone out, so a failure here is only logged. */
+async function spend(sessions: SessionStore, minute: string, hour: string) {
+  try {
+    await sessions.hitRateLimit(minute, 1, 60);
+    await sessions.hitRateLimit(hour, 5, 3600);
+  } catch (error) {
+    logger.warn({ err: error }, 'Could not record a verification-code request');
+  }
+}
+
 export function onboardingOptions(settings: Record<string, unknown>, gates: AuthGates): AuthOptions {
   const actionCaptcha = settings.tencent_captcha_enabled === true || settings.aliyun_captcha_enabled === true;
   const turnstileEnabled = settings.turnstile_enabled === true;
@@ -62,11 +72,23 @@ export function installOnboardingRoutes(app: Hono<Env>, options: {
     await ensure('emailSignup');
     const { email, turnstileToken } = verificationCodeInputSchema.parse(await c.req.json());
     const emailKey = createHash('sha256').update(email.toLowerCase()).digest('hex');
-    if (await sessions.hitRateLimit(`verify-minute:${emailKey}`, 1, 60) || await sessions.hitRateLimit(`verify-hour:${emailKey}`, 5, 3600)) {
+    const minute = `verify-minute:${emailKey}`, hour = `verify-hour:${emailKey}`;
+    // The allowance is only read here. It is spent after the account service accepts
+    // the request, which includes its captcha check, so a stranger submitting someone
+    // else's address cannot use up that person's codes.
+    if (await sessions.peekRateLimit(minute, 1) || await sessions.peekRateLimit(hour, 5)) {
       c.header('Retry-After', '60');
       throw new Sub2ApiError({ status: 429, code: 'VERIFY_RATE_LIMIT', message: 'Please wait before requesting another verification code.' });
     }
-    return ok(c, await client.sendVerificationCode(email, turnstileToken));
+    let sent: Awaited<ReturnType<typeof client.sendVerificationCode>>;
+    try { sent = await client.sendVerificationCode(email, turnstileToken); }
+    catch (error) {
+      // A timeout leaves it unknown whether the email went out, so it still counts.
+      if (error instanceof Sub2ApiError && error.code === 'UPSTREAM_TIMEOUT') await spend(sessions, minute, hour);
+      throw error;
+    }
+    await spend(sessions, minute, hour);
+    return ok(c, sent);
   });
   app.post(`${prefix}/email/register`, options.requireOrigin, options.rateLimit, async c => {
     await ensure('emailSignup');

@@ -37,7 +37,7 @@ export function SupportWelcomePage() {
       <Button variant="secondary" disabled={report.isFetching} onClick={() => void report.refetch()}><RefreshCw size={14} aria-hidden="true" />Refresh</Button>
     </div>
     {report.error && <ErrorState error={report.error} retry={() => void report.refetch()} />}
-    {report.isPending ? <LoadingState label="Loading welcome messages" /> : report.data && <>
+    {report.isPending ? <LoadingState label="Loading welcome messages" shape="table" /> : report.data && <>
       <div className="support-report-table-wrap" aria-busy={report.isFetching}>
         <table className="data-table support-report-table">
           <thead><tr><th scope="col">Customer</th><th scope="col">Sent</th><th scope="col">First viewed</th><th scope="col">First reply</th><th scope="col"><span className="support-visually-hidden">Conversation</span></th></tr></thead>

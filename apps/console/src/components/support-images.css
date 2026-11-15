@@ -20,7 +20,7 @@
 .support-image-dialog::backdrop { background:#000b; }
 .support-image-viewer { display:flex; flex-direction:column; min-width:0; max-width:min(1200px,100%); max-height:100%; background:var(--background); border-radius:10px; overflow:hidden; box-shadow:0 12px 50px #0004; }
 .support-image-viewer-bar { display:flex; align-items:center; gap:18px; flex-shrink:0; padding:10px 12px 10px 18px; font-size:13px; }
-.support-image-viewer-bar > a { margin-left:auto; font-size:12px; color:var(--primary); }
+.support-image-viewer-bar > a { display:inline-flex; align-items:center; gap:5px; margin-left:auto; font-size:12px; color:var(--primary); }
 .support-image-viewer > img { display:block; width:auto; height:auto; max-width:100%; max-height:calc(100dvh - 108px); object-fit:contain; }
 .support-image-dialog button:focus-visible,.support-image-dialog a:focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
 @media(max-width:760px) { .support-image-dialog { padding:10px; }.support-image-viewer > img { max-height:calc(100dvh - 84px); }.support-image-viewer-bar { gap:12px; padding-left:12px; }.support-paste-hint { display:none; }.support-message-image { max-height:250px; }.support-message-image > img { max-height:250px; } }
