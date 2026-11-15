@@ -6,6 +6,7 @@ import {
   Gift, KeyRound, Layers3, RefreshCw, Send, WalletCards,
 } from 'lucide-react';
 import type { Dashboard, Subscription } from '@kineticrouter/portal-contract';
+import { LiveTrafficCard } from '../components/LiveTraffic';
 import { QuickIntegration } from '../components/QuickIntegration';
 import { Button, Card, ErrorState, PageHeader, Skeleton } from '../components/Ui';
 import { portalApi } from '../lib/api';
@@ -69,6 +70,7 @@ export function DashboardPage() {
       <DashboardMetric label="Total Requests" value={formatNumber(stats.totalRequests)} helper="All time" icon={<Send size={18} />} />
       <DashboardMetric label="Average Latency" value={formatLatency(stats.averageDurationMs)} helper="Across all requests" icon={<Clock3 size={18} />} />
       <DashboardMetric label="Cached Tokens" value={formatNumber(cachedTokens)} helper={`${formatNumber(stats.totalCacheReadTokens)} read / ${formatNumber(stats.totalCacheCreationTokens)} created`} icon={<Database size={18} />} />
+      <LiveTrafficCard />
     </section>
     <QuickIntegration />
   </div>;
@@ -102,7 +104,7 @@ function isBalanceLow(user: Dashboard['user'] | undefined): boolean {
 function DashboardSkeleton() {
   return <section className="overview-kpi-grid" role="status" aria-busy="true">
     <span className="sr-only">Loading account overview</span>
-    {[0, 1, 2, 3, 4, 5, 6].map(item => <Card className="overview-kpi" key={item}>
+    {[0, 1, 2, 3, 4, 5, 6, 7].map(item => <Card className="overview-kpi" key={item}>
       <Skeleton className="kpi-skeleton-icon" /><Skeleton className="kpi-skeleton-label" /><Skeleton className="kpi-skeleton-value" /><Skeleton className="kpi-skeleton-helper" />
     </Card>)}
   </section>;

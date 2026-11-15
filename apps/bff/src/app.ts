@@ -72,6 +72,7 @@ import { createSession, createSessionStore, type PortalSession, type SessionStor
 import { AnalyticsService } from './analytics/service.js';
 import { MetricsService, MetricsError } from './metrics/service.js';
 import { groupModelCatalog } from './group-model-catalog.js';
+import { LIVE_TRAFFIC_READS_PER_MINUTE, LiveTrafficService, liveError, liveKey, liveRequest } from './live-traffic.js';
 import { MetricsSourceError } from '@kineticrouter/sub2api-client';
 import { analyticsDay, type AnalyticsStore, type ReportKind } from './analytics/model.js';
 import { installPlaygroundRoutes } from './playground.js';
@@ -121,7 +122,7 @@ const configuredWriteGates: WriteGates = {
 
 export function createApp(
   store: SessionStore = createSessionStore(),
-  options: { client?: AccountServiceClient; onboardingClient?: OnboardingClient; authFlowStore?: AuthFlowStore; authGates?: AuthGates; playgroundClient?: PlaygroundGateway; playgroundSettingsStore?: PlaygroundSettingsStore; websiteSettingsStore?: WebsiteSettingsStore; playgroundIntroductionStore?: PlaygroundIntroductionStore; conversationStore?: ConversationStore; supportStore?: SupportStore; supportRealtime?: SupportRealtime; supportValidationIntervalMs?: number; writeGates?: Partial<WriteGates>; analyticsStore?: AnalyticsStore; analyticsEnabled?: boolean; analyticsNow?: () => number } = {},
+  options: { client?: AccountServiceClient; onboardingClient?: OnboardingClient; authFlowStore?: AuthFlowStore; authGates?: AuthGates; playgroundClient?: PlaygroundGateway; playgroundSettingsStore?: PlaygroundSettingsStore; websiteSettingsStore?: WebsiteSettingsStore; playgroundIntroductionStore?: PlaygroundIntroductionStore; conversationStore?: ConversationStore; supportStore?: SupportStore; supportRealtime?: SupportRealtime; supportValidationIntervalMs?: number; writeGates?: Partial<WriteGates>; analyticsStore?: AnalyticsStore; analyticsEnabled?: boolean; analyticsNow?: () => number; liveTraffic?: LiveTrafficService } = {},
 ) {
   const client = options.client ?? defaultUpstream;
   const authFlows = options.authFlowStore ?? createAuthFlowStore();
@@ -138,6 +139,13 @@ export function createApp(
   const analytics = new AnalyticsService({ store: options.analyticsStore, enabled: options.analyticsEnabled, now: options.analyticsNow, identify: async cookie => (await store.get(cookie))?.user });
   const adminProfiles = new Map<string, { until: number; value: Promise<boolean> }>();
   const metrics = new MetricsService(analytics, config.serverTimezone, options.analyticsNow);
+  const liveTraffic = options.liveTraffic ?? new LiveTrafficService({
+    pollMs: config.liveTraffic.pollSeconds * 1000,
+    errorsEvery: config.liveTraffic.errorsEvery,
+    backoffMs: config.liveTraffic.backoffSeconds * 1000,
+    idleMs: 5 * 60_000,
+    maxAccounts: 5000,
+  });
   const endSession = async (id: string) => {
     const revoked = await store.revoke(id);
     analytics.revokeSession(id);
@@ -575,6 +583,34 @@ export function createApp(
   app.get('/portal/v1/usage/errors/:id', async (c) => {
     const raw = await authRequest(c, store, client, (token) => client.request(`usage/errors/${encodeURIComponent(c.req.param('id'))}`, {}, authOptions(token)));
     return success(c, publicUsageError(mapUsageError(raw)));
+  });
+
+  // The dashboard's Live traffic card. Every tab, dialog and pop-out of an account shares one
+  // sub2api read per poll interval (config.liveTraffic), and a 429 from sub2api holds the last
+  // figures instead of asking again.
+  app.get('/portal/v1/live-traffic', async (c) => {
+    if (!config.liveTraffic.enabled) return failure(c, 403, 'FEATURE_DISABLED', 'This action is not enabled yet.');
+    const session = requireSession(c);
+    if (await store.hitRateLimit(`live-traffic:${session.id}`, LIVE_TRAFFIC_READS_PER_MINUTE, 60)) return failure(c, 429, 'RATE_LIMITED', 'Too many requests. Try again shortly.');
+    const page = (size: number, extra: Record<string, string> = {}) => new URLSearchParams({ page: '1', page_size: String(size), ...extra }).toString();
+    const newestFirst = { sort_by: 'created_at', sort_order: 'desc' };
+    const snapshot = await liveTraffic.read(session.user.id, {
+      keys: async () => mapPaginated(await authRequest(c, store, client, token => client.request(`keys?${page(100, { status: 'active' })}`, {}, authOptions(token))), mapApiKey)
+        .items.filter(key => key.currentConcurrency > 0).map(liveKey),
+      requests: async () => mapPaginated(await authRequest(c, store, client, token => client.request(`usage?${page(config.liveTraffic.pageSize, newestFirst)}`, {}, authOptions(token))), mapUsageEvent)
+        .items.map(liveRequest),
+      errors: async () => {
+        if (!(await getCapabilities(client, settingsCache, writeGates)).usageErrors) return null;
+        try {
+          return mapPaginated(await authRequest(c, store, client, token => client.request(`usage/errors?${page(config.liveTraffic.pageSize, newestFirst)}`, {}, authOptions(token))), mapUsageError)
+            .items.map(liveError);
+        } catch (error) {
+          if (error instanceof Sub2ApiError && (error.status === 403 || error.status === 404)) return null;
+          throw error;
+        }
+      },
+    });
+    return success(c, snapshot);
   });
 
   app.get('/portal/v1/channels/status', async (c) => {

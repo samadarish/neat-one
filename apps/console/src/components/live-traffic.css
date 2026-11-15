@@ -1,0 +1,75 @@
+/* Live traffic: the dashboard card, its dialog and the pop-outs. Built from the console's own classes and tokens. */
+
+/* Card: the same frame as the other dashboard figures, with the scene where their number would be. */
+.live-kpi { container-type:inline-size; }
+.live-kpi-tools { display:flex; gap:2px; margin:-6px -8px -6px 0; }
+.live-kpi-tools .icon-button { width:32px; height:32px; border-radius:7px; }
+.live-kpi .live-tool[aria-pressed="true"],
+.live-dialog-actions .icon-button[aria-pressed="true"] { background:var(--muted); color:var(--foreground); }
+.live-kpi .live-tool[aria-pressed="true"] svg,
+.live-dialog-actions .icon-button[aria-pressed="true"] svg { color:var(--primary); }
+.live-kpi-scene { display:block; width:calc(100% + 36px); height:52px; margin:6px -18px 0; padding:0; border:0; background:transparent; cursor:zoom-in; }
+.live-kpi-scene:focus-visible { outline-offset:-2px; }
+.live-kpi-scene canvas { display:block; width:100%; height:100%; }
+.live-kpi .live-kpi-foot { display:flex; justify-content:space-between; gap:12px; white-space:nowrap; }
+.live-kpi-foot > span { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.live-kpi-foot > span:first-child { flex:none; }
+.live-kpi-error { color:var(--danger); }
+@container (max-width:290px) { .live-kpi-mid { display:none; } }
+.live-video { position:fixed; left:0; top:0; width:2px; height:2px; opacity:0; pointer-events:none; }
+
+/* Dialog: the console's .modal, without the backdrop blur, sized for the scene. */
+.live-layer { animation:live-fade .16s ease-out; }
+@keyframes live-fade { from { opacity:0; } }
+.live-backdrop { position:absolute; inset:0; width:100%; height:100%; border:0; background:rgba(10,10,10,.62); }
+.modal.live-dialog { width:min(100%, 1320px); height:min(780px, calc(100vh - 36px)); max-height:none; }
+.live-dialog-header { display:grid; grid-template-columns:auto minmax(0, 1fr) auto; grid-template-areas:"title figures actions"; align-items:center; gap:10px 12px; padding:14px 12px 14px 19px; border-bottom:1px solid var(--border); }
+.live-dialog-title { grid-area:title; min-width:0; display:flex; align-items:center; gap:10px; }
+.live-dialog-title h2 { margin:0; font-size:16px; letter-spacing:-.02em; white-space:nowrap; }
+.live-dialog-actions { grid-area:actions; display:flex; align-items:center; gap:2px; }
+.live-figures { grid-area:figures; min-width:0; margin:0; display:grid; grid-template-columns:repeat(7, minmax(0, 1fr)); }
+.live-figures > div { min-width:0; padding:1px 10px; border-left:1px solid var(--border); }
+.live-figures dt { overflow:hidden; color:var(--muted-foreground); font-size:12px; font-weight:500; text-overflow:ellipsis; white-space:nowrap; }
+.live-figures dd { margin:2px 0 0; overflow:hidden; font-size:17px; font-weight:600; letter-spacing:-.02em; font-variant-numeric:tabular-nums; text-overflow:ellipsis; white-space:nowrap; }
+.live-figures dd.live-bad { color:var(--danger); }
+.live-scene { position:relative; min-height:320px; flex:1; background:var(--elevated); }
+.live-scene canvas { position:absolute; inset:0; display:block; width:100%; height:100%; touch-action:pan-y; }
+
+/* Tooltip: the console's chart tooltip. */
+.live-tip { position:absolute; z-index:2; width:264px; padding:.55rem .7rem; border:1px solid var(--border); border-radius:.45rem; background:var(--elevated); color:var(--foreground); box-shadow:0 5px 20px #0003; font-size:12px; pointer-events:none; }
+.live-tip header { display:flex; align-items:center; gap:6px; margin-bottom:8px; padding-bottom:8px; border-bottom:1px solid var(--border); }
+.live-tip header .provider-icon { flex:none; }
+.live-tip header strong { min-width:0; flex:1; overflow:hidden; font-weight:600; text-overflow:ellipsis; white-space:nowrap; }
+.live-tip .badge { gap:4px; }
+.live-tip dl { display:grid; grid-template-columns:auto 1fr; gap:4px 14px; margin:0; }
+.live-tip dt { color:var(--muted-foreground); }
+.live-tip dd { margin:0; text-align:right; font-variant-numeric:tabular-nums; }
+
+/* Floating panel, for browsers without a real pop-out window. */
+.live-float { position:fixed; z-index:90; right:20px; bottom:20px; width:380px; height:270px; min-width:260px; min-height:170px; max-width:calc(100vw - 32px); max-height:calc(100vh - 32px); display:flex; flex-direction:column; overflow:hidden; resize:both; border:1px solid var(--border-strong); border-radius:8px; background:var(--elevated); box-shadow:0 18px 55px rgba(0,0,0,.22); }
+.live-float-bar { height:40px; flex:none; display:flex; align-items:center; gap:8px; padding:0 4px 0 12px; border-bottom:1px solid var(--border); cursor:grab; touch-action:none; user-select:none; }
+.live-float-title { flex:1; overflow:hidden; font-size:12px; font-weight:600; text-overflow:ellipsis; white-space:nowrap; }
+.live-float-bar .icon-button { width:32px; height:32px; }
+.live-float canvas { display:block; width:100%; min-height:0; flex:1; }
+
+/* The pop-out window's own document. */
+.live-pip-body { margin:0; overflow:hidden; background:var(--elevated); }
+.live-pip-canvas { position:fixed; inset:0; display:block; width:100%; height:100%; }
+
+/* Below the dialog's full width the seven figures no longer fit beside the title, so they take their own row. */
+@media (max-width:1360px) {
+  .live-dialog-header { grid-template-columns:minmax(0, 1fr) auto; grid-template-areas:"title actions" "figures figures"; }
+  .live-figures > div:first-child { padding-left:0; border-left:0; }
+}
+@media (max-width:1100px) {
+  .live-figures { grid-template-columns:repeat(4, minmax(0, 1fr)); row-gap:10px; }
+  .live-figures > div:nth-child(4n+1) { padding-left:0; border-left:0; }
+}
+@media (max-width:470px) {
+  .modal.live-dialog { width:100%; height:100%; border:0; border-radius:0; }
+  .live-layer { padding:0; }
+  .live-dialog-header { padding-left:14px; }
+  .live-figures { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+  .live-figures > div:nth-child(odd) { padding-left:0; border-left:0; }
+}
+@media (prefers-reduced-motion:reduce) { .live-layer { animation:none; } }

@@ -8,6 +8,8 @@ const readInteger = (value: string | undefined, fallback: number) => {
   return Number.isFinite(parsed) ? parsed : fallback;
 };
 
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+
 const readList = (value: string | undefined) => [...new Set((value ?? '')
   .split(',')
   .map((item) => item.trim())
@@ -74,6 +76,21 @@ export const config = {
   analyticsDatabaseUrl: process.env.ANALYTICS_DATABASE_URL ?? '',
   playgroundDatabaseUrl: process.env.PLAYGROUND_DATABASE_URL ?? '',
   supportDatabaseUrl: process.env.SUPPORT_DATABASE_URL ?? '',
+  /**
+   * The dashboard's Live traffic feed. Every value here only lowers or raises how often the
+   * BFF asks sub2api, per account, while someone is watching. All of an account's tabs and
+   * pop-outs share one upstream read. Raise LIVE_TRAFFIC_POLL_SECONDS to send sub2api fewer
+   * requests; the console follows the new pace without a release.
+   */
+  liveTraffic: {
+    enabled: readBoolean(process.env.LIVE_TRAFFIC_ENABLED, true),
+    pollSeconds: clamp(readInteger(process.env.LIVE_TRAFFIC_POLL_SECONDS, 6), 3, 300),
+    /** Failed requests are read on every Nth poll; they change less often than running requests. */
+    errorsEvery: clamp(readInteger(process.env.LIVE_TRAFFIC_ERRORS_EVERY, 2), 1, 20),
+    pageSize: clamp(readInteger(process.env.LIVE_TRAFFIC_PAGE_SIZE, 30), 5, 100),
+    /** After sub2api answers 429, the last figures are held this long before asking again. */
+    backoffSeconds: clamp(readInteger(process.env.LIVE_TRAFFIC_BACKOFF_SECONDS, 60), 10, 900),
+  },
 } as const;
 import { OPENAI_API_BASE_URL, PRODUCTION_ORIGINS } from '@kineticrouter/platform-config/origins';
 import { isSafeUpstreamUrl } from '@kineticrouter/sub2api-client';

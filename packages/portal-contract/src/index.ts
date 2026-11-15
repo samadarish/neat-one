@@ -427,6 +427,51 @@ export type UsageError = {
     platform?: string;
 };
 
+/** An API key with requests running right now, as the gateway reports it. */
+export type LiveTrafficKey = {
+    id: string;
+    name: string;
+    running: number;
+};
+
+/** A finished request. Token counts and times are the request's own. */
+export type LiveTrafficRequest = {
+    id: string;
+    createdAt: string;
+    apiKeyName: string;
+    model: string;
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens: number;
+    cacheCreationTokens: number;
+    firstTokenMs?: number;
+    durationMs?: number;
+    stream?: boolean;
+};
+
+/** A request that failed. Only the status and category are shared, never the upstream message. */
+export type LiveTrafficError = {
+    id: string;
+    createdAt: string;
+    apiKeyName: string;
+    model: string;
+    statusCode: number;
+    category: string;
+};
+
+export type LiveTraffic = {
+    /** Server time of this snapshot, so the console can age requests without trusting its own clock. */
+    generatedAt: string;
+    /** How long the console waits before asking again. The server sets it, so traffic can be slowed without a console release. */
+    pollMs: number;
+    /** True while the upstream request allowance for this account is used up and the last figures are being held. */
+    limited: boolean;
+    keys: LiveTrafficKey[];
+    requests: LiveTrafficRequest[];
+    /** Null when this account cannot see failed requests. */
+    errors: LiveTrafficError[] | null;
+};
+
 export type ChannelModelStatus = {
     model: string;
     latestStatus: string;
