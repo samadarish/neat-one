@@ -1,5 +1,6 @@
 import type { ButtonHTMLAttributes, HTMLAttributes, PropsWithChildren, ReactNode } from 'react';
 import { AlertCircle, LoaderCircle, SearchX } from 'lucide-react';
+import { useTweenedFigure } from '../lib/motion';
 
 export function Button({ className = '', variant = 'primary', ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary' | 'ghost' | 'danger' }) {
   return <button className={`button button-${variant} ${className}`} {...props} />;
@@ -55,5 +56,10 @@ export function Skeleton({ className = '' }: { className?: string }) {
 }
 
 export function StatCard({ label, value, helper, icon }: { label: string; value: ReactNode; helper?: string; icon: ReactNode }) {
-  return <Card className="stat-card"><div className="stat-icon">{icon}</div><div><span className="stat-label">{label}</span><strong>{value}</strong>{helper && <small>{helper}</small>}</div></Card>;
+  return <Card className="stat-card"><div className="stat-icon">{icon}</div><div><span className="stat-label">{label}</span><strong>{typeof value === 'string' ? <TweenedFigure text={value} /> : value}</strong>{helper && <small>{helper}</small>}</div></Card>;
+}
+
+/** A formatted figure that glides to its new value when it changes. */
+export function TweenedFigure({ text, countUp = false }: { text: string; countUp?: boolean }) {
+  return <>{useTweenedFigure(text, countUp)}</>;
 }

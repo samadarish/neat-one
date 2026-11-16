@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { dateInTimezone } from '@kineticrouter/analytics-client';
 import { Activity, ChartNoAxesCombined, ChevronDown, ChevronRight, Monitor, RefreshCw, Users } from 'lucide-react';
 import { metricsActivitySchema, metricsAveragesSchema, metricsOverviewSchema, metricsPeaksSchema, metricsUsersSchema, type MetricsActivity, type MetricsAverages, type MetricsBucket, type MetricsCoverage, type MetricsOverview, type MetricsPeaks, type MetricsQuery, type MetricsUsers, type PortalConfig } from '@kineticrouter/portal-contract';
+import { useSlidingIndicator } from '@kineticrouter/brand-ui';
 import { Badge, Button, Card, EmptyState, ErrorState, LoadingState, PageHeader, StatCard } from '../components/Ui';
 import UsageDateRangePicker, { type UsageDateRange } from '../components/UsageDateRangePicker';
 import { portalApi, PortalApiError, queryString } from '../lib/api';
@@ -123,11 +124,13 @@ export function MetricsPage() {
   </div>;
 }
 export function MetricsTabs({ view, onChange }: { view: MetricsView; onChange(view: MetricsView): void }) {
+  const tabList = useRef<HTMLDivElement>(null);
+  useSlidingIndicator(tabList, '[aria-selected=true]');
   function key(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : -1;
     if (next >= 0) { event.preventDefault(); onChange(tabs[next]!.id); document.getElementById(`metrics-tab-${tabs[next]!.id}`)?.focus(); }
   }
-  return <div className="metrics-main-tabs" role="tablist" aria-label="Metrics views">{tabs.map((item, index) => <button type="button" key={item.id} id={`metrics-tab-${item.id}`} role="tab" aria-selected={view === item.id} aria-controls={`metrics-panel-${item.id}`} tabIndex={view === item.id ? 0 : -1} onKeyDown={event => key(event, index)} onClick={() => onChange(item.id)}><item.icon size={17} />{item.label}</button>)}</div>;
+  return <div ref={tabList} className="metrics-main-tabs" role="tablist" aria-label="Metrics views">{tabs.map((item, index) => <button type="button" key={item.id} id={`metrics-tab-${item.id}`} role="tab" aria-selected={view === item.id} aria-controls={`metrics-panel-${item.id}`} tabIndex={view === item.id ? 0 : -1} onKeyDown={event => key(event, index)} onClick={() => onChange(item.id)}><item.icon size={17} />{item.label}</button>)}</div>;
 }
 function ReportError({ error, retry }: { error: unknown; retry(): void }) {
   return <div className="error-state" role="alert"><div><strong>Couldn’t load this report</strong><p>{error instanceof Error ? error.message : 'Please try again.'}</p></div><Button variant="secondary" onClick={retry}>Try again</Button></div>;

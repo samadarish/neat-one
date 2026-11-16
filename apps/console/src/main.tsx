@@ -13,6 +13,7 @@ import { loadCatalog } from '@kineticrouter/i18n';
 import { LocaleProvider } from '@kineticrouter/i18n/react';
 import '@kineticrouter/brand-ui/brand.css';
 import './styles.css';
+import './motion.css';
 
 // Select the correct high-contrast logo before React's first paint.
 applyTheme(document.documentElement, readBrowserTheme());

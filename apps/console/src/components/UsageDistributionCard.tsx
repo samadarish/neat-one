@@ -1,4 +1,5 @@
-import { memo, useId, useMemo, useState } from 'react';
+import { memo, useId, useMemo, useRef, useState } from 'react';
+import { useSlidingIndicator } from '@kineticrouter/brand-ui';
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
 import { UsageProviderIcon as ProviderIcon } from './UsageProviderIcon';
 import { Card } from './Ui';
@@ -26,6 +27,8 @@ function UsageDistributionCard({
   items: DistributionItem[];
 }) {
   const [metric, setMetric] = useState<Metric>('tokens');
+  const toggle = useRef<HTMLDivElement>(null);
+  useSlidingIndicator(toggle, 'button.active');
   const headingId = useId();
   const showProviderIcons = dimension.toLowerCase() === 'model';
   const rows = useMemo(() => {
@@ -44,7 +47,7 @@ function UsageDistributionCard({
   return <Card className="usage-analytics-card" role="region" aria-labelledby={headingId}>
     <div className="usage-card-header">
       <h2 id={headingId}>{title}</h2>
-      <div className="metric-toggle" role="group" aria-label={`${title} metric`}>
+      <div ref={toggle} className="metric-toggle" role="group" aria-label={`${title} metric`}>
         <button type="button" aria-pressed={metric === 'tokens'} className={metric === 'tokens' ? 'active' : ''} onClick={() => setMetric('tokens')}>Tokens</button>
         <button type="button" aria-pressed={metric === 'actualCost'} className={metric === 'actualCost' ? 'active' : ''} onClick={() => setMetric('actualCost')}>Billed cost</button>
       </div>

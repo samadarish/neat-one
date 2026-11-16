@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useRef, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import {
@@ -8,7 +8,7 @@ import {
 import type { Dashboard, Subscription } from '@kineticrouter/portal-contract';
 import { LiveTrafficCard } from '../components/LiveTraffic';
 import { QuickIntegration } from '../components/QuickIntegration';
-import { Button, Card, ErrorState, PageHeader, Skeleton } from '../components/Ui';
+import { Button, Card, ErrorState, PageHeader, Skeleton, TweenedFigure } from '../components/Ui';
 import { portalApi } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { formatLatency, formatMoney, formatNumber } from '../lib/format';
@@ -18,6 +18,10 @@ export function DashboardPage() {
   const query = useQuery({ queryKey: ['dashboard'], queryFn: ({ signal }) => portalApi<Dashboard>('/dashboard', { signal }) });
   const readiness = useQuery({ queryKey: ['readiness'], queryFn: ({ signal }) => readReadiness(signal), retry: false, staleTime: 60_000 });
   const refreshing = query.isFetching || readiness.isFetching;
+  // Counts that arrive while the reader watches count up once; counts already
+  // known when the page opens (a return visit) are shown as they are. Money and
+  // latency are never shown counting, so no one sees a balance that is not theirs.
+  const arrivedLive = useRef(query.isLoading);
   async function refresh() {
     if (refreshing) return;
     await Promise.all([query.refetch({ cancelRefetch: false }), readiness.refetch({ cancelRefetch: false })]);
@@ -64,23 +68,23 @@ export function DashboardPage() {
       <DashboardMetric label="Total Balance" value={formatMoney(user.balance)} helper={lowBalance ? 'Low balance' : 'Available credit'} icon={<WalletCards size={18} />}
         tone={lowBalance ? 'warning' : undefined}
         action={lowBalance && capabilities?.redeemWrites ? <Link className="overview-kpi-action" to="/redeem">Redeem balance</Link> : undefined} />
-      <DashboardMetric label="Available Keys" value={formatNumber(stats.activeApiKeys)} helper={`${formatNumber(stats.totalApiKeys)} total`} icon={<KeyRound size={18} />} />
+      <DashboardMetric countUp={arrivedLive.current} label="Available Keys" value={formatNumber(stats.activeApiKeys)} helper={`${formatNumber(stats.totalApiKeys)} total`} icon={<KeyRound size={18} />} />
       <DashboardMetric label="Billed cost" value={formatMoney(stats.totalActualCost, 4)} helper="Lifetime spend" icon={<CircleDollarSign size={18} />} />
-      <DashboardMetric label="Total Tokens" value={formatNumber(stats.totalTokens)} helper={`${formatNumber(stats.totalInputTokens)} in / ${formatNumber(stats.totalOutputTokens)} out`} icon={<Layers3 size={18} />} />
-      <DashboardMetric label="Total Requests" value={formatNumber(stats.totalRequests)} helper="All time" icon={<Send size={18} />} />
+      <DashboardMetric countUp={arrivedLive.current} label="Total Tokens" value={formatNumber(stats.totalTokens)} helper={`${formatNumber(stats.totalInputTokens)} in / ${formatNumber(stats.totalOutputTokens)} out`} icon={<Layers3 size={18} />} />
+      <DashboardMetric countUp={arrivedLive.current} label="Total Requests" value={formatNumber(stats.totalRequests)} helper="All time" icon={<Send size={18} />} />
       <DashboardMetric label="Average Latency" value={formatLatency(stats.averageDurationMs)} helper="Across all requests" icon={<Clock3 size={18} />} />
-      <DashboardMetric label="Cached Tokens" value={formatNumber(cachedTokens)} helper={`${formatNumber(stats.totalCacheReadTokens)} read / ${formatNumber(stats.totalCacheCreationTokens)} created`} icon={<Database size={18} />} />
+      <DashboardMetric countUp={arrivedLive.current} label="Cached Tokens" value={formatNumber(cachedTokens)} helper={`${formatNumber(stats.totalCacheReadTokens)} read / ${formatNumber(stats.totalCacheCreationTokens)} created`} icon={<Database size={18} />} />
       <LiveTrafficCard />
     </section>
     <QuickIntegration />
   </div>;
 }
 
-function DashboardMetric({ label, value, helper, icon, tone, action }: { label: string; value: string; helper: string; icon: ReactNode; tone?: 'warning'; action?: ReactNode }) {
+function DashboardMetric({ label, value, helper, icon, tone, action, countUp }: { label: string; value: string; helper: string; icon: ReactNode; tone?: 'warning'; action?: ReactNode; countUp?: boolean }) {
   return <Card className={`overview-kpi${tone ? ` overview-kpi-${tone}` : ''}`}>
     <div className="overview-kpi-heading"><span className="overview-kpi-icon">{icon}</span></div>
     <span className="overview-kpi-label">{label}</span>
-    <strong>{value}</strong>
+    <strong><TweenedFigure text={value} countUp={countUp} /></strong>
     <small>{helper}</small>
     {action}
   </Card>;

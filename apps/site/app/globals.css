@@ -94,7 +94,8 @@ button:disabled, [aria-disabled="true"] { cursor:not-allowed; }
   border: 1px solid transparent;
   background: var(--brand-button-fill) padding-box, var(--brand-gradient) border-box;
   color: var(--brand-button-text);
-  transition: transform .18s ease;
+  /* The tint deepens smoothly on hover and press (--brand-fill-* in brand.css). */
+  transition: --brand-fill-a var(--motion-fast) var(--ease-standard), --brand-fill-b var(--motion-fast) var(--ease-standard), --brand-fill-c var(--motion-fast) var(--ease-standard), transform var(--motion-fast) var(--ease-standard);
 }
 
 .brand-cta:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--brand-button-fill-hover) padding-box, var(--brand-gradient) border-box; }
@@ -166,7 +167,7 @@ textarea:focus-visible {
   border-color: var(--border);
   background: color-mix(in oklab, var(--card) 78%, transparent);
   color: var(--muted-foreground);
-  transition: border-color .16s ease, background-color .16s ease, color .16s ease, box-shadow .16s ease;
+  transition: border-color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard), box-shadow var(--motion-base) var(--ease-standard);
 }
 
 .provider-pill:hover { border-color: var(--brand-soft-border); color: var(--foreground); }
@@ -180,7 +181,7 @@ textarea:focus-visible {
 .provider-code-tab {
   border-color: transparent;
   color: var(--muted-foreground);
-  transition: border-color .16s ease, background-color .16s ease, color .16s ease;
+  transition: border-color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
 }
 
 .provider-code-tab:hover { color: var(--foreground); }
@@ -373,7 +374,7 @@ textarea:focus-visible {
 .docs-article details { margin-top: 1rem; border: 1px solid var(--border); border-radius: .6rem; padding: .8rem 1rem; }
 .docs-article summary { cursor: pointer; color: var(--foreground); font-size: .85rem; font-weight: 600; }
 .docs-article [role='tablist'] { display: flex; gap: .3rem; margin-top: 1rem; border-bottom: 1px solid var(--border); }
-.docs-article [role='tab'] { margin-bottom: -1px; border-bottom: 2px solid transparent; padding: .55rem .75rem; color: var(--muted-foreground); font-size: .75rem; transition: border-color .16s ease, background-color .16s ease, color .16s ease; }
+.docs-article [role='tab'] { margin-bottom: -1px; border-bottom: 2px solid transparent; padding: .55rem .75rem; color: var(--muted-foreground); font-size: .75rem; transition: border-color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard); }
 .docs-article [role='tab']:hover { color: var(--foreground); }
 .docs-article [role='tab'][aria-selected='true'] { border-bottom-color: var(--primary); background: linear-gradient(to top, color-mix(in oklab, var(--primary) 11%, transparent), transparent 75%); color: var(--primary); font-weight: 700; }
 .docs-article [role='tabpanel'][hidden] { display: none !important; }
@@ -415,7 +416,7 @@ textarea:focus-visible {
   font-size: .75rem;
   line-height: 1.25rem;
   text-decoration: none;
-  transition: background-color .16s ease, border-color .16s ease, color .16s ease;
+  transition: background-color var(--motion-fast) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
 }
 .docs-navigation-link:hover { background: color-mix(in oklab, var(--muted) 60%, transparent); color: var(--foreground); }
 .docs-navigation-link.active {
@@ -440,7 +441,7 @@ textarea:focus-visible {
 .docs-home-subtitle { max-width: 52rem; margin: 1.4rem auto 0; color: var(--muted-foreground); }
 .docs-home-subtitle p { margin: 0; font-size: clamp(.95rem, 2vw, 1.2rem); line-height: 1.65; }
 .docs-home-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: .9rem; margin-top: 2rem; }
-.docs-article .docs-home-button { display: inline-flex; min-height: 3.25rem; align-items: center; justify-content: center; border: 1px solid var(--border); border-radius: .65rem; padding: .75rem 1.6rem; color: var(--foreground); font-size: .9rem; font-weight: 700; text-decoration: none; transition: filter .16s ease, transform .16s ease, border-color .16s ease; }
+.docs-article .docs-home-button { display: inline-flex; min-height: 3.25rem; align-items: center; justify-content: center; border: 1px solid var(--border); border-radius: .65rem; padding: .75rem 1.6rem; color: var(--foreground); font-size: .9rem; font-weight: 700; text-decoration: none; transition: --brand-fill-a var(--motion-fast) var(--ease-standard), --brand-fill-b var(--motion-fast) var(--ease-standard), --brand-fill-c var(--motion-fast) var(--ease-standard), transform var(--motion-base) var(--ease-out), border-color var(--motion-fast) var(--ease-standard); }
 .docs-article .docs-home-button:hover { transform: translateY(-1px); border-color: var(--brand-soft-border); }
 .docs-article .docs-home-button-primary { border-color: transparent; background: var(--brand-button-fill) padding-box, var(--brand-gradient) border-box; color: var(--brand-button-text); }
 .docs-article .docs-home-button-primary:hover { border-color: transparent; background: var(--brand-button-fill-hover) padding-box, var(--brand-gradient) border-box; }
@@ -449,7 +450,7 @@ textarea:focus-visible {
 .docs-home-protocols > [role='tablist'] { justify-content: center; overflow-x: auto; overscroll-behavior-inline: contain; }
 .docs-home-protocols pre { min-height: 14rem; }
 .docs-home-card-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-top: 2.5rem; }
-.docs-article .docs-home-card { display: block; min-height: 13.5rem; border: 1px solid var(--border); border-radius: .8rem; background: color-mix(in oklab, var(--card) 94%, transparent); padding: 1.6rem; color: var(--foreground); text-decoration: none; box-shadow: 0 16px 42px rgb(0 0 0 / .08); transition: border-color .16s ease, transform .16s ease, box-shadow .16s ease; }
+.docs-article .docs-home-card { display: block; min-height: 13.5rem; border: 1px solid var(--border); border-radius: .8rem; background: color-mix(in oklab, var(--card) 94%, transparent); padding: 1.6rem; color: var(--foreground); text-decoration: none; box-shadow: 0 16px 42px rgb(0 0 0 / .08); transition: border-color var(--motion-fast) var(--ease-standard), transform var(--motion-base) var(--ease-out), box-shadow var(--motion-base) var(--ease-standard); }
 .docs-article .docs-home-card:hover { transform: translateY(-2px); border-color: var(--brand-soft-border); box-shadow: 0 20px 50px color-mix(in oklab, var(--primary) 11%, transparent); }
 .docs-home-card-icon { display: flex; min-height: 2.2rem; align-items: center; gap: .4rem; color: var(--primary); }
 .docs-home-card-icon > svg { width: 1.7rem; height: 1.7rem; }
@@ -466,10 +467,7 @@ textarea:focus-visible {
   .docs-home-card-grid { grid-template-columns: 1fr; }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .001ms !important; animation-duration: .001ms !important; animation-iteration-count: 1 !important; }
-  .home-hero-period { animation-duration: 1.6s !important; animation-iteration-count: infinite !important; }
-}
+/* Reduced motion: see the reduced-motion block at the end of this file. */
 
 /* Customer-facing working surfaces retain the brand, with quieter decoration. */
 .site-theme-root .surface { border-radius: 8px; box-shadow: none; }
@@ -529,3 +527,128 @@ textarea:focus-visible {
 .public-support-notice button:hover { color: var(--foreground); background: var(--muted); }
 .public-support-notice :is(a, button):focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
 @media(max-width:640px) { .public-support-notices { right: 16px; bottom: 16px; } }
+
+/* Motion. Short, quiet movement on change only: every screen at rest looks
+   exactly as it does without these rules. Curves and durations come from
+   brand.css; under reduced motion the block at the end of this file keeps
+   the fades and drops the movement. */
+
+/* Links and controls change colour softly. In the base layer, so any element
+   with its own transition (including Tailwind's transition utilities) keeps it. */
+@layer base {
+  a, button, summary, input, select, textarea {
+    transition: color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard), text-decoration-color var(--motion-fast) var(--ease-standard), opacity var(--motion-fast) var(--ease-standard);
+  }
+}
+
+/* Secondary buttons answer a press the same way as .brand-cta. */
+.site-press { transition: color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard), translate var(--motion-fast) var(--ease-standard); }
+.site-press:active { translate: 0 1px; }
+
+/* Clickable cards: the border warms and the card lifts a little. */
+.site-card { transition: border-color var(--motion-fast) var(--ease-standard), translate var(--motion-base) var(--ease-out), opacity var(--motion-base) var(--ease-out); }
+.site-card:hover { border-color: color-mix(in oklab, var(--primary) 50%, transparent); translate: 0 -2px; }
+
+/* Gliding indicators (useGlidingIndicator, attachIndicator). Until the script
+   has placed one, each item keeps drawing its own selection, so the first
+   paint is unchanged; once placed, the item's own selection is hidden and the
+   indicator draws exactly the same thing underneath it. */
+.site-glide { position: relative; isolation: isolate; }
+.site-indicator { position: absolute; top: 0; left: 0; z-index: -1; width: var(--indicator-width); height: var(--indicator-height); translate: var(--indicator-x) var(--indicator-y); pointer-events: none; }
+.site-glide:not([data-indicator='shown']) > .site-indicator { display: none; }
+.site-glide[data-indicator-ready] > .site-indicator { transition: translate var(--motion-slow) var(--ease-in-out), width var(--motion-slow) var(--ease-in-out), height var(--motion-slow) var(--ease-in-out); }
+.site-glide[data-indicator-arrive] > .site-indicator { animation: site-indicator-arrive var(--motion-slow) var(--ease-in-out); }
+@keyframes site-indicator-arrive { from { translate: var(--indicator-from-x) var(--indicator-from-y); width: var(--indicator-from-width); height: var(--indicator-from-height); } }
+.site-glide[data-indicator='shown'] .site-link-bar { visibility: hidden; }
+.site-indicator-bar { background: linear-gradient(var(--primary), var(--primary)) left 0 bottom var(--indicator-bar-offset, 0px) / 100% 2px no-repeat; }
+.public-header-links { --indicator-bar-offset: 1px; }
+.provider-code-indicator { border-bottom: 2px solid var(--primary); background: linear-gradient(to top, color-mix(in oklab, var(--primary) 13%, transparent), transparent 72%); }
+.site-glide[data-indicator='shown'] > .provider-code-tab[aria-selected='true'] { border-color: transparent; background: none; }
+.catalog-filter-indicator { border-radius: .5rem; background: var(--muted); }
+.catalog-filters[data-indicator='shown'] > [data-active] { background-color: transparent; }
+.docs-navigation-indicator { border: 1px solid var(--brand-soft-border); border-radius: .45rem; background: var(--brand-soft-bg); }
+/* Hidden at once, so the link the highlight is gliding to does not light up before it arrives. */
+.docs-navigation[data-indicator='shown'] .docs-navigation-link.active { border-color: transparent; background: transparent; transition-property: color; }
+.docs-tab-indicator { border-bottom: 2px solid var(--primary); background: linear-gradient(to top, color-mix(in oklab, var(--primary) 11%, transparent), transparent 75%); }
+.docs-article [role='tablist'][data-indicator='shown'] > [role='tab'][aria-selected='true'] { border-bottom-color: transparent; background: none; }
+
+/* Icons that swap in place (SwapIcon) and content that replaces other content. */
+/* Block-level like the icon it wraps (the base styles make every svg a block), so no button changes size. */
+.site-swap { display: flex; }
+.site-swap[data-swap='in'] { animation: site-swap-in var(--motion-base) var(--ease-out); }
+@keyframes site-swap-in { from { opacity: 0; scale: .7; } }
+.site-fade-in { animation: kr-fade-in var(--motion-fast) var(--ease-out); }
+[data-panel-in] { animation: kr-fade-in var(--motion-base) var(--ease-out); }
+.docs-article [role='tabpanel'][data-tab-enter] { animation: kr-fade-in var(--motion-base) var(--ease-out); }
+/* Results that join a filtered list fade in; ones that stay do not move. */
+@starting-style { .site-results[data-changed] > * { opacity: 0; } }
+
+/* Menus open from their trigger and close instead of vanishing (usePresence). */
+.site-pop { animation: kr-pop-in var(--motion-base) var(--ease-out); }
+.site-pop[data-closing] { pointer-events: none; animation: kr-pop-out var(--motion-fast) var(--ease-in) forwards; }
+#public-mobile-menu, .public-account-dropdown { transform-origin: top right; }
+.docs-mobile-menu { transform-origin: top center; }
+.docs-search-backdrop { animation: kr-fade-in var(--motion-base) var(--ease-out); }
+.docs-search-dialog { animation: kr-dialog-in var(--motion-slow) var(--ease-out); }
+.docs-search-backdrop[data-closing] { pointer-events: none; animation: kr-fade-out var(--motion-base) var(--ease-in) forwards; }
+.docs-search-backdrop[data-closing] .docs-search-dialog { animation: kr-dialog-out var(--motion-base) var(--ease-in) forwards; }
+.public-support-notice { animation: kr-rise-in var(--motion-slow) var(--ease-out); }
+.public-support-notice[data-closing] { pointer-events: none; animation: site-notice-out var(--motion-base) var(--ease-in) forwards; }
+@keyframes site-notice-out { to { opacity: 0; translate: 0 6px; } }
+
+/* A panel that pushes the content below it opens and closes its height. */
+.site-collapse { display: grid; grid-template-rows: 1fr; transition: grid-template-rows var(--motion-base) var(--ease-out), opacity var(--motion-base) var(--ease-out); }
+.site-collapse > * { min-height: 0; overflow: hidden; }
+@starting-style { .site-collapse { grid-template-rows: 0fr; opacity: 0; } }
+.site-collapse[data-closing] { grid-template-rows: 0fr; opacity: 0; pointer-events: none; transition-duration: var(--motion-fast); transition-timing-function: var(--ease-in); }
+
+/* Disclosure sections open and close smoothly where the browser can animate to auto height. */
+.site-details-icon { transition: rotate var(--motion-base) var(--ease-out); }
+@supports selector(::details-content) {
+  :is(.site-details, .docs-article details) { interpolate-size: allow-keywords; }
+  :is(.site-details, .docs-article details)::details-content { block-size: 0; overflow-y: clip; transition: block-size var(--motion-base) var(--ease-out), content-visibility var(--motion-base) var(--ease-out) allow-discrete; }
+  /* Clipped only while it moves, so focus rings inside an open section are drawn whole. */
+  :is(.site-details, .docs-article details)[open]::details-content { block-size: auto; overflow-y: visible; transition: block-size var(--motion-base) var(--ease-out), content-visibility var(--motion-base) var(--ease-out) allow-discrete, overflow-y 0s var(--motion-base) allow-discrete; }
+}
+
+/* Copy buttons in the documentation confirm with a check that replaces the copy icon. */
+.docs-article button[data-docs-action='copy']:has(> svg) { position: relative; }
+.docs-article button[data-docs-action='copy'] > svg { transition: opacity var(--motion-fast) var(--ease-standard), scale var(--motion-base) var(--ease-out); }
+.docs-article button[data-docs-action='copy']:has(> svg)::after { content: ''; position: absolute; inset: 0; width: 1em; height: 1em; margin: auto; background: currentColor; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12 4 4L19 6'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12 4 4L19 6'/%3E%3C/svg%3E") center / contain no-repeat; opacity: 0; scale: .6; pointer-events: none; transition: opacity var(--motion-fast) var(--ease-standard), scale var(--motion-base) var(--ease-out); }
+.docs-article button[data-docs-action='copy'][data-copied] > svg { opacity: 0; scale: .6; }
+.docs-article button[data-docs-action='copy'][data-copied]::after { opacity: 1; scale: 1; }
+.docs-article .authored-code pre button[data-copied] { border-color: var(--primary); color: var(--primary); }
+
+/* Sections below the fold settle into place as they are scrolled to (RouteMain).
+   Only hidden under .site-motion, which the script adds, and never in print. */
+@media screen { .site-motion [data-reveal='pending'] { opacity: 0; } }
+.site-motion [data-reveal='in'] { animation: kr-rise-in var(--motion-slower) var(--ease-out); }
+/* After an in-site navigation the new page's content rises softly into place. */
+main[data-route-enter] { animation: kr-rise-in var(--motion-slow) var(--ease-out); }
+
+/* Reduced motion means no movement, not no feedback. Colour changes and fades
+   stay (the shared kr-* keyframes become plain fades in brand.css); nothing
+   slides, lifts, scales, turns, glides or changes size, and anything that
+   changes position does so at once. Keep this block last so it wins. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; }
+  /* Tailwind's transition utilities include transforms: keep only colour and opacity. */
+  .transition, .transition-all, .transition-transform { transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, opacity, box-shadow; }
+  .brand-cta { transition: --brand-fill-a var(--motion-fast) var(--ease-standard), --brand-fill-b var(--motion-fast) var(--ease-standard), --brand-fill-c var(--motion-fast) var(--ease-standard); }
+  .docs-article .docs-home-button { transition: --brand-fill-a var(--motion-fast) var(--ease-standard), --brand-fill-b var(--motion-fast) var(--ease-standard), --brand-fill-c var(--motion-fast) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard); }
+  .docs-article .docs-home-card { transition: border-color var(--motion-fast) var(--ease-standard), box-shadow var(--motion-base) var(--ease-standard); }
+  .site-press { transition: color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard); }
+  .site-card { transition: border-color var(--motion-fast) var(--ease-standard), opacity var(--motion-base) var(--ease-out); }
+  .site-card:hover { translate: none; }
+  .site-glide[data-indicator-ready] > .site-indicator { transition: none; }
+  .site-glide[data-indicator-arrive] > .site-indicator { animation: none; }
+  .site-swap[data-swap] { animation-name: kr-fade-in; }
+  .public-support-notice[data-closing] { animation-name: kr-fade-out; }
+  .site-collapse { transition: opacity var(--motion-base) var(--ease-out); }
+  .site-collapse[data-closing] { grid-template-rows: 1fr; }
+  .site-details-icon { transition: none; }
+  :is(.site-details, .docs-article details)::details-content, :is(.site-details, .docs-article details)[open]::details-content { transition: none; }
+  .docs-article button[data-docs-action='copy'] > svg,
+  .docs-article button[data-docs-action='copy']:has(> svg)::after { scale: none; transition: opacity var(--motion-fast) var(--ease-standard); }
+  .docs-article button[data-docs-action='copy'][data-copied] > svg { scale: none; }
+}

@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, type PropsWithChildren, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, type PropsWithChildren, type ReactNode, type RefObject } from 'react';
 import { X } from 'lucide-react';
+import { usePresence } from '@kineticrouter/brand-ui';
 
 export function Modal({ open, title, description, children, footer, onClose, wide = false, dismissDisabled = false, initialFocusRef, returnFocusRef }: PropsWithChildren<{
   open: boolean;
@@ -13,11 +14,25 @@ export function Modal({ open, title, description, children, footer, onClose, wid
   returnFocusRef?: RefObject<HTMLElement | null>;
 }>) {
   const modalRef = useRef<HTMLElement>(null);
+  const layerRef = useRef<HTMLDivElement>(null);
+  const { present, closing } = usePresence(open, layerRef);
+  // While the dialog fades out it keeps showing what it showed when it was open,
+  // even if the page has already cleared the state behind it.
+  const shown = useRef({ title, description, children, footer });
+  if (open) shown.current = { title, description, children, footer };
   const closeRef = useRef(onClose);
   const dismissDisabledRef = useRef(dismissDisabled);
   const titleId = useId();
   closeRef.current = onClose;
   dismissDisabledRef.current = dismissDisabled;
+  // The dialog is fixed to the window. A page still rising into place around it would carry
+  // it along for a moment (and could tuck it under the top bar), so that entrance is finished at once.
+  useLayoutEffect(() => {
+    if (!open) return;
+    for (let element = layerRef.current?.parentElement; element; element = element.parentElement) {
+      for (const animation of element.getAnimations?.() ?? []) if (Number.isFinite(Number(animation.effect?.getComputedTiming().endTime))) animation.finish();
+    }
+  }, [open]);
   useEffect(() => {
     if (!open) return;
     const previousFocus = returnFocusRef?.current ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
@@ -44,13 +59,14 @@ export function Modal({ open, title, description, children, footer, onClose, wid
       if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
     };
   }, [open, initialFocusRef, returnFocusRef]);
-  if (!open) return null;
-  return <div className="modal-layer" role="presentation">
+  if (!present) return null;
+  const view = shown.current;
+  return <div ref={layerRef} className="modal-layer" role="presentation" data-closing={closing || undefined} inert={closing || undefined}>
     <button className="modal-backdrop" tabIndex={-1} aria-label="Close dialog" disabled={dismissDisabled} onClick={onClose} />
     <section ref={modalRef} className={`modal ${wide ? 'modal-wide' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-busy={dismissDisabled || undefined} tabIndex={-1}>
-      <header className="modal-header"><div><h2 id={titleId}>{title}</h2>{description && <p>{description}</p>}</div><button className="icon-button" aria-label="Close dialog" disabled={dismissDisabled} onClick={onClose}><X size={18} /></button></header>
-      <div className="modal-content">{children}</div>
-      {footer && <footer className="modal-footer">{footer}</footer>}
+      <header className="modal-header"><div><h2 id={titleId}>{view.title}</h2>{view.description && <p>{view.description}</p>}</div><button className="icon-button" aria-label="Close dialog" disabled={dismissDisabled} onClick={onClose}><X size={18} /></button></header>
+      <div className="modal-content">{view.children}</div>
+      {view.footer && <footer className="modal-footer">{view.footer}</footer>}
     </section>
   </div>;
 }

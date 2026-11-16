@@ -59,7 +59,7 @@
 .support-ticket-scroll { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; }
 .support-ticket-list { padding:0 var(--support-list-gutter) 0 0; margin:0; list-style:none; }
 .support-ticket-list li + li { margin-top:3px; }
-.support-ticket-row { border-left:2px solid transparent; border-radius:4px; transition:background-color .15s; }
+.support-ticket-row { position:relative; z-index:1; border-left:2px solid transparent; border-radius:4px; transition:background-color var(--motion-fast) var(--ease-standard); }
 .support-ticket-row:hover { background:color-mix(in srgb,var(--muted) 55%,transparent); }
 .support-ticket { display:grid; width:100%; gap:3px; padding:8px 10px 3px; text-align:left; border:0; border-radius:0; color:var(--foreground); background:transparent; cursor:pointer; }
 .support-ticket-active,.support-ticket-active:hover { border-left-color:var(--primary); background:var(--muted); }
@@ -132,14 +132,14 @@
 .support-composer { flex:none; align-self:center; width:calc(100% - 16px); max-width:calc(var(--support-reading-width) + 2 * var(--support-gutter)); min-height:0; max-height:65%; overflow-y:auto; padding:8px var(--support-gutter) 0; }
 .support-compose-row { display:flex; align-items:flex-end; gap:10px; }
 .support-compose-label { display:block; flex:1; min-width:0; }
-.support-compose-label .field-textarea { display:block; box-sizing:border-box; width:100%; height:48px; min-height:48px; max-height:120px; overflow-y:auto; padding:12px 14px; resize:none; font-size:14px; line-height:22px; background:transparent; transition:border-color .15s,box-shadow .15s,background-color .15s; }
+.support-compose-label .field-textarea { display:block; box-sizing:border-box; width:100%; height:48px; min-height:48px; max-height:120px; overflow-y:auto; padding:12px 14px; resize:none; font-size:14px; line-height:22px; background:transparent; transition:border-color var(--motion-fast) var(--ease-standard),box-shadow var(--motion-fast) var(--ease-standard),background-color var(--motion-fast) var(--ease-standard); }
 .support-compose-row > .button { flex:none; height:40px; min-height:40px; min-width:84px; padding:8px 12px; font-size:12px; }
 .support-compose-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 12px; min-height:28px; margin-top:5px; }
 .support-compose-actions .support-image-picker { margin-top:0; flex:1; }
 .support-compose-actions .support-attach-button { font-size:12px; }
 .support-compose-hint { margin-left:auto; color:var(--muted-foreground); font-size:11px; }
-.support-key-hint { visibility:hidden; }
-.support-composer:focus-within .support-key-hint { visibility:visible; }
+.support-key-hint { visibility:hidden; opacity:0; transition:opacity var(--motion-base) var(--ease-standard),visibility var(--motion-base); }
+.support-composer:focus-within .support-key-hint { visibility:visible; opacity:1; }
 .support-mobile-hint { display:none; }
 .support-resolved-note { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:0 0 10px; color:var(--muted-foreground); font-size:12px; }
 .support-resolved-note svg { flex:none; color:var(--success); }
@@ -192,6 +192,38 @@
   .support-notice { flex-wrap:wrap; }
   .support-ticket { padding:9px 11px 3px; }
   .support-ticket-footer { padding-inline:11px; }
+}
+/* Motion. A conversation fades in when it opens, replies that arrive settle
+   into place, the status underline and the open ticket's highlight glide, and
+   notices appear softly. At rest everything looks exactly as without these rules. */
+.support-message-area,.support-welcome,.support-ticket-list,.support-list-empty { animation:kr-fade-in var(--motion-base) var(--ease-out); }
+.support-message[data-entering] { animation:kr-rise-in var(--motion-slow) var(--ease-out); }
+.support-ticket-row[data-entering] { animation:kr-fade-in var(--motion-base) var(--ease-out); }
+.support-notice,.support-resolved-note,.support-ticket-action-error,.support-draft-hint,.support-report-empty,.support-report-table tbody tr { animation:kr-fade-in var(--motion-base) var(--ease-out); }
+.support-jump.button { animation:kr-rise-in var(--motion-base) var(--ease-out); }
+.support-availability-tooltip:not([hidden]) { animation:kr-fade-in var(--motion-fast) var(--ease-out); }
+.support-settings > button,.support-availability-button,.support-welcome-report-link,.support-filters button { transition:background-color var(--motion-fast) var(--ease-standard),color var(--motion-fast) var(--ease-standard); }
+.support-availability-dot { transition:background-color var(--motion-base) var(--ease-standard); }
+.support-search { transition:border-color var(--motion-fast) var(--ease-standard),box-shadow var(--motion-fast) var(--ease-standard); }
+/* The status filter: one underline that glides to the chosen status. */
+.support-filters { position:relative; }
+.support-filters::after { content:none; position:absolute; top:0; left:0; width:var(--indicator-width,0); height:2px; translate:var(--indicator-x,0) calc(var(--indicator-y,0px) + var(--indicator-height,0px) - 2px); background:var(--primary); pointer-events:none; }
+.support-filters[data-indicator=shown]::after { content:''; }
+.support-filters[data-indicator=shown] button[aria-pressed=true] { border-bottom-color:transparent; }
+.support-filters[data-indicator-ready]::after { transition:translate var(--motion-slow) var(--ease-out),width var(--motion-slow) var(--ease-out); }
+/* The open ticket: one highlight behind the rows, with the row's accent edge, that
+   glides to the ticket you open. It exists only while an open ticket is listed,
+   so where it first appears it fades in place instead of sliding in. */
+.support-ticket-scroll { position:relative; }
+.support-ticket-scroll::before { content:none; position:absolute; top:0; left:0; box-sizing:border-box; width:var(--indicator-width,0); height:var(--indicator-height,0); translate:var(--indicator-x,0) var(--indicator-y,0); border-left:2px solid var(--primary); border-radius:4px; background:var(--muted); pointer-events:none; }
+.support-ticket-scroll[data-indicator=shown]::before { content:''; }
+.support-ticket-scroll[data-indicator=shown] .support-ticket-active { border-left-color:transparent; background:transparent; }
+.support-ticket-scroll[data-indicator-ready]::before { transition:translate var(--motion-slow) var(--ease-out),width var(--motion-slow) var(--ease-out),height var(--motion-slow) var(--ease-out),opacity var(--motion-base) var(--ease-standard); }
+@starting-style { .support-ticket-scroll[data-indicator-ready][data-indicator=shown]::before { opacity:0; } }
+/* Less motion: nothing moves. The underline and the highlight jump to their new place; fades and colour changes stay. */
+@media (prefers-reduced-motion:reduce) {
+  .support-filters[data-indicator-ready]::after { transition:none; }
+  .support-ticket-scroll[data-indicator-ready]::before { transition:opacity var(--motion-base) var(--ease-standard); }
 }
 .support-receipt { display:inline-flex; align-items:center; flex:none; color:var(--muted-foreground); }
 .support-receipt.support-seen { color:var(--primary); }

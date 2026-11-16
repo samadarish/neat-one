@@ -53,7 +53,19 @@ export function setBrowserTheme(theme: ThemeName, browser: Window = window) {
   browser.dispatchEvent(new Event(THEME_CHANGE_EVENT));
 }
 
-export function toggleBrowserTheme() { setBrowserTheme(nextTheme(readBrowserTheme())); }
+/**
+ * The reader's own theme switch. Where the browser supports view transitions the
+ * old and new themes cross-fade, so the page does not flash between them. A fade
+ * has no movement, so it is kept for readers who prefer reduced motion.
+ * Takes no arguments: it is used directly as a click handler.
+ */
+export function toggleBrowserTheme() {
+  // Decided when the switch happens, so two quick clicks toggle twice.
+  const toggle = () => setBrowserTheme(nextTheme(readBrowserTheme()));
+  const page = document as Document & { startViewTransition?: (update: () => void) => unknown };
+  if (typeof page.startViewTransition !== 'function' || page.visibilityState !== 'visible') { toggle(); return; }
+  try { page.startViewTransition(toggle); } catch { toggle(); }
+}
 
 export function getThemeSnapshot(): ThemeName {
   return typeof document !== 'undefined' && document.documentElement.classList.contains('light') ? 'light' : DEFAULT_THEME;

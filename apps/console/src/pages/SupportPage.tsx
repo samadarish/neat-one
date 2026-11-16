@@ -1,6 +1,7 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
+import { useSlidingIndicator } from '@kineticrouter/brand-ui';
 import { ArrowDown, ArrowLeft, Check, CheckCheck, ChevronLeft, ChevronRight, CircleCheck, MessageCircle, MessagesSquare, Plus, RotateCcw, Search, Send } from 'lucide-react';
 import { SUPPORT_LANGUAGE_CODES, SUPPORT_LANGUAGE_LABELS, type SupportDetail, type SupportLanguage, type SupportMessage, type SupportPresenceMode, type SupportTicket, type SupportTicketPage } from '@kineticrouter/portal-contract';
 import { Button, ErrorState, LoadingState } from '../components/Ui';
@@ -11,6 +12,7 @@ import { SupportMessageText } from '../components/SupportMessageText';
 import { RowActionsMenu, type RowAction } from '../components/RowActionsMenu';
 import { useSupportImageDraft, SupportImagePicker, SupportMessageImage } from '../components/SupportImageAttachment';
 import { jsonBody, portalApi, PortalApiError, queryString } from '../lib/api';
+import { useArrivals } from '../lib/arrivals';
 import { useAuth } from '../lib/auth';
 import { useSupport } from '../lib/support-context';
 import { OriginalText } from '@kineticrouter/i18n/react';
@@ -137,6 +139,8 @@ export function SupportPage({ admin = false }: { admin?: boolean }) {
   const [mobileList, setMobileList] = useState(false);
   const newTicketOpener = useRef<HTMLElement | null>(null);
   const statusEditorOpener = useRef<HTMLElement | null>(null);
+  const filterBar = useRef<HTMLDivElement>(null);
+  const ticketScroll = useRef<HTMLDivElement>(null);
   const prefix = admin ? '/admin/support' : '/support';
   useEffect(() => { setMobileList(false); }, [selected]);
   useEffect(() => {
@@ -190,6 +194,12 @@ export function SupportPage({ admin = false }: { admin?: boolean }) {
   const selectedTicket = detail.data?.ticket;
   const visibleTickets = supportVisibleTickets(tickets.data?.items ?? [], selectedTicket, filter);
   const workspaceOpen = Boolean(selected) && !mobileList;
+  const listScope = `${filter}:${debouncedSearch}:${page}`;
+  // The status filter's underline and the open ticket's highlight glide between items;
+  // tickets that appear while a list is shown fade in, and each new list fades in as a whole.
+  useSlidingIndicator(filterBar, '[data-active]');
+  useSlidingIndicator(ticketScroll, '.support-ticket-active');
+  useArrivals(ticketScroll, 'data-ticket-id', { scope: listScope, ready: !tickets.isLoading, version: tickets.data });
   return <div className="support-page">
     <h1 className="support-visually-hidden">{admin ? 'Support inbox' : 'Support'}</h1>
     {(controlError || support.error) && <p className="support-notice support-notice-error" role="alert">{controlError || support.error}</p>}
@@ -199,14 +209,14 @@ export function SupportPage({ admin = false }: { admin?: boolean }) {
         <div className="support-list-tools"><label className="support-search"><Search size={16} aria-hidden="true" /><input value={search} maxLength={160} onChange={event => setSearch(event.target.value)} placeholder={admin ? 'Search conversations' : 'Search your tickets'} aria-label="Search tickets" /></label>
           {!admin && <div className="support-customer-actions"><SupportAvailability presence={support.presence} connection={support.connection} disabled={creating} /><Button variant="secondary" className="support-new-ticket-button" onClick={createTicket}><Plus size={14} />New ticket</Button></div>}
           {admin && <Link className="support-welcome-report-link" to="/admin/support/welcome"><MessagesSquare size={15} aria-hidden="true" />Welcome messages</Link>}
-          <div className="support-filter-row"><div className="support-filters" aria-label="Ticket status">{(['all', 'open', 'resolved'] as const).map(value => <button key={value} type="button" aria-pressed={filter === value} onClick={() => { setFilter(value); setPage(1); }}>{value === 'all' ? 'All' : value === 'open' ? 'Open' : 'Resolved'}</button>)}</div><div className="support-settings"><RowActionsMenu label="Support settings" items={settings} /></div></div>
+          <div className="support-filter-row"><div ref={filterBar} className="support-filters" aria-label="Ticket status">{(['all', 'open', 'resolved'] as const).map(value => <button key={value} type="button" aria-pressed={filter === value} data-active={filter === value || undefined} onClick={() => { setFilter(value); setPage(1); }}>{value === 'all' ? 'All' : value === 'open' ? 'Open' : 'Resolved'}</button>)}</div><div className="support-settings"><RowActionsMenu label="Support settings" items={settings} /></div></div>
         </div>
-        <div className="support-ticket-scroll" aria-busy={tickets.isFetching}>
-          {visibleTickets.length > 0 && <ul className="support-ticket-list">{visibleTickets.map(ticket => {
+        <div ref={ticketScroll} className="support-ticket-scroll" aria-busy={tickets.isFetching}>
+          {visibleTickets.length > 0 && <ul key={listScope} className="support-ticket-list">{visibleTickets.map(ticket => {
             const active = selected === ticket.id;
             const owner = ticket.ownerLabel || ticket.ownerEmail || 'Customer';
             const latestAdmin = ticket.latestAdminMessageSequence ?? (ticket.lastSender === 'admin' ? ticket.messageCount : 0);
-            return <li key={ticket.id} className={`support-ticket-row${active ? ' support-ticket-active' : ''}`}>
+            return <li key={ticket.id} className={`support-ticket-row${active ? ' support-ticket-active' : ''}`} data-ticket-id={ticket.id}>
               <button type="button" className="support-ticket" aria-current={active ? 'page' : undefined} aria-describedby={`support-ticket-status-${ticket.id} support-ticket-count-${ticket.id}${ticket.unreadCount > 0 ? ` support-ticket-unread-${ticket.id}` : ''}`} onClick={() => openTicket(ticket.id)}>
                 <span className="support-ticket-top"><OriginalText><strong>{ticket.subject}</strong></OriginalText><time dateTime={ticket.updatedAt} title={stamp(ticket.updatedAt)}>{stamp(ticket.updatedAt, true)}</time></span>
                 {admin && <span className="support-ticket-owner"><span>{owner}</span>{ticket.ownerEmail && ticket.ownerEmail.toLowerCase() !== owner.toLowerCase() && <span>{ticket.ownerEmail}</span>}</span>}
@@ -313,6 +323,8 @@ function TicketConversation({ admin, ticketId, draftKey, detail, visible }: { ad
   const readThrough = useRef(0);
   const reading = useRef(false);
   const messages = useMemo(() => mergeSupportMessages(retainedMessages, detail.data?.messages ?? []), [retainedMessages, detail.data?.messages]);
+  // Replies that arrive while the conversation is open settle in; its history and earlier pages do not.
+  useArrivals(scroller, 'data-sequence', { ordered: true, version: messages });
   // The detail endpoint returns only the newest page. Retain every page already
   // displayed so incoming messages cannot shift older conversation history away.
   useEffect(() => {

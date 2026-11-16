@@ -171,4 +171,34 @@
   .playground-controls select { min-height: 40px; padding-left: 0; }
   .playground-keyboard-help { font-size: 12px; }
 }
+/* Motion. Messages that arrive settle into place, a reply's new blocks fade in
+   as it streams, and the selected chat is marked by one highlight that glides.
+   At rest every surface looks exactly as it does without these rules. */
+.playground-message[data-entering] { animation: kr-rise-in var(--motion-slow) var(--ease-out); }
+.playground-message[data-streaming] .playground-markdown > * { animation: kr-fade-in var(--motion-base) var(--ease-out); }
+.playground-jump { animation: kr-rise-in var(--motion-base) var(--ease-out); }
+.playground-background, .playground-context, .playground-error, .playground-composer > .playground-notice, .playground-composer-notices > *, .playground-rates { animation: kr-fade-in var(--motion-base) var(--ease-out); }
+.playground-composer { transition: border-color var(--motion-fast) var(--ease-standard); }
+.playground-message-heading button, .playground-code-bar button, .playground-chats-toggle, .playground-controls select { transition: background-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard); }
+.playground-text-button, .playground-message-details > summary, .playground-billing-note a { transition: color var(--motion-fast) var(--ease-standard); }
+.playground-settings > summary svg, .playground-message-details > summary svg, .playground-chats-toggle svg { transition: transform var(--motion-base) var(--ease-out); }
+:is(.playground-message-heading, .playground-code-bar) button .lucide-check { animation: kr-check-in var(--motion-base) var(--ease-out); }
+/* Saved chats: one highlight sits behind the rows and glides to the selected
+   one. It exists only while a row is selected, so where it first appears (a
+   chat selected after the list loaded) it fades in place instead of sliding in. */
+.playground-history-list { position: relative; }
+.playground-history-row { position: relative; z-index: 1; transition: background-color var(--motion-fast) var(--ease-standard); }
+.playground-history-list::before { content: none; position: absolute; top: 0; left: 0; width: var(--indicator-width, 0); height: var(--indicator-height, 0); translate: var(--indicator-x, 0) var(--indicator-y, 0); border-radius: 7px; background: var(--muted); pointer-events: none; }
+.playground-history-list[data-indicator=shown]::before { content: ''; }
+.playground-history-list[data-indicator=shown] > .playground-history-row.is-selected { background: transparent; }
+.playground-history-list[data-indicator-ready]::before { transition: translate var(--motion-slow) var(--ease-out), width var(--motion-slow) var(--ease-out), height var(--motion-slow) var(--ease-out), opacity var(--motion-base) var(--ease-standard); }
+@starting-style { .playground-history-list[data-indicator-ready][data-indicator=shown]::before { opacity: 0; } }
+.playground-history-row[data-entering] { animation: kr-fade-in var(--motion-base) var(--ease-out); }
+@media (max-width: 999px) { .playground-sidebar-body.is-open { animation: kr-fade-in var(--motion-base) var(--ease-out); } }
+/* Less motion: nothing moves. The highlight jumps to the selected chat and chevrons
+   flip at once; fades and colour changes stay (the shared keyframes become fades). */
+@media (prefers-reduced-motion: reduce) {
+  .playground-history-list[data-indicator-ready]::before { transition: opacity var(--motion-base) var(--ease-standard); }
+  .playground-settings > summary svg, .playground-message-details > summary svg, .playground-chats-toggle svg { transition: none; }
+}
 @media (prefers-reduced-motion: reduce) { .playground-typing i, .playground-activity-dot { animation: none; } }

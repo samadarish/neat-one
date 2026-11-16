@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { SUPPORTED_LOCALES } from '@kineticrouter/platform-config/locale';
 import { useLocale } from '@kineticrouter/i18n/react';
+import { usePresence } from './motion.js';
 
 export function LanguageSelector({ className = '' }: { className?: string }) {
   const { requestedLocale, setLocale, t, pending, error, retry } = useLocale();
@@ -11,6 +12,7 @@ export function LanguageSelector({ className = '' }: { className?: string }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
+  const menuPresence = usePresence(open, menu);
   const [availableHeight, setAvailableHeight] = useState(530);
   const [horizontalOffset, setHorizontalOffset] = useState(0);
   const label = SUPPORTED_LOCALES.find(item => item.code === requestedLocale)?.label ?? 'English';
@@ -57,7 +59,7 @@ export function LanguageSelector({ className = '' }: { className?: string }) {
       onClick={() => setOpen(value => !value)} onKeyDown={event => { if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); setOpen(true); } }}>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 8 6 6m-7 0 6-6 2-4M2 4h12M7 2v2m7 18 5-11 5 11m-8-4h6" transform="translate(-1 0)" /></svg>
     </button>
-    {open && <div ref={menu} id={id} className="language-dropdown" role="menu" aria-label={t('chooseLanguage')} style={{ maxHeight: availableHeight, transform: `translateX(${horizontalOffset}px)` }} onKeyDown={navigate}>
+    {menuPresence.present && <div ref={menu} id={id} className="language-dropdown" role="menu" data-closing={menuPresence.closing || undefined} inert={menuPresence.closing || undefined} aria-label={t('chooseLanguage')} style={{ maxHeight: availableHeight, transform: `translateX(${horizontalOffset}px)` }} onKeyDown={navigate}>
       {SUPPORTED_LOCALES.map(item => <button key={item.code} type="button" role="menuitemradio" aria-checked={requestedLocale === item.code} tabIndex={-1} lang={item.code} translate="no" onClick={() => { setLocale(item.code); setOpen(false); trigger.current?.focus(); }}>
         <span>{item.label}</span><span className="language-selected" aria-hidden="true">{requestedLocale === item.code ? '✓' : ''}</span>
       </button>)}

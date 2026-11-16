@@ -10,6 +10,7 @@ import { SupportSoundController, SupportAudioBlockedError } from '@kineticrouter
 import { clearSupportImageDrafts } from './support-image-drafts';
 import { scheduleSupportWelcome } from './support-welcome';
 import { setTitleUnreadCount } from './page-title';
+import { usePresence } from '@kineticrouter/brand-ui';
 
 type Connection = 'connecting' | 'connected' | 'reconnecting' | 'unavailable';
 type SupportContextValue = {
@@ -34,6 +35,13 @@ export function SupportProvider({ children }: PropsWithChildren) {
   const [soundReady, setSoundReady] = useState(false), [soundBlocked, setSoundBlocked] = useState(false), [error, setError] = useState<string>();
   const [notice, setNotice] = useState<SupportMessage>(), [restart, setRestart] = useState(0);
   const [welcomeNotice, setWelcomeNotice] = useState<SupportMessage>();
+  // Toasts fade out showing what they showed, after their message has been cleared.
+  const noticeToastRef = useRef<HTMLDivElement>(null), welcomeToastRef = useRef<HTMLDivElement>(null);
+  const noticeToast = usePresence(Boolean(notice), noticeToastRef), welcomeToast = usePresence(Boolean(welcomeNotice), welcomeToastRef);
+  const lastNotice = useRef(notice), lastWelcome = useRef(welcomeNotice);
+  if (notice) lastNotice.current = notice;
+  if (welcomeNotice) lastWelcome.current = welcomeNotice;
+  const noticeShown = lastNotice.current, welcomeShown = lastWelcome.current;
   const [welcomeRestart, setWelcomeRestart] = useState(0);
   const alertRef = useRef<((message: SupportMessage, welcome?: boolean) => void) | undefined>(undefined);
   const connectionRef = useRef(connection);
@@ -221,8 +229,8 @@ export function SupportProvider({ children }: PropsWithChildren) {
   return <SupportContext.Provider value={{ presence, connection, unreadCount, soundEnabled: preferences.sound, soundReady, soundBlocked, desktopEnabled: preferences.desktop && typeof Notification !== 'undefined' && Notification.permission === 'granted', error, enableSound, toggleSound, testSound, enableDesktop, setPresence, setStatusText }}>
     {children}
     <div className="support-message-notices">
-    {welcomeNotice && <div className="support-message-toast support-welcome-toast" role="status"><button aria-label="Open welcome chat" onClick={() => { navigate(`/support?ticket=${encodeURIComponent(welcomeNotice.ticketId)}`); setWelcomeNotice(undefined); }}><strong>Welcome to kineticRouter!</strong><span>Questions about the API? We’re here to help.</span><span className="support-toast-action">Open chat</span></button><button className="icon-button" aria-label="Dismiss welcome notification" onClick={() => setWelcomeNotice(undefined)}>×</button></div>}
-    {notice && <div className="support-message-toast" role="status"><button onClick={() => { navigate(`${admin ? '/admin/support' : '/support'}?ticket=${encodeURIComponent(notice.ticketId)}`); setNotice(undefined); }}><strong>New support message</strong><span>{notice.body.trim().slice(0, 100) || 'Image'}</span></button><button className="icon-button" aria-label="Dismiss message notification" onClick={() => setNotice(undefined)}>×</button></div>}
+    {welcomeToast.present && welcomeShown && <div ref={welcomeToastRef} className="support-message-toast support-welcome-toast" role="status" data-closing={welcomeToast.closing || undefined} inert={welcomeToast.closing || undefined}><button aria-label="Open welcome chat" onClick={() => { navigate(`/support?ticket=${encodeURIComponent(welcomeShown.ticketId)}`); setWelcomeNotice(undefined); }}><strong>Welcome to kineticRouter!</strong><span>Questions about the API? We’re here to help.</span><span className="support-toast-action">Open chat</span></button><button className="icon-button" aria-label="Dismiss welcome notification" onClick={() => setWelcomeNotice(undefined)}>×</button></div>}
+    {noticeToast.present && noticeShown && <div ref={noticeToastRef} className="support-message-toast" role="status" data-closing={noticeToast.closing || undefined} inert={noticeToast.closing || undefined}><button onClick={() => { navigate(`${admin ? '/admin/support' : '/support'}?ticket=${encodeURIComponent(noticeShown.ticketId)}`); setNotice(undefined); }}><strong>New support message</strong><span>{noticeShown.body.trim().slice(0, 100) || 'Image'}</span></button><button className="icon-button" aria-label="Dismiss message notification" onClick={() => setNotice(undefined)}>×</button></div>}
     </div>
   </SupportContext.Provider>;
 }

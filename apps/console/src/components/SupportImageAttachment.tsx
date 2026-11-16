@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type ClipboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { ExternalLink, ImagePlus, LoaderCircle, Maximize2, X } from 'lucide-react';
+import { usePresence } from '@kineticrouter/brand-ui';
 import { prepareSupportImage, type PreparedSupportImage } from '../lib/support-images';
 import { readSupportImageDraft, supportImageDraftEpoch, supportImageDraftKey, SupportImageDraftNeedsReattachmentError, writeSupportImageDraft } from '../lib/support-image-drafts';
 import { Button } from './Ui';
@@ -84,21 +85,23 @@ export function SupportImagePicker({ attachment, disabled = false }: { attachmen
 }
 
 type MessageImage = { url: string; width: number; height: number; byteSize: number; mimeType: string };
-function EnlargedImage({ image, close }: { image: MessageImage; close(): void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => { const node = dialog.current; node?.showModal(); return () => node?.close(); }, []);
-  return createPortal(<dialog ref={dialog} className="support-image-dialog" aria-label="Image attachment" onCancel={event => { event.preventDefault(); close(); }} onClick={event => { if (event.target === event.currentTarget) close(); }}>
+function EnlargedImage({ image, close, dialog, closing }: { image: MessageImage; close(): void; dialog: RefObject<HTMLDialogElement | null>; closing: boolean }) {
+  // Closed before the dialog leaves the page, so the browser returns focus to the image that opened it.
+  useLayoutEffect(() => { const node = dialog.current; node?.showModal(); return () => node?.close(); }, [dialog]);
+  return createPortal(<dialog ref={dialog} className="support-image-dialog" data-closing={closing || undefined} aria-label="Image attachment" onCancel={event => { event.preventDefault(); close(); }} onClick={event => { if (event.target === event.currentTarget) close(); }}>
     <div className="support-image-viewer"><div className="support-image-viewer-bar"><span>Image attachment</span><a href={image.url} target="_blank" rel="noreferrer">Open full size<ExternalLink size={13} aria-hidden="true" /></a><button type="button" className="icon-button" onClick={close} aria-label="Close image"><X size={20} /></button></div><img src={image.url} alt="Image attachment, enlarged" width={image.width} height={image.height} /></div>
   </dialog>, document.body);
 }
 
 export function SupportMessageImage({ image }: { image: MessageImage }) {
   const [open, setOpen] = useState(false), [failed, setFailed] = useState(false), [retry, setRetry] = useState(0);
+  // The enlarged view closes back down instead of vanishing.
+  const dialog = useRef<HTMLDialogElement>(null), viewer = usePresence(open, dialog);
   if (failed) return <div className="support-image-unavailable"><span>Image could not be loaded.</span><button type="button" onClick={() => { setRetry(value => value + 1); setFailed(false); }}>Try again</button></div>;
   return <>
     <button type="button" className="support-message-image" aria-label="Enlarge image attachment" onClick={() => setOpen(true)} style={{ aspectRatio: `${image.width} / ${image.height}`, width: Math.min(image.width, 360) }}>
       <img key={retry} src={image.url} alt="Image attachment" width={image.width} height={image.height} loading="lazy" decoding="async" onError={() => setFailed(true)} /><span aria-hidden="true"><Maximize2 size={15} /></span>
     </button>
-    {open && <EnlargedImage image={image} close={() => setOpen(false)} />}
+    {viewer.present && <EnlargedImage image={image} dialog={dialog} closing={viewer.closing} close={() => setOpen(false)} />}
   </>;
 }

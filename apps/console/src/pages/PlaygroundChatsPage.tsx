@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSlidingIndicator } from '@kineticrouter/brand-ui';
 import type { AdminConversation, ConversationDetail, ConversationPage } from '@kineticrouter/portal-contract';
 import { Button, ErrorState, PageHeader } from '../components/Ui';
 import { Modal } from '../components/Modal';
 import { PlaygroundMessage } from '../components/PlaygroundMessage';
 import { portalApi, queryString } from '../lib/api';
+import { useArrivals } from '../lib/arrivals';
 import { useAuth } from '../lib/auth';
 import { conversationMessages } from '../lib/playground-conversations';
 import './playground.css';
@@ -23,6 +25,8 @@ export function PlaygroundChatsPage() {
   const [purgeOpen, setPurgeOpen] = useState(false);
   const [purging, setPurging] = useState(false);
   const [error, setError] = useState('');
+  const listRef = useRef<HTMLElement>(null);
+  const transcript = useRef<HTMLElement>(null);
   useEffect(() => { const timer = setTimeout(() => setFilters(current => ({ ...current, search, model })), 300); return () => clearTimeout(timer); }, [search, model]);
   const root = ['admin', 'playground-chats', user?.id];
   const list = useInfiniteQuery({
@@ -47,6 +51,9 @@ export function PlaygroundChatsPage() {
     }).sort((a, b) => a.sequence - b.sequence);
     return conversationMessages({ ...detail.data, turns });
   }, [detail.data, earlier]);
+  // The selected chat is marked by one highlight that glides; turns that arrive while a chat is inspected settle in.
+  useSlidingIndicator(listRef, '.is-selected');
+  useArrivals(transcript, 'data-message-id', { scope: selected ?? '', ready: Boolean(chat), ordered: true, version: messages });
   function open(id: string) { setSelected(id); setEarlier([]); setBefore(null); setError(''); }
   async function loadOlder() {
     if (!selected || olderBusy) return;
@@ -81,13 +88,13 @@ export function PlaygroundChatsPage() {
       <label>Through<input type="date" value={filters.end} onChange={event => setFilters(current => ({ ...current, end: event.target.value }))} /></label>
     </div>
     <div className="chat-inspector">
-      <nav className="chat-inspector-list" aria-label="Customer chats">
+      <nav ref={listRef} className="chat-inspector-list" aria-label="Customer chats">
         {list.error && <ErrorState error={list.error} retry={() => void list.refetch()} />}
         {!rows.length && !list.error && <p className="playground-notice">{list.isPending ? 'Loading chats…' : 'No chats match these filters.'}</p>}
         {rows.map(row => <button key={row.id} disabled={olderBusy || purging} className={row.id === selected ? 'is-selected' : ''} onClick={() => open(row.id)} aria-current={row.id === selected ? 'page' : undefined}><strong>{row.title}</strong><span>{row.ownerLabel}</span><small>{new Date(row.updatedAt).toLocaleString()} · {row.turnCount} {row.turnCount === 1 ? 'turn' : 'turns'}{row.active ? ' · Responding' : ''}{row.deletedAt ? ' · Removed' : ''}{row.imported ? ' · Imported' : ''}</small></button>)}
         {list.hasNextPage && <Button variant="secondary" disabled={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()}>{list.isFetchingNextPage ? 'Loading…' : 'Load more chats'}</Button>}
       </nav>
-      <section className="chat-inspector-detail" aria-label="Read-only transcript">
+      <section key={chat?.id ?? ''} ref={transcript} className="chat-inspector-detail" aria-label="Read-only transcript">
         {!selected ? <p className="playground-notice">Select a chat to inspect its messages.</p> : detail.isPending ? <p className="playground-notice">Loading transcript…</p> : detail.error ? <ErrorState error={detail.error} retry={() => void detail.refetch()} /> : chat && <>
           <header><div><h2 translate="no">{chat.title}</h2><p>{chat.ownerLabel} · Account {chat.ownerId}</p><p>{chat.selectedModel ?? 'No model'} · {chat.active ? 'Responding' : 'Saved'}{chat.imported ? ' · Imported transcript; usage is not verified' : ''}</p>{chat.deletedAt && <p>Removed from customer history {new Date(chat.deletedAt).toLocaleString()}</p>}</div>{chat.deletedAt && <Button variant="danger" onClick={() => { setError(''); setPurgeOpen(true); }}>Permanently delete</Button>}</header>
           {(before ?? detail.data?.nextBefore) ? <div className="playground-earlier"><button className="playground-text-button" disabled={olderBusy} onClick={() => void loadOlder()}>{olderBusy ? 'Loading…' : 'Load earlier messages'}</button></div> : null}

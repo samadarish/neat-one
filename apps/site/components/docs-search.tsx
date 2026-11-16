@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { createPortal } from 'react-dom';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { decodeDocsSearchIndex, searchDocumentation, searchResultFocusIndex, type DocsSearchEntry } from '@/data/docs-search';
 import { CloseIcon, SearchIcon } from './icons';
 import { useLocale } from '@kineticrouter/i18n/react';
@@ -10,7 +10,8 @@ import type { Locale } from '@kineticrouter/platform-config/locale';
 
 const cachedIndexes = new Map<Locale, DocsSearchEntry[]>();
 
-export function DocsSearch({ onClose }: { onClose(): void }) {
+// `closing` is set while the dialog plays its closing animation (usePresence in DocsHeader).
+export function DocsSearch({ onClose, closing = false, backdropRef }: { onClose(): void; closing?: boolean; backdropRef?: RefObject<HTMLDivElement | null> }) {
   const { locale } = useLocale();
   const [query, setQuery] = useState('');
   const [loaded, setLoaded] = useState<{ locale: Locale; entries: DocsSearchEntry[] } | undefined>(() => {
@@ -26,6 +27,8 @@ export function DocsSearch({ onClose }: { onClose(): void }) {
   const results = useMemo(() => searchDocumentation(entries ?? [], query), [entries, query]);
 
   useEffect(() => {
+    // The scroll lock, the focus trap and focus itself are handed back as soon as the dialog starts to close.
+    if (closing) return;
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const overflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -48,7 +51,7 @@ export function DocsSearch({ onClose }: { onClose(): void }) {
     };
     document.addEventListener('keydown', onKey);
     return () => { document.body.style.overflow = overflow; document.removeEventListener('keydown', onKey); if (previous?.isConnected) previous.focus(); };
-  }, []);
+  }, [closing]);
 
   useEffect(() => {
     if (cachedIndexes.has(locale)) return;
@@ -62,7 +65,7 @@ export function DocsSearch({ onClose }: { onClose(): void }) {
     return () => controller.abort();
   }, [attempt, locale]);
 
-  return createPortal(<div className="docs-search-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+  return createPortal(<div ref={backdropRef} data-closing={closing || undefined} inert={closing || undefined} className="docs-search-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <section ref={root} role="dialog" aria-modal="true" aria-label="Search documentation" className="docs-search-dialog">
       <div className="docs-search-input"><SearchIcon className="h-5 w-5" /><input aria-label="Search documentation" placeholder="Search documentation" value={query} onChange={(event) => setQuery(event.target.value)} /><button type="button" aria-label="Close search" onClick={onClose}><CloseIcon className="h-5 w-5" /></button></div>
       <div className="docs-search-results">

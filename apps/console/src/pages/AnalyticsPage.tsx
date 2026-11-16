@@ -3,6 +3,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { useNavigate } from 'react-router-dom';
 import { Activity, ArrowDownToLine, ArrowUpRight, Clock3, Eye, Globe2, MessageSquare, MousePointer2, RefreshCw, Users, Zap } from 'lucide-react';
 import type { AnalyticsAcquisition, AnalyticsActions, AnalyticsBreakdown, AnalyticsLive, AnalyticsOverview, AnalyticsPages, AnalyticsPerformance, AnalyticsScope, PortalConfig, SupportTicket } from '@kineticrouter/portal-contract';
+import { useSlidingIndicator } from '@kineticrouter/brand-ui';
 import { Badge, Button, Card, EmptyState, ErrorState, LoadingState, PageHeader, StatCard } from '../components/Ui';
 import UsageDateRangePicker, { getUsagePresetRange } from '../components/UsageDateRangePicker';
 import { jsonBody, portalApi, PortalApiError, queryString } from '../lib/api';
@@ -25,6 +26,8 @@ export function AnalyticsPage() {
     onSuccess: result => { void client.invalidateQueries({ queryKey: ['support'] }); navigate(`/admin/support?ticket=${encodeURIComponent(result.ticket.id)}&compose=1`); },
   });
   const [tab, setTab] = useState<Tab>('live');
+  const tabList = useRef<HTMLDivElement>(null);
+  useSlidingIndicator(tabList, '[aria-selected=true]');
   const [surface, setSurface] = useState<AnalyticsScope>('all');
   const [range, setRange] = useState(() => getUsagePresetRange('last-7-days'));
   const [page, setPage] = useState(1);
@@ -108,7 +111,7 @@ export function AnalyticsPage() {
       {tab !== 'live' ? <UsageDateRangePicker calendarOnly value={range} timezone={timezone} onApply={value => { setRange(value); setPage(1); }} /> : <span className="analytics-window"><span className="analytics-live-dot" />Seen in the last 90 seconds</span>}
       <span className="analytics-updated">{selected.isFetching ? 'Updating…' : `Updated ${updated}`}<small>{timezone}{!visible ? ' · Updates paused' : ''}</small></span>
     </Card>
-    <div className="analytics-tabs" role="tablist" aria-label="Analytics reports">{tabs.map((item, index) => <button key={item.id} id={`analytics-tab-${item.id}`} role="tab" aria-selected={tab === item.id} aria-controls={`analytics-panel-${item.id}`} tabIndex={tab === item.id ? 0 : -1} onKeyDown={event => tabKey(event, index)} onClick={() => selectTab(item.id)}><item.icon size={16} />{item.label}</button>)}</div>
+    <div ref={tabList} className="analytics-tabs" role="tablist" aria-label="Analytics reports">{tabs.map((item, index) => <button key={item.id} id={`analytics-tab-${item.id}`} role="tab" aria-selected={tab === item.id} aria-controls={`analytics-panel-${item.id}`} tabIndex={tab === item.id ? 0 : -1} onKeyDown={event => tabKey(event, index)} onClick={() => selectTab(item.id)}><item.icon size={16} />{item.label}</button>)}</div>
     {exportMessage && <p className="analytics-notice" role="status">{exportMessage}</p>}
     {selected.error && selected.data && <p className="analytics-notice" role="status">Updates are unavailable. Showing the last successful report.</p>}
     <section id={`analytics-panel-${tab}`} role="tabpanel" aria-labelledby={`analytics-tab-${tab}`} tabIndex={0}>

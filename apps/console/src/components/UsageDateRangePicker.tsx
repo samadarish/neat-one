@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { usePresence } from '@kineticrouter/brand-ui';
 import { ArrowRight, CalendarDays, ChevronDown } from 'lucide-react';
 import { Button } from './Ui';
 
@@ -52,6 +53,8 @@ export default function UsageDateRangePicker({
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const firstPresetRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const panel = usePresence(open, panelRef);
   const maxDate = calendarDateInTimezone(new Date(), timezone);
   const invalid = !startDate || !endDate || startDate > endDate;
 
@@ -106,7 +109,7 @@ export default function UsageDateRangePicker({
     close(true);
   }
 
-  return <div className={`usage-range-picker${open ? ' open' : ''}`} ref={rootRef}>
+  return <div className={`usage-range-picker${panel.present ? ' open' : ''}`} ref={rootRef}>
     <button
       ref={triggerRef}
       type="button"
@@ -120,9 +123,9 @@ export default function UsageDateRangePicker({
       <span>{value.label}</span>
       <ChevronDown size={15} className={open ? 'range-chevron-open' : ''} />
     </button>
-    {open && <>
-      <button type="button" className="usage-range-backdrop" aria-label="Close time range picker" onClick={() => close(true)} />
-      <div id="usage-range-panel" className="usage-range-panel" role="dialog" aria-label="Choose usage time range">
+    {panel.present && <>
+      <button type="button" className="usage-range-backdrop" aria-label="Close time range picker" data-closing={panel.closing || undefined} tabIndex={panel.closing ? -1 : undefined} onClick={() => close(true)} />
+      <div ref={panelRef} id="usage-range-panel" className="usage-range-panel" role="dialog" aria-label="Choose usage time range" data-closing={panel.closing || undefined} inert={panel.closing || undefined}>
       <div className="usage-preset-grid" role="group" aria-label="Quick ranges">
         {presets.filter(preset => !calendarOnly || preset.id !== 'last-24-hours').map((preset, index) => <button
           ref={selectedPreset === preset.label || (!selectedPreset && index === 0) ? firstPresetRef : undefined}

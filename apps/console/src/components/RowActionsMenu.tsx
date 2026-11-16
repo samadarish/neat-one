@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { MoreHorizontal } from 'lucide-react';
+import { usePresence } from '@kineticrouter/brand-ui';
 
 export type RowAction = { label: string; onSelect(): void; disabled?: boolean; danger?: boolean };
 
@@ -19,7 +20,8 @@ export function RowActionsMenu({ label, items, disabled = false }: { label: stri
   const menuRef = useRef<HTMLDivElement>(null);
   const initialFocus = useRef<'first' | 'last'>('first');
   const [open, setOpen] = useState(false);
-  const [position, setPosition] = useState({ top: 0, left: 0 });
+  const [position, setPosition] = useState({ top: 0, left: 0, above: false });
+  const presence = usePresence(open && !disabled, menuRef);
 
   function close(restoreFocus: boolean) {
     setOpen(false);
@@ -35,11 +37,13 @@ export function RowActionsMenu({ label, items, disabled = false }: { label: stri
     function positionMenu() {
       if (!menu || !trigger) return;
       const anchor = trigger.getBoundingClientRect();
-      const bounds = menu.getBoundingClientRect();
+      // The menu's own size, not its box on screen: it is still scaling open on the first frame.
+      const style = getComputedStyle(menu);
+      const bounds = { width: parseFloat(style.width) || menu.offsetWidth, height: parseFloat(style.height) || menu.offsetHeight };
       const below = anchor.bottom + 6;
       const top = below + bounds.height <= window.innerHeight - 8 ? below : Math.max(8, anchor.top - bounds.height - 6);
       const left = Math.max(8, Math.min(anchor.right - bounds.width, window.innerWidth - bounds.width - 8));
-      setPosition({ top, left });
+      setPosition({ top, left, above: top < anchor.top });
     }
     positionMenu();
     const buttons = menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
@@ -79,7 +83,7 @@ export function RowActionsMenu({ label, items, disabled = false }: { label: stri
         }
       }}
     ><MoreHorizontal size={17} /></button>
-    {open && !disabled && createPortal(<div id={id} ref={menuRef} role="menu" aria-label={label} className="row-actions-menu" style={position} onKeyDown={navigate}>
+    {presence.present && createPortal(<div id={id} ref={menuRef} role="menu" aria-label={label} className="row-actions-menu" data-above={position.above || undefined} data-closing={presence.closing || undefined} inert={presence.closing || undefined} style={{ top: position.top, left: position.left }} onKeyDown={navigate}>
       {items.map((item) => <button key={item.label} type="button" role="menuitem" tabIndex={-1} disabled={item.disabled} className={item.danger ? 'danger' : undefined} onClick={() => { close(true); item.onSelect(); }}>{item.label}</button>)}
     </div>, document.body)}
   </>;

@@ -5,6 +5,7 @@ import { ChevronDownIcon } from './icons';
 import { consolePageUrl } from '@/data/public-console-origin.mjs';
 import { requestPublicLogout } from '@/data/public-session.mjs';
 import { usePublicSession } from './use-public-session';
+import { usePresence } from '@kineticrouter/brand-ui';
 
 function initials(username: string) {
   const words = username.trim().split(/\s+/).filter(Boolean);
@@ -28,6 +29,8 @@ export function PublicAccountMenu({ className = '' }: { className?: string }) {
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const menu = usePresence(open, menuRef);
 
   useEffect(() => {
     if (!open) return;
@@ -90,15 +93,15 @@ export function PublicAccountMenu({ className = '' }: { className?: string }) {
         <span translate="no" className="hidden min-w-0 truncate sm:block">{username}</span>
         <ChevronDownIcon className="hidden h-3.5 w-3.5 shrink-0 text-muted-foreground sm:block" />
       </button>
-      {open && (
-        <div role="menu" aria-label="Account" onKeyDown={(event) => {
+      {menu.present && (
+        <div ref={menuRef} data-closing={menu.closing || undefined} inert={menu.closing || undefined} role="menu" aria-label="Account" onKeyDown={(event) => {
           if (event.key === 'Tab') { setOpen(false); rootRef.current?.querySelector('button')?.focus(); return; }
           const items = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]')].filter(item => !item.hasAttribute('disabled'));
           const current = items.indexOf(document.activeElement as HTMLElement);
           if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); items[(current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus(); }
           if (event.key === 'Home') { event.preventDefault(); items[0]?.focus(); }
           if (event.key === 'End') { event.preventDefault(); items.at(-1)?.focus(); }
-        }} className="public-account-dropdown absolute right-0 top-[calc(100%+7px)] z-[80] w-56 overflow-hidden rounded-xl border border-border bg-elevated p-2 shadow-2xl">
+        }} className="site-pop public-account-dropdown absolute right-0 top-[calc(100%+7px)] z-[80] w-56 overflow-hidden rounded-xl border border-border bg-elevated p-2 shadow-2xl">
           <div className="border-b border-border px-3 pb-2 pt-1">
             <span translate="no" className="block truncate text-xs font-semibold">{username}</span>
           </div>

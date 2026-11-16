@@ -24,3 +24,13 @@
 .support-image-viewer > img { display:block; width:auto; height:auto; max-width:100%; max-height:calc(100dvh - 108px); object-fit:contain; }
 .support-image-dialog button:focus-visible,.support-image-dialog a:focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
 @media(max-width:760px) { .support-image-dialog { padding:10px; }.support-image-viewer > img { max-height:calc(100dvh - 84px); }.support-image-viewer-bar { gap:12px; padding-left:12px; }.support-paste-hint { display:none; }.support-message-image { max-height:250px; }.support-message-image > img { max-height:250px; } }
+/* Motion. An attached image and messages about it appear softly ("Preparing" only
+   when preparing takes long enough to notice), and the enlarged view opens from
+   the page and closes back down instead of vanishing. Nothing changes at rest. */
+.support-image-draft,.support-image-error,.support-image-storage-hint,.support-image-unavailable { animation:kr-fade-in var(--motion-base) var(--ease-out); }
+.support-image-preparing { animation:kr-fade-in var(--motion-base) var(--ease-out) 150ms backwards; }
+.support-image-dialog[open] .support-image-viewer { animation:kr-dialog-in var(--motion-slow) var(--ease-out); }
+.support-image-dialog[open]::backdrop { animation:kr-fade-in var(--motion-slow) var(--ease-out); }
+.support-image-dialog[data-closing] { pointer-events:none; }
+.support-image-dialog[data-closing] .support-image-viewer { animation:kr-dialog-out var(--motion-fast) var(--ease-in) forwards; }
+.support-image-dialog[data-closing]::backdrop { animation:kr-fade-out var(--motion-fast) var(--ease-in) forwards; }

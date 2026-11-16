@@ -14,5 +14,18 @@
 .chat-inspector-detail h2 { font-size: 20px; margin: 0 0 10px; overflow-wrap: anywhere; }
 .chat-inspector-detail header p { color: var(--muted-foreground); font-size: 13px; line-height: 1.6; margin: 4px 0; overflow-wrap: anywhere; }
 .chat-inspector-detail header button { flex: none; }
+/* Motion: one highlight glides to the selected chat (it exists only while one
+   is selected, so it fades in place when it first appears), and a transcript
+   fades in when it opens. At rest this looks exactly as before. */
+.chat-inspector-list { position: relative; }
+.chat-inspector-list > button:not(.button) { position: relative; z-index: 1; transition: background-color var(--motion-fast) var(--ease-standard); }
+.chat-inspector-list::before { content: none; position: absolute; top: 0; left: 0; width: var(--indicator-width, 0); height: var(--indicator-height, 0); translate: var(--indicator-x, 0) var(--indicator-y, 0); border-radius: 7px; background: var(--muted); pointer-events: none; }
+.chat-inspector-list[data-indicator=shown]::before { content: ''; }
+.chat-inspector-list[data-indicator=shown] > button.is-selected { background: transparent; }
+.chat-inspector-list[data-indicator-ready]::before { transition: translate var(--motion-slow) var(--ease-out), width var(--motion-slow) var(--ease-out), height var(--motion-slow) var(--ease-out), opacity var(--motion-base) var(--ease-standard); }
+@starting-style { .chat-inspector-list[data-indicator-ready][data-indicator=shown]::before { opacity: 0; } }
+.chat-inspector-detail { animation: kr-fade-in var(--motion-base) var(--ease-out); }
+/* Less motion: the highlight jumps to the selected chat; fades stay. */
+@media (prefers-reduced-motion: reduce) { .chat-inspector-list[data-indicator-ready]::before { transition: opacity var(--motion-base) var(--ease-standard); } }
 @media (max-width: 1200px) { .chat-inspector-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); } .chat-inspector { grid-template-columns: 240px minmax(0, 1fr); gap: 20px; } }
 @media (max-width: 750px) { .chat-inspector-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); } .chat-inspector { grid-template-columns: minmax(0, 1fr); } .chat-inspector-list { max-height: 240px; } .chat-inspector-detail > header { flex-direction: column; } }

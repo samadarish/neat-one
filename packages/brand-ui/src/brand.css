@@ -20,6 +20,58 @@
 }
 .dark { --brand-button-text: #d9f5fc; }
 
+/* Motion, shared by the website and the console. Short, quiet movement that
+   settles without overshoot: nothing loops, glows or bounces. Things that open
+   arrive with --ease-out, things that leave go a little faster with --ease-in,
+   and things that move between two places use --ease-in-out. */
+:root {
+  --ease-out: cubic-bezier(.16, 1, .3, 1);
+  --ease-in: cubic-bezier(.55, 0, 1, .45);
+  --ease-in-out: cubic-bezier(.65, 0, .35, 1);
+  --ease-standard: cubic-bezier(.2, 0, 0, 1);
+  --motion-fast: 140ms;
+  --motion-base: 200ms;
+  --motion-slow: 280ms;
+  --motion-slower: 440ms;
+}
+
+@keyframes kr-fade-in { from { opacity: 0; } }
+@keyframes kr-fade-out { to { opacity: 0; } }
+/* Menus and popovers: a short drop from their trigger. */
+@keyframes kr-pop-in { from { opacity: 0; translate: 0 -4px; scale: .98; } }
+@keyframes kr-pop-out { to { opacity: 0; translate: 0 -3px; scale: .98; } }
+/* Page content and newly arrived items: a small rise into place. */
+@keyframes kr-rise-in { from { opacity: 0; translate: 0 6px; } }
+/* Dialogs. */
+@keyframes kr-dialog-in { from { opacity: 0; translate: 0 10px; scale: .985; } }
+@keyframes kr-dialog-out { to { opacity: 0; translate: 0 6px; scale: .985; } }
+/* Reduced motion means no movement, not no feedback: the same moments become plain fades. */
+@media (prefers-reduced-motion: reduce) {
+  @keyframes kr-pop-in { from { opacity: 0; } }
+  @keyframes kr-pop-out { to { opacity: 0; } }
+  @keyframes kr-rise-in { from { opacity: 0; } }
+  @keyframes kr-dialog-in { from { opacity: 0; } }
+  @keyframes kr-dialog-out { to { opacity: 0; } }
+}
+
+/* The theme switch cross-fades the whole page instead of flashing (see toggleBrowserTheme). */
+::view-transition-old(root),
+::view-transition-new(root) { animation-duration: var(--motion-slow); animation-timing-function: var(--ease-in-out); }
+
+/* The main button's tint deepens smoothly on hover and press. The three stops
+   are registered so the browser can interpolate them; the values match
+   --brand-button-fill, -hover and -active above exactly. */
+@property --brand-fill-a { syntax: '<percentage>'; inherits: false; initial-value: 20%; }
+@property --brand-fill-b { syntax: '<percentage>'; inherits: false; initial-value: 17%; }
+@property --brand-fill-c { syntax: '<percentage>'; inherits: false; initial-value: 24%; }
+.button-primary,.brand-cta,.docs-home-button-primary {
+  --brand-button-fill: linear-gradient(135deg, color-mix(in srgb, #53e1d2 var(--brand-fill-a, 20%), var(--brand-button-surface)), color-mix(in srgb, #38b6e8 var(--brand-fill-b, 17%), var(--brand-button-surface)) 52%, color-mix(in srgb, #3789ef var(--brand-fill-c, 24%), var(--brand-button-surface)));
+  --brand-button-fill-hover: var(--brand-button-fill);
+  --brand-button-fill-active: var(--brand-button-fill);
+}
+:is(.button-primary,.brand-cta,.docs-home-button-primary):hover:not(:disabled):not([aria-disabled="true"]) { --brand-fill-a: 32%; --brand-fill-b: 28%; --brand-fill-c: 36%; }
+:is(.button-primary,.brand-cta,.docs-home-button-primary):active:not(:disabled):not([aria-disabled="true"]) { --brand-fill-a: 42%; --brand-fill-b: 38%; --brand-fill-c: 46%; }
+
 .brand-wordmark,.brand-mark { display:inline-block; flex-shrink:0; background-position:center; background-repeat:no-repeat; background-size:contain; }
 .brand-wordmark,.light .brand-wordmark { aspect-ratio:360/136; background-image:url('/brand/kineticrouter/wordmark-light.png'); background-image:image-set(url('/brand/kineticrouter/wordmark-light.webp') type('image/webp'),url('/brand/kineticrouter/wordmark-light.png') type('image/png')); }
 .brand-mark,.light .brand-mark { aspect-ratio:1; background-image:url('/brand/kineticrouter/mark-light.png'); background-image:image-set(url('/brand/kineticrouter/mark-light.webp') type('image/webp'),url('/brand/kineticrouter/mark-light.png') type('image/png')); }
@@ -37,6 +89,10 @@
 .language-dropdown button { display:flex; align-items:center; justify-content:space-between; gap:12px; width:100%; min-height:48px; padding:10px 14px; border:0; border-radius:0; background:transparent; color:inherit; text-align:left; font:inherit; font-size:14px; line-height:1.5; cursor:pointer; }
 .language-dropdown button:hover,.language-dropdown button:focus { background:var(--muted,#242424); }
 .language-selected { color:var(--primary,#38b6e8); }
+.language-trigger { transition:background-color var(--motion-fast) var(--ease-standard),color var(--motion-fast) var(--ease-standard); }
+.language-dropdown { transform-origin:top right; animation:kr-pop-in var(--motion-base) var(--ease-out); }
+.language-dropdown[data-closing] { pointer-events:none; animation:kr-pop-out var(--motion-fast) var(--ease-in) forwards; }
+.language-dropdown button { transition:background-color var(--motion-fast) var(--ease-standard); }
 .language-status { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; border:0; }
 .language-error { position:absolute; top:calc(100% + 8px); right:0; z-index:100; width:260px; padding:12px; border:1px solid var(--border,#292929); background:var(--elevated,#121212); color:var(--foreground,#f5f5f5); font-size:13px; }
 .language-error button { color:var(--primary,#38b6e8); cursor:pointer; background:none; border:0; padding:4px; }

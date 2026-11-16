@@ -18,6 +18,7 @@ import { measureApiLatency } from '../lib/api-latency';
 import { CloudflareIcon } from './IntegrationIcons';
 import { CodexIcon } from './CodexIcon';
 import { Card } from './Ui';
+import { useSlidingIndicator } from '@kineticrouter/brand-ui';
 import { publicSiteHref } from '../lib/public-site';
 
 type CopyTarget = `endpoint-${IntegrationRouteId}` | 'example' | 'codex';
@@ -46,6 +47,8 @@ export function QuickIntegration() {
   const modelId = defaultProviderModel(providerId).id;
   const [routeId, setRouteId] = useState<IntegrationRouteId>('direct');
   const [language, setLanguage] = useState<Language>('python');
+  const languageTabs = useRef<HTMLDivElement>(null);
+  useSlidingIndicator(languageTabs, '[aria-selected=true]');
   const [copied, setCopied] = useState<CopyTarget | null>(null);
   const [copyError, setCopyError] = useState<CopyTarget | null>(null);
   const [pings, setPings] = useState<Record<IntegrationRouteId, PingState>>({ direct: { status: 'idle' }, cloudflare: { status: 'idle' } });
@@ -151,7 +154,7 @@ export function QuickIntegration() {
           <summary><span><TerminalSquare size={16} />Example Code</span><span className="example-summary-hint">{isAvailable ? 'Python, Node.js, and cURL' : 'Future reference only'}</span><ChevronDown size={16} /></summary>
           <div className="example-content">
             <div className="example-toolbar">
-              <div className="integration-tabs language-tabs" role="tablist" aria-label="Code language">
+              <div ref={languageTabs} className="integration-tabs language-tabs" role="tablist" aria-label="Code language">
                 {languages.map((id) => <button
                   key={id}
                   id={`language-tab-${id}`}

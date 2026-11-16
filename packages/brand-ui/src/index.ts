@@ -7,3 +7,4 @@ export { providerExtraPaths } from './ProviderPaths.js';
 export * from './CodexIcon.js';
 export * from './SocialIcon.js';
 export * from './LanguageSelector.js';
+export { prefersReducedMotion, trackIndicator, usePresence, useSlidingIndicator } from './motion.js';

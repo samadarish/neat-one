@@ -32,6 +32,9 @@ export function ApiKeysPage() {
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
   const [editor, setEditor] = useState<ApiKey | 'create' | null>(null);
+  // Each opening starts a fresh form; while closing, the same form stays mounted so the dialog can fade out.
+  const [editorSession, setEditorSession] = useState(0);
+  const openEditor = (value: ApiKey | 'create') => { setEditorSession(session => session + 1); setEditor(value); };
   const [deleteKey, setDeleteKey] = useState<ApiKey | null>(null);
   const [revealed, setRevealed] = useState<Set<string>>(new Set());
   // The list carries masked keys only. A secret is fetched for one key when it is
@@ -134,14 +137,14 @@ export function ApiKeysPage() {
   }
 
   return <>
-    <PageHeader title="API Keys" description="Create and manage keys that authenticate requests to kineticRouter." action={capabilities?.keyWrites && groups.isSuccess ? <Button disabled={noGroupsAvailable} onClick={() => { setNotice(''); setEditor('create'); }}><Plus size={16} /> Create API key</Button> : undefined} />
+    <PageHeader title="API Keys" description="Create and manage keys that authenticate requests to kineticRouter." action={capabilities?.keyWrites && groups.isSuccess ? <Button disabled={noGroupsAvailable} onClick={() => { setNotice(''); openEditor('create'); }}><Plus size={16} /> Create API key</Button> : undefined} />
     {!capabilities?.keyWrites && <div className="info-banner"><ShieldCheck size={17} /><div><strong>Read-only mode</strong><span>API key changes are temporarily unavailable.</span></div></div>}
     {capabilities?.keyWrites && groups.error && <div className="info-banner"><ShieldCheck size={17} /><div><strong>Groups unavailable</strong><span>Key creation and editing are paused to prevent an unintended group assignment.</span></div></div>}
     {capabilities?.keyWrites && noGroupsAvailable && <div className="info-banner"><ShieldCheck size={17} /><div><strong>No groups available</strong><span>Contact support to get access to a group before creating an API key.</span></div></div>}
     <Card className="toolbar-card"><div className="search-field"><Search size={15} /><input aria-label="Search API keys" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="Search key names…" /></div><select className="compact-select" aria-label="Filter by status" value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }}><option value="">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option><option value="quota_exhausted">Quota exhausted</option><option value="expired">Expired</option></select></Card>
     {(query.isFetching || resultsPending) && query.data && <p className="query-updating" role="status">Updating keys…{resultsPending ? ' Showing the previous results.' : ''}</p>}
     <Card className="table-card" aria-busy={query.isFetching || resultsPending}>
-      {query.isLoading ? <LoadingState label="Loading API keys" shape="table" /> : query.error ? <ErrorState error={query.error} retry={() => void query.refetch()} /> : !query.data?.items.length ? <EmptyState title="No API keys yet" description="Create a key to start making requests through api.kineticrouter.com/v1." action={capabilities?.keyWrites && groups.isSuccess ? <Button disabled={noGroupsAvailable} onClick={() => { setNotice(''); setEditor('create'); }}><Plus size={16} /> Create your first key</Button> : undefined} /> : <>
+      {query.isLoading ? <LoadingState label="Loading API keys" shape="table" /> : query.error ? <ErrorState error={query.error} retry={() => void query.refetch()} /> : !query.data?.items.length ? <EmptyState title="No API keys yet" description="Create a key to start making requests through api.kineticrouter.com/v1." action={capabilities?.keyWrites && groups.isSuccess ? <Button disabled={noGroupsAvailable} onClick={() => { setNotice(''); openEditor('create'); }}><Plus size={16} /> Create your first key</Button> : undefined} /> : <>
         <div className="data-table-wrap">
           <table className="data-table keys-table">
             <thead><tr><th>Name</th><th>API key</th><th>Group</th><th>Status</th><th>Quota</th><th>Last used</th><th aria-label="Actions" /></tr></thead>
@@ -152,7 +155,7 @@ export function ApiKeysPage() {
               <td><KeyQuota name={key.name} quota={key.quota} used={key.quotaUsed} /></td>
               <td>{formatDate(key.lastUsedAt, true)}</td>
               <td><div className="row-actions">{capabilities?.keyWrites && <RowActionsMenu label={`Actions for ${key.name}`} disabled={toggle.isPending || remove.isPending || resultsPending} items={[
-                { label: 'Edit key', disabled: !groups.isSuccess, onSelect: () => { setNotice(''); setEditor(key); } },
+                { label: 'Edit key', disabled: !groups.isSuccess, onSelect: () => { setNotice(''); openEditor(key); } },
                 { label: key.status === 'active' ? 'Disable key' : 'Enable key', disabled: key.status === 'expired' || key.status === 'quota_exhausted', onSelect: () => toggle.mutate(key) },
                 { label: 'Delete key', danger: true, onSelect: () => { setNotice(''); setDeleteKey(key); } },
               ]} />}</div></td>
@@ -162,7 +165,7 @@ export function ApiKeysPage() {
         <Pagination page={query.data.page} pages={query.data.pages} total={query.data.total} onPage={setPage} busy={resultsPending} />
       </>}
     </Card>
-    <KeyEditor key={editor === 'create' ? 'create' : editor?.id ?? 'closed'} open={Boolean(editor)} existing={editor === 'create' ? undefined : editor ?? undefined} groups={groups.data ?? []} canWrite={Boolean(capabilities?.keyWrites && groups.isSuccess)} onClose={() => setEditor(null)} onSaved={async () => { setEditor(null); setNotice(editor === 'create' ? 'API key created.' : 'API key updated.'); await refreshKeys(); }} />
+    <KeyEditor key={editorSession} open={Boolean(editor)} existing={editor === 'create' ? undefined : editor ?? undefined} groups={groups.data ?? []} canWrite={Boolean(capabilities?.keyWrites && groups.isSuccess)} onClose={() => setEditor(null)} onSaved={async () => { setEditor(null); setNotice(editor === 'create' ? 'API key created.' : 'API key updated.'); await refreshKeys(); }} />
     <ConfirmDialog open={Boolean(deleteKey)} title="Delete API key?" description={`“${deleteKey?.name ?? ''}” will stop working immediately. This cannot be undone.`} confirmLabel="Delete key" danger busy={remove.isPending} onCancel={() => setDeleteKey(null)} onConfirm={() => deleteKey && remove.mutate(deleteKey.id)} />
     {(notice || toggle.error || remove.error) && <div className="toast" role="status">{notice || (toggle.error instanceof Error ? toggle.error.message : '') || (remove.error instanceof Error ? remove.error.message : '')}</div>}
   </>;

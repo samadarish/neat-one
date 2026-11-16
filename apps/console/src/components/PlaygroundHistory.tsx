@@ -1,9 +1,11 @@
 import { memo, useCallback, useId, useRef, useState, type ReactNode } from 'react';
 import type { Conversation } from '@kineticrouter/portal-contract';
 import { ChevronDown, Plus } from 'lucide-react';
+import { useSlidingIndicator } from '@kineticrouter/brand-ui';
 import { Button } from './Ui';
 import { Modal } from './Modal';
 import { RowActionsMenu } from './RowActionsMenu';
+import { useArrivals } from '../lib/arrivals';
 import { usePlayground } from '../lib/playground-context';
 
 export function PlaygroundHistory({ onOpen, onNewChat, children }: { onOpen(id: string): void; onNewChat(): void; children?: ReactNode }) {
@@ -15,6 +17,10 @@ export function PlaygroundHistory({ onOpen, onNewChat, children }: { onOpen(id: 
   const historyId = useId();
   const newButton = useRef<HTMLDivElement>(null);
   const chatsButton = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  // The selected chat is marked by one highlight that glides between rows, and chats that appear later fade in.
+  useSlidingIndicator(list, '.is-selected');
+  useArrivals(list, 'data-chat-id', { ready: !state.listLoading, version: state.conversations });
   const openChat = useCallback((id: string) => {
     onOpen(id); setExpanded(false);
     requestAnimationFrame(() => { if (chatsButton.current?.offsetParent) chatsButton.current.focus({ preventScroll: true }); });
@@ -43,7 +49,7 @@ export function PlaygroundHistory({ onOpen, onNewChat, children }: { onOpen(id: 
     <div id={historyId} className={`playground-sidebar-body${expanded ? ' is-open' : ''}`}>
     <nav className="playground-history" aria-label="Saved chats">
       <div className="playground-history-heading"><h2>Your chats</h2><button className="playground-text-button" type="button" disabled={state.listLoading} onClick={() => void store.refreshList()}>Refresh</button></div>
-      <div className="playground-history-list">
+      <div ref={list} className="playground-history-list">
         <SavedChatRows conversations={state.conversations} selectedId={state.chatId} onOpen={openChat} onRemove={requestRemoval} />
         {!state.conversations.length && !state.listError && <p className="playground-notice">{state.listLoading ? 'Loading chats…' : 'Your chats will appear here.'}</p>}
       </div>
@@ -66,7 +72,7 @@ export function PlaygroundHistory({ onOpen, onNewChat, children }: { onOpen(id: 
 const SavedChatRows = memo(function SavedChatRows({ conversations, selectedId, onOpen, onRemove }: {
   conversations: Conversation[]; selectedId: string; onOpen(id: string): void; onRemove(id: string): void;
 }) {
-  return conversations.map(chat => <div key={chat.id} className={`playground-history-row ${chat.id === selectedId ? 'is-selected' : ''}`}>
+  return conversations.map(chat => <div key={chat.id} className={`playground-history-row ${chat.id === selectedId ? 'is-selected' : ''}`} data-chat-id={chat.id}>
     <button type="button" className="playground-history-open" aria-current={chat.id === selectedId ? 'page' : undefined} title={chat.title} onClick={() => onOpen(chat.id)}><span translate="no">{chat.title}</span><small>{chat.active ? 'Responding' : new Date(chat.updatedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</small></button>
     <RowActionsMenu label={`Actions for ${chat.title}`} items={[{ label: 'Delete', danger: true, onSelect: () => onRemove(chat.id) }]} />
   </div>);

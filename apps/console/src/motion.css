@@ -1,0 +1,250 @@
+/* Console motion.
+   Movement only happens on change: pages settle in, menus and dialogs open from
+   where they came from and close instead of vanishing, the active page and tab
+   are marked by one highlight that glides, and figures glide to new values.
+   At rest every surface looks exactly as it does without this file. Curves and
+   durations are the shared ones in brand.css (--ease-*, --motion-*). The
+   reduced-motion rules in styles.css switch all of it off. */
+
+/* ---------- Pages ---------------------------------------------------------- */
+
+/* The page fades in as a whole (opacity only, so dialogs and toasts fixed inside
+   it never move), and its blocks rise a few pixels one after another. Blocks
+   that arrive later, such as content replacing its loading placeholder or a
+   notice, settle in the same way. */
+.content { animation:kr-fade-in var(--motion-base) var(--ease-out); }
+.content:not(.content-playground) > :not(.overview-page):not(.modal-layer):not(.toast):not(.route-loading),
+.overview-page > :not(.overview-kpi-grid),
+.overview-kpi-grid > * { animation:kr-rise-in var(--motion-slow) var(--ease-out) var(--enter-delay,0ms) backwards; }
+/* Each block starts a little after the one before it. Only the blocks above use
+   --enter-delay, so dialogs and toasts placed among them are never held back. */
+.content > :nth-child(2),.overview-page > :nth-child(2) { --enter-delay:40ms; }
+.content > :nth-child(3),.overview-page > :nth-child(3) { --enter-delay:80ms; }
+.content > :nth-child(4),.overview-page > :nth-child(4) { --enter-delay:120ms; }
+.content > :nth-child(5),.overview-page > :nth-child(5) { --enter-delay:160ms; }
+.content > :nth-child(n+6),.overview-page > :nth-child(n+6) { --enter-delay:200ms; }
+.overview-kpi-grid > :nth-child(1) { --enter-delay:60ms; }
+.overview-kpi-grid > :nth-child(2) { --enter-delay:90ms; }
+.overview-kpi-grid > :nth-child(3) { --enter-delay:120ms; }
+.overview-kpi-grid > :nth-child(4) { --enter-delay:150ms; }
+.overview-kpi-grid > :nth-child(5) { --enter-delay:180ms; }
+.overview-kpi-grid > :nth-child(6) { --enter-delay:210ms; }
+.overview-kpi-grid > :nth-child(7) { --enter-delay:240ms; }
+.overview-kpi-grid > :nth-child(n+8) { --enter-delay:270ms; }
+
+/* Waiting states hold back for a moment, so a quick load never flashes a
+   spinner or placeholder before the real content. */
+.route-loading .state-panel,.app-loading > * { animation:kr-fade-in var(--motion-base) var(--ease-out) 180ms backwards; }
+.loading-skeleton { animation:kr-fade-in var(--motion-base) var(--ease-out) 90ms backwards; }
+
+/* Sign-in and sign-up. */
+.auth-panel { animation:kr-rise-in var(--motion-slow) var(--ease-out) backwards; }
+
+/* ---------- Sidebar and top bar ------------------------------------------- */
+
+.sidebar { transition:width var(--motion-base) var(--ease-out),transform var(--motion-slow) var(--ease-out); }
+.portal-main { transition:width var(--motion-base) var(--ease-out),margin-left var(--motion-base) var(--ease-out); }
+.nav-link,.console-topnav-link,.support-header-link,.account-trigger,.icon-button,.docs-link,.personal-account,.account-dropdown button,.row-actions-menu > button,.secret-cell button,.row-actions button {
+  transition:background-color var(--motion-fast) var(--ease-standard),border-color var(--motion-fast) var(--ease-standard),color var(--motion-fast) var(--ease-standard),scale var(--motion-fast) var(--ease-standard);
+}
+.nav-link svg { transition:color var(--motion-base) var(--ease-standard); }
+.personal-account-chevron { transition:color var(--motion-fast) var(--ease-standard),translate var(--motion-base) var(--ease-out); }
+.personal-account:hover .personal-account-chevron { translate:2px 0; }
+
+/* Collapsing the sidebar (wider screens; on a phone it is a drawer): the
+   sidebar narrows while labels fade and icons drift a few pixels to the centre,
+   instead of everything re-laying out at once. Collapsed, it looks exactly as before. */
+@media (min-width:761px) {
+  .sidebar-brand { overflow:hidden; }
+  .sidebar-home-link { position:relative; width:119px; overflow:hidden; transition:width var(--motion-base) var(--ease-out); }
+  .sidebar-wordmark { transition:opacity var(--motion-fast) var(--ease-standard) 60ms; }
+  .sidebar-brand-mark { display:inline-block; position:absolute; top:0; bottom:0; left:3px; height:31px; margin-block:auto; opacity:0; transition:opacity var(--motion-base) var(--ease-standard); }
+  .sidebar-collapsed .sidebar-brand { justify-content:flex-start; padding-inline:17px; }
+  .sidebar-collapsed .sidebar-home-link { width:38px; }
+  .sidebar-collapsed .sidebar-wordmark { display:inline-block; opacity:0; transition-delay:0s; }
+  .sidebar-collapsed .sidebar-brand-mark { display:inline-block; opacity:1; }
+
+  .personal-account { transition:background-color var(--motion-fast) var(--ease-standard),border-color var(--motion-fast) var(--ease-standard),margin var(--motion-base) var(--ease-out),padding var(--motion-base) var(--ease-out),min-height var(--motion-base) var(--ease-out); }
+  .personal-account-copy { transition:opacity var(--motion-fast) var(--ease-standard) 60ms; }
+  .personal-account-chevron { transition:color var(--motion-fast) var(--ease-standard),translate var(--motion-base) var(--ease-out),opacity var(--motion-fast) var(--ease-standard) 60ms; }
+  .sidebar-collapsed .personal-account { width:auto; min-height:44px; justify-content:flex-start; margin:12px 13.5px 4px; padding:0 5px; }
+  .sidebar-collapsed .personal-account-copy { display:flex; opacity:0; transition-delay:0s; }
+  .sidebar-collapsed .personal-account-chevron { display:block; opacity:0; transition-delay:0s; }
+
+  .sidebar-nav,.sidebar-bottom { transition:padding var(--motion-base) var(--ease-out); }
+  .sidebar-collapsed .sidebar-nav,.sidebar-collapsed .sidebar-bottom { padding-inline:13.5px; }
+  .nav-link { overflow:hidden; white-space:nowrap; transition:background-color var(--motion-fast) var(--ease-standard),color var(--motion-fast) var(--ease-standard),scale var(--motion-fast) var(--ease-standard),padding var(--motion-base) var(--ease-out),margin var(--motion-base) var(--ease-out); }
+  .nav-link > svg { flex:none; }
+  .nav-link > span,.nav-link-external { transition:opacity var(--motion-fast) var(--ease-standard) 60ms; }
+  .sidebar-collapsed .nav-link { width:100%; justify-content:flex-start; margin:3px 0; padding:0 13.5px; }
+  .sidebar-collapsed .nav-link span { display:inline; opacity:0; transition-delay:0s; }
+  .sidebar-collapsed .nav-link-external { display:block; opacity:0; transition-delay:0s; }
+  .nav-eyebrow { max-height:24px; overflow:hidden; white-space:nowrap; transition:max-height var(--motion-base) var(--ease-out),margin var(--motion-base) var(--ease-out),opacity var(--motion-fast) var(--ease-standard) 60ms; }
+  .sidebar-collapsed .nav-eyebrow { display:block; max-height:0; margin-bottom:0; opacity:0; transition-delay:0s; }
+}
+
+/* The active page: one highlight that glides between links. Until the console
+   has measured it (and when nothing is active) each link keeps its own style. */
+.sidebar-nav { position:relative; }
+.sidebar-nav > .nav-link { position:relative; z-index:1; }
+.sidebar-nav::before { content:''; position:absolute; top:0; left:0; width:var(--indicator-width,0); height:var(--indicator-height,0); translate:var(--indicator-x,0) var(--indicator-y,0); border-radius:8px; background:var(--muted); opacity:0; pointer-events:none; }
+.sidebar-nav[data-indicator=shown]::before { opacity:1; }
+.sidebar-nav[data-indicator=shown] > .nav-link.active { background:transparent; }
+.sidebar-nav[data-indicator-ready]::before { transition:translate var(--motion-slow) var(--ease-out),width var(--motion-slow) var(--ease-out),height var(--motion-slow) var(--ease-out),opacity var(--motion-fast) var(--ease-standard); }
+/* While the sidebar itself is resizing the highlight tracks the link exactly. */
+.portal-frame[data-sidebar-moving] .sidebar-nav::before { transition:none; }
+
+.console-topnav { position:relative; }
+.console-topnav::after { content:''; position:absolute; bottom:-.5px; left:0; width:calc(var(--indicator-width,20px) - 20px); height:2px; translate:calc(var(--indicator-x,0px) + 10px) 0; border-radius:99px 99px 0 0; background:var(--primary); opacity:0; pointer-events:none; }
+.console-topnav[data-indicator=shown]::after { opacity:1; }
+.console-topnav[data-indicator=shown] .console-topnav-link.active:after { opacity:0; }
+.console-topnav[data-indicator-ready]::after { transition:translate var(--motion-slow) var(--ease-out),width var(--motion-slow) var(--ease-out),opacity var(--motion-base) var(--ease-standard); }
+
+/* Menus open from their trigger and close instead of vanishing. */
+.account-dropdown { transform-origin:top right; animation:kr-pop-in var(--motion-base) var(--ease-out); }
+.account-dropdown[data-closing] { pointer-events:none; animation:kr-pop-out var(--motion-fast) var(--ease-in) forwards; }
+.account-trigger > svg:last-child,.integration-model-trigger > svg:last-child,.key-group-chevron { transition:rotate var(--motion-base) var(--ease-out); }
+.account-trigger[aria-expanded=true] > svg:last-child,.integration-model-trigger[aria-expanded=true] > svg:last-child,.key-group-trigger[aria-expanded=true] .key-group-chevron { rotate:180deg; }
+
+/* The phone drawer: the sidebar slides (styles.css), the shade behind it fades. */
+.sidebar-scrim { animation:kr-fade-in var(--motion-slow) var(--ease-out); }
+.sidebar-scrim[data-closing] { pointer-events:none; animation:kr-fade-out var(--motion-base) var(--ease-in) forwards; }
+
+/* An unread count arrives softly. */
+.support-header-badge { animation:kr-pop-in var(--motion-base) var(--ease-out); }
+
+/* ---------- Buttons and controls ------------------------------------------ */
+
+.button { transition:background-color var(--motion-fast) var(--ease-standard),border-color var(--motion-fast) var(--ease-standard),color var(--motion-fast) var(--ease-standard),filter var(--motion-fast) var(--ease-standard),scale var(--motion-fast) var(--ease-standard),--brand-fill-a var(--motion-base) var(--ease-standard),--brand-fill-b var(--motion-base) var(--ease-standard),--brand-fill-c var(--motion-base) var(--ease-standard); }
+/* A press answers at once with a slight give; nothing lifts or bounces. */
+.button:active:not(:disabled),.google-button:active:not(:disabled),.copy-button:active:not(:disabled),.copy-code-button:active:not(:disabled),.codex-actions button:active,.integration-guide-link:active,.expiration-presets button:active { scale:.98; }
+.icon-button:active:not(:disabled),.secret-cell button:active,.row-actions button:active:not(:disabled) { scale:.94; }
+.google-button,.copy-button,.copy-code-button,.codex-actions button,.integration-guide-link,.expiration-presets button,.integration-tabs button,.usage-preset-grid button,.metric-toggle button,.analytics-tabs button,.key-group-option,.integration-model-option,.integration-model-trigger,.key-group-trigger,.usage-range-trigger,.compact-select,.search-field,.integration-guide-list a {
+  transition:background-color var(--motion-fast) var(--ease-standard),border-color var(--motion-fast) var(--ease-standard),color var(--motion-fast) var(--ease-standard),box-shadow var(--motion-fast) var(--ease-standard),filter var(--motion-fast) var(--ease-standard),scale var(--motion-fast) var(--ease-standard);
+}
+.search-field:focus-within { border-color:var(--primary); box-shadow:0 0 0 3px var(--brand-soft); }
+
+/* Copied: the check mark settles in where the copy icon was. */
+@keyframes kr-check-in { from { opacity:0; scale:.7; } }
+:is(.copy-button,.copy-code-button,.codex-actions button,.secret-cell button) .lucide-check { animation:kr-check-in var(--motion-base) var(--ease-out); }
+
+/* The on/off switch slides with the same settle as everything else. */
+.key-switch { transition:background-color var(--motion-base) var(--ease-standard),box-shadow var(--motion-base) var(--ease-standard); }
+.key-switch span { transition:transform var(--motion-base) var(--ease-out),background-color var(--motion-base) var(--ease-standard); }
+
+/* Rows respond to the pointer without delay but without a hard cut. */
+.data-table tbody tr,.distribution-table tbody tr { transition:background-color var(--motion-fast) var(--ease-standard); }
+/* New rows (another page of keys or usage) fade in. */
+.keys-table tbody tr,.usage-table tbody tr { animation:kr-fade-in var(--motion-base) var(--ease-out); }
+
+/* ---------- Tabs and segmented controls ----------------------------------- */
+
+.language-tabs,.metric-toggle,.analytics-tabs,.metrics-main-tabs { position:relative; }
+.language-tabs > button,.metric-toggle > button,.analytics-tabs > button,.metrics-main-tabs > button { position:relative; z-index:1; }
+.language-tabs::before,.metric-toggle::before,.analytics-tabs::before,.metrics-main-tabs::after {
+  content:''; position:absolute; top:0; left:0; box-sizing:border-box; width:var(--indicator-width,0); height:var(--indicator-height,0); translate:var(--indicator-x,0) var(--indicator-y,0); opacity:0; pointer-events:none;
+}
+:is(.language-tabs,.metric-toggle,.analytics-tabs)[data-indicator=shown]::before,.metrics-main-tabs[data-indicator=shown]::after { opacity:1; }
+:is(.language-tabs,.metric-toggle,.analytics-tabs)[data-indicator-ready]::before,.metrics-main-tabs[data-indicator-ready]::after,.language-tabs[data-indicator-ready]::after {
+  transition:translate var(--motion-slow) var(--ease-out),width var(--motion-slow) var(--ease-out),height var(--motion-slow) var(--ease-out),opacity var(--motion-fast) var(--ease-standard);
+}
+/* Code language tabs: a raised tab (no border: these tabs have none) with a thin brand line under its label. */
+.language-tabs::before { border-radius:6px; background:var(--elevated); }
+.language-tabs::after { content:''; position:absolute; top:0; left:0; z-index:2; width:calc(var(--indicator-width,16px) - 16px); height:1px; translate:calc(var(--indicator-x,0px) + 8px) calc(var(--indicator-y,0px) + var(--indicator-height,0px) - 3px); border-radius:99px; background:var(--primary); opacity:0; pointer-events:none; }
+.language-tabs[data-indicator=shown]::after { opacity:1; }
+.language-tabs[data-indicator=shown] > button[aria-selected=true] { border-color:transparent; background:transparent; }
+.language-tabs[data-indicator=shown] > button[aria-selected=true]::after { opacity:0; }
+/* Tokens / Billed cost. */
+.metric-toggle::before { border-radius:6px; background:var(--elevated); box-shadow:0 1px 4px rgba(0,0,0,.11); }
+.metric-toggle[data-indicator=shown] > button.active { background:transparent; box-shadow:none; }
+/* Analytics reports. */
+.analytics-tabs::before { border:1px solid var(--brand-border); border-radius:9px; background:var(--brand-soft); }
+.analytics-tabs[data-indicator=shown] > button[aria-selected=true] { border-color:transparent; background:transparent; }
+/* Metrics views: an underline. */
+.metrics-main-tabs::after { top:auto; bottom:0; height:2px; translate:var(--indicator-x,0) 0; background:#38b6e8; }
+.metrics-main-tabs[data-indicator=shown] > button[aria-selected=true] { border-bottom-color:transparent; }
+.metrics-main-tabs > button { transition:color var(--motion-fast) var(--ease-standard); }
+
+/* ---------- Menus, pickers and popovers ----------------------------------- */
+
+.row-actions-menu { transform-origin:top right; animation:kr-pop-in var(--motion-base) var(--ease-out); }
+.row-actions-menu[data-above] { transform-origin:bottom right; }
+.row-actions-menu[data-closing] { pointer-events:none; animation:kr-pop-out var(--motion-fast) var(--ease-in) forwards; }
+.integration-model-menu { transform-origin:top center; animation:kr-pop-in var(--motion-base) var(--ease-out); }
+.integration-model-menu[data-closing] { pointer-events:none; animation:kr-pop-out var(--motion-fast) var(--ease-in) forwards; }
+.key-group-menu { transform-origin:top center; animation:kr-pop-in var(--motion-base) var(--ease-out); }
+.key-group-menu[data-above=true] { transform-origin:bottom center; }
+.usage-range-panel { transform-origin:top left; animation:kr-pop-in var(--motion-base) var(--ease-out); }
+.usage-range-panel[data-closing] { pointer-events:none; animation:kr-pop-out var(--motion-fast) var(--ease-in) forwards; }
+.usage-range-trigger svg:last-child { transition:transform var(--motion-base) var(--ease-out); }
+@media (max-width:640px) {
+  /* On a phone the range picker is a sheet from the bottom of the screen. */
+  @keyframes kr-sheet-in { from { opacity:0; translate:0 16px; } }
+  @keyframes kr-sheet-out { to { opacity:0; translate:0 12px; } }
+  .usage-range-panel { animation:kr-sheet-in var(--motion-slow) var(--ease-out); }
+  .usage-range-panel[data-closing] { animation:kr-sheet-out var(--motion-fast) var(--ease-in) forwards; }
+  .usage-range-backdrop { animation:kr-fade-in var(--motion-slow) var(--ease-out); }
+  .usage-range-backdrop[data-closing] { pointer-events:none; animation:kr-fade-out var(--motion-fast) var(--ease-in) forwards; }
+}
+
+/* Disclosures ("Example Code", "Codex config", data tables) open smoothly where
+   the browser can animate to the content's height; elsewhere the content fades in. */
+details[open] > :not(summary) { animation:kr-fade-in var(--motion-slow) var(--ease-out); }
+@supports (interpolate-size:allow-keywords) {
+  :is(.example-disclosure,.codex-config-disclosure,.analytics-data-disclosure,.playground-admin-advanced) { interpolate-size:allow-keywords; }
+  :is(.example-disclosure,.codex-config-disclosure,.analytics-data-disclosure,.playground-admin-advanced)::details-content { block-size:0; overflow-y:clip; transition:block-size var(--motion-slow) var(--ease-out),content-visibility var(--motion-slow) allow-discrete; }
+  /* Clipped only while it moves, so focus rings inside an open disclosure are drawn whole. */
+  :is(.example-disclosure,.codex-config-disclosure,.analytics-data-disclosure,.playground-admin-advanced)[open]::details-content { block-size:auto; overflow-y:visible; transition:block-size var(--motion-slow) var(--ease-out),content-visibility var(--motion-slow) allow-discrete,overflow-y 0s var(--motion-slow) allow-discrete; }
+}
+.example-disclosure > summary > svg,.codex-config-disclosure > summary > svg { transition:transform var(--motion-base) var(--ease-out); }
+.example-disclosure > summary,.codex-config-disclosure > summary,.analytics-data-disclosure summary { transition:color var(--motion-fast) var(--ease-standard); }
+.example-disclosure > summary:hover > span:first-child,.codex-config-disclosure > summary:hover { color:var(--foreground); }
+
+/* ---------- Dialogs and notices ------------------------------------------- */
+
+.modal-backdrop,.live-backdrop { animation:kr-fade-in var(--motion-base) var(--ease-out); }
+.modal { animation:kr-dialog-in var(--motion-slow) var(--ease-out); }
+.modal-layer[data-closing] { pointer-events:none; }
+.modal-layer[data-closing] .modal-backdrop { animation:kr-fade-out var(--motion-fast) var(--ease-in) forwards; }
+.modal-layer[data-closing] .modal { animation:kr-dialog-out var(--motion-fast) var(--ease-in) forwards; }
+
+.toast,.support-message-toast { animation:kr-rise-in var(--motion-slow) var(--ease-out); }
+.support-message-toast[data-closing] { pointer-events:none; animation:kr-fade-out var(--motion-fast) var(--ease-in) forwards; }
+/* Inline notices, errors and confirmations appear softly instead of popping in. */
+.info-banner,.form-error,.redeem-success,.analytics-notice,.metrics-notice,.auth-message,.account-menu-error,.query-updating,.integration-availability-warning,.website-settings-error,.website-settings-success { animation:kr-fade-in var(--motion-base) var(--ease-out); }
+
+/* ---------- Data -------------------------------------------------------- */
+
+/* Bars grow from their start the first time they are drawn and glide when the value changes. */
+.progress i,.quota-progress > span,.analytics-bar i { transform-origin:left center; transition:width var(--motion-slower) var(--ease-out),scale var(--motion-slower) var(--ease-out),background-color var(--motion-base) var(--ease-standard); }
+@starting-style { .progress i,.quota-progress > span,.analytics-bar i { scale:0 1; } }
+
+/* Charts draw in from the left once, when their lines first appear. */
+@keyframes kr-chart-reveal { from { clip-path:inset(0 100% 0 0); } to { clip-path:inset(0 0 0 0); } }
+:is(.usage-chart,.token-trend-chart,.analytics-chart,.metrics-chart) :is(.recharts-area,.recharts-line) { animation:kr-chart-reveal 640ms var(--ease-out); }
+@keyframes kr-chart-grow { from { opacity:0; scale:.94; } }
+:is(.distribution-chart,.metrics-donut) .recharts-pie { transform-origin:center; transform-box:fill-box; animation:kr-chart-grow var(--motion-slower) var(--ease-out); }
+
+/* ---------- Reduced motion ---------------------------------------------- */
+
+/* For readers who ask for less motion (it is also what browsers report when
+   Windows "Animation effects" is off): nothing slides, grows, rotates or glides;
+   a pressed button still gives slightly, which is feedback rather than motion.
+   The shared keyframes become plain fades (brand.css) and colours still change
+   smoothly, so the console stays calm without feeling abrupt. */
+@media (prefers-reduced-motion:reduce) {
+  .sidebar,.portal-main,.sidebar-home-link,.personal-account,.sidebar-nav,.sidebar-bottom,.nav-link,.nav-eyebrow { transition-property:background-color,border-color,color,opacity; }
+  .personal-account-chevron { transition-property:color,opacity; }
+  .personal-account:hover .personal-account-chevron { translate:none; }
+  .sidebar-nav[data-indicator-ready]::before,.console-topnav[data-indicator-ready]::after,:is(.language-tabs,.metric-toggle,.analytics-tabs)[data-indicator-ready]::before,.metrics-main-tabs[data-indicator-ready]::after,.language-tabs[data-indicator-ready]::after { transition-property:opacity; }
+  .account-trigger > svg:last-child,.integration-model-trigger > svg:last-child,.key-group-chevron,.usage-range-trigger svg:last-child,.example-disclosure > summary > svg,.codex-config-disclosure > summary > svg { transition:none; }
+  .key-switch span { transition:background-color var(--motion-base) var(--ease-standard); }
+  .progress i,.quota-progress > span,.analytics-bar i { transition:background-color var(--motion-base) var(--ease-standard); }
+  @starting-style { .progress i,.quota-progress > span,.analytics-bar i { scale:none; } }
+  @keyframes kr-check-in { from { opacity:0; } }
+  @keyframes kr-chart-reveal { from { opacity:0; } }
+  @keyframes kr-chart-grow { from { opacity:0; } }
+  @keyframes kr-sheet-in { from { opacity:0; } }
+  @keyframes kr-sheet-out { to { opacity:0; } }
+  :is(.example-disclosure,.codex-config-disclosure,.analytics-data-disclosure,.playground-admin-advanced)::details-content,:is(.example-disclosure,.codex-config-disclosure,.analytics-data-disclosure,.playground-admin-advanced)[open]::details-content { transition:none; }
+}

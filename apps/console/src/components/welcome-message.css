@@ -3,3 +3,5 @@
 .support-welcome-socials a:hover { text-decoration:underline; text-underline-offset:3px; }
 .support-welcome-socials a:focus-visible { outline:2px solid var(--primary); outline-offset:3px; border-radius:3px; }
 .support-welcome-socials svg { flex:none; }
+/* The social links arrive after the message; they fade in rather than pop. */
+.support-welcome-socials { animation:kr-fade-in var(--motion-base) var(--ease-out); }

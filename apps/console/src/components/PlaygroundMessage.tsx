@@ -62,7 +62,8 @@ export const PlaygroundMessage = memo(function PlaygroundMessage({ message, user
     catch { setCopyError(true); }
   }
   const usage = message.usage && <p className="playground-message-meta">{message.usage.inputTokens.toLocaleString()} input · {message.usage.outputTokens.toLocaleString()} output · {message.usage.totalTokens.toLocaleString()} total tokens</p>;
-  return <article className={`playground-message playground-message-${message.role}`} data-message-id={message.id}>
+  // While a reply is still arriving, each new block of it fades in (see playground.css).
+  return <article className={`playground-message playground-message-${message.role}`} data-message-id={message.id} data-streaming={(message.role === 'assistant' && !message.state) || undefined}>
     <div className="playground-message-heading"><strong>{message.role === 'user' ? userLabel : message.model ?? 'Model'}</strong>
       {message.role === 'assistant' && message.content && <button type="button" onClick={() => void copy()} aria-label={copied ? 'Response copied' : 'Copy response'}>{copied ? <Check size={14} /> : <Copy size={14} />}</button>}
     </div>

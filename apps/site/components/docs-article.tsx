@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { usePublicSession } from './use-public-session';
 import { useTranslations } from '@kineticrouter/i18n/react';
 import { localizeHtml } from '@kineticrouter/i18n';
+import { attachIndicator } from './motion';
 
 function selectTab(root: HTMLElement, tab: HTMLElement, focus = false) {
   const tabList = tab.closest<HTMLElement>('[role="tablist"]');
@@ -21,6 +22,8 @@ function selectTab(root: HTMLElement, tab: HTMLElement, focus = false) {
     const panelId = item.getAttribute('aria-controls');
     const panel = panelId ? root.querySelector<HTMLElement>(`#${CSS.escape(panelId)}`) : null;
     if (panel) {
+      // A panel the reader switches to fades in; the first one shown does not.
+      if (focus) panel.toggleAttribute('data-tab-enter', selected);
       panel.hidden = !selected;
       panel.style.display = selected ? '' : 'none';
       panel.toggleAttribute('data-selected', selected);
@@ -34,6 +37,9 @@ function selectTab(root: HTMLElement, tab: HTMLElement, focus = false) {
 export function DocsArticle({ html }: { html: string }) {
   const { text: translate } = useTranslations();
   const renderedHtml = useMemo(() => localizeHtml(html, {}), [html]);
+  // React 19 rewrites innerHTML whenever this object changes, which would undo
+  // the selected tabs, copy confirmations and tab indicators on every re-render.
+  const articleHtml = useMemo(() => ({ __html: renderedHtml }), [renderedHtml]);
   const { playgroundEnabled } = usePublicSession();
   const rootRef = useRef<HTMLDivElement>(null);
   const [copyStatus, setCopyStatus] = useState('');
@@ -51,6 +57,7 @@ export function DocsArticle({ html }: { html: string }) {
         ?? tabList.querySelector<HTMLElement>('[role="tab"]');
       if (selected) selectTab(root, selected);
     }
+    const indicators = [...root.querySelectorAll<HTMLElement>('[role="tablist"]')].map(tabList => attachIndicator(tabList, '[role="tab"][aria-selected="true"]', 'docs-tab-indicator'));
 
     function handleClick(event: MouseEvent) {
       const target = event.target as Element | null;
@@ -90,9 +97,11 @@ export function DocsArticle({ html }: { html: string }) {
         const originalTitle = button.title;
         button.title = translate('Copied');
         button.setAttribute('aria-label', translate('Copied'));
+        button.toggleAttribute('data-copied', true);
         const timer = setTimeout(() => {
           button.title = originalTitle;
           button.setAttribute('aria-label', translate('Copy code'));
+          button.removeAttribute('data-copied');
           setCopyStatus('');
           timers.delete(timer);
         }, 1200);
@@ -126,10 +135,11 @@ export function DocsArticle({ html }: { html: string }) {
     return () => {
       active = false;
       timers.forEach(clearTimeout);
+      indicators.forEach(detach => detach());
       root.removeEventListener('click', handleClick);
       root.removeEventListener('keydown', handleKeyDown);
     };
   }, [renderedHtml, router, translate]);
 
-  return <><div ref={rootRef} className="clear-both docs-article" data-playground-enabled={playgroundEnabled} dangerouslySetInnerHTML={{ __html: renderedHtml }} /><p className="docs-copy-status" role="status">{copyStatus}</p></>;
+  return <><div ref={rootRef} className="clear-both docs-article" data-playground-enabled={playgroundEnabled} dangerouslySetInnerHTML={articleHtml} /><p className="docs-copy-status" role="status">{copyStatus}</p></>;
 }

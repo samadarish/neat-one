@@ -7,7 +7,7 @@ import { ProviderLogo } from './provider-logo';
 
 export function ModelCard({ model }: { model: CatalogModel }) {
   return (
-    <SiteLink href={`/models/${model.provider}/${model.slug}`} className="surface group flex min-h-[250px] flex-col p-5 transition duration-200 hover:border-primary/50">
+    <SiteLink href={`/models/${model.provider}/${model.slug}`} className="surface site-card group flex min-h-[250px] flex-col p-5 transition duration-200 hover:border-primary/50">
       <div className="flex items-start gap-3">
         <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg border border-border bg-muted/50"><ProviderLogo provider={model.provider} className="h-6 w-6" /></span>
         <div className="min-w-0"><h2 className="line-clamp-2 text-[15px] font-semibold leading-5">{model.name}</h2><p className="mt-1 truncate font-mono text-xs text-muted-foreground">{model.id}</p></div>

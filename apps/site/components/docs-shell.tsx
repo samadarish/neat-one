@@ -7,6 +7,7 @@ import { docsNavigation } from '@/data/docs-navigation';
 import { DocsNavigation } from './docs-navigation';
 import { siteConfig } from '@/data/site-config';
 import { SiteTheme } from './site-theme';
+import { RouteMain } from './motion';
 
 export function DocsShell({ route, presentation, text, status }: { route: string; presentation: DocsPresentation; text: string; status: DocumentationStatus }) {
   const isDocsHome = route === '/docs';
@@ -22,11 +23,11 @@ export function DocsShell({ route, presentation, text, status }: { route: string
       <div className={`mx-auto grid max-w-[1440px] pt-16 ${layout}`}>
         {!isDocsHome && (
           <aside className="hidden h-[calc(100vh-4rem)] border-r border-border lg:sticky lg:top-16 lg:block">
-            <DocsNavigation groups={docsNavigation} route={route} className="h-full overflow-y-auto px-4 py-7" />
+            <DocsNavigation groups={docsNavigation} route={route} memory="docs-sidebar" className="h-full overflow-y-auto px-4 py-7" />
           </aside>
         )}
 
-        <main className={`min-w-0 px-5 py-8 sm:px-8 lg:px-10 xl:px-12 docs-route-${status.status} ${isDocsHome ? 'docs-home-route' : ''}`}>
+        <RouteMain key={route} className={`min-w-0 px-5 py-8 sm:px-8 lg:px-10 xl:px-12 docs-route-${status.status} ${isDocsHome ? 'docs-home-route' : ''}`}>
           <div className={`mx-auto ${isDocsHome ? 'max-w-5xl' : 'max-w-3xl'}`}>
             {status.status !== 'planned' && <CopyPageButton key={`copy:${route}`} text={text} />}
             <DocsArticle key={`article:${route}`} html={renderedHtml} />
@@ -34,7 +35,7 @@ export function DocsShell({ route, presentation, text, status }: { route: string
           <div className={`mx-auto mt-12 flex items-center border-t border-border py-8 text-xs text-muted-foreground ${isDocsHome ? 'max-w-5xl' : 'max-w-3xl'}`}>
             <a href="/docs">{siteConfig.brand.displayName} Documentation</a>
           </div>
-        </main>
+        </RouteMain>
 
         {!isDocsHome && (
           <aside className="hidden h-[calc(100vh-4rem)] border-l border-border px-5 py-8 xl:sticky xl:top-16 xl:block">

@@ -13,7 +13,7 @@ import { publicSiteHref } from '../lib/public-site';
 import { useTheme } from '../lib/theme';
 import { useSupport } from '../lib/support-context';
 import { usePlaygroundIntroduction } from '../lib/playground-introduction-context';
-import { LanguageSelector } from '@kineticrouter/brand-ui';
+import { LanguageSelector, usePresence, useSlidingIndicator } from '@kineticrouter/brand-ui';
 import './playground-introduction.css';
 
 const nav = [
@@ -49,6 +49,22 @@ export function PortalShell() {
   const location = useLocation();
   const sidebarRef = useRef<HTMLElement>(null);
   const accountRef = useRef<HTMLDivElement>(null);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
+  const scrimRef = useRef<HTMLButtonElement>(null);
+  const sidebarNavRef = useRef<HTMLElement>(null);
+  const topnavRef = useRef<HTMLElement>(null);
+  const accountMenu = usePresence(accountOpen, accountMenuRef);
+  const scrim = usePresence(menuOpen, scrimRef);
+  // The active page is marked by one highlight that glides between links.
+  useSlidingIndicator(sidebarNavRef, '.nav-link.active');
+  useSlidingIndicator(topnavRef, '.console-topnav-link.active');
+  // While the sidebar changes width the highlight follows it exactly instead of easing behind.
+  const [sidebarMoving, setSidebarMoving] = useState(false);
+  useEffect(() => {
+    if (!sidebarMoving) return;
+    const timer = window.setTimeout(() => setSidebarMoving(false), 320);
+    return () => window.clearTimeout(timer);
+  }, [sidebarMoving, sidebarCollapsed]);
 
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
@@ -104,7 +120,7 @@ export function PortalShell() {
     { id: 'docs', label: 'Docs', href: publicSiteHref('/docs'), external: true },
   ];
 
-  return <div className={`portal-frame ${sidebarCollapsed ? 'portal-frame-collapsed' : ''}${location.pathname === '/playground' ? ' portal-frame-playground' : ''}`}>
+  return <div className={`portal-frame ${sidebarCollapsed ? 'portal-frame-collapsed' : ''}${location.pathname === '/playground' ? ' portal-frame-playground' : ''}`} data-sidebar-moving={sidebarMoving || undefined}>
     <aside id="portal-navigation" ref={sidebarRef} className={`sidebar ${menuOpen ? 'sidebar-open' : ''} ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
       <div className="sidebar-brand">
         <a className="sidebar-home-link" href={publicSiteHref('/')} aria-label="Go to kineticRouter homepage">
@@ -123,7 +139,7 @@ export function PortalShell() {
         <ChevronRight className="personal-account-chevron" size={15} aria-hidden="true" />
       </button>
 
-      <nav className="sidebar-nav" aria-label="Customer portal">
+      <nav ref={sidebarNavRef} className="sidebar-nav" aria-label="Customer portal">
         <span className="nav-eyebrow">Workspace</span>
         {visibleNav.map(({ to, label, icon: Icon }) => <NavLink
           key={to}
@@ -141,7 +157,7 @@ export function PortalShell() {
         <button className="nav-link theme-nav" onClick={toggle} title={sidebarCollapsed ? (theme === 'dark' ? 'Light mode' : 'Dark mode') : undefined}>{theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}<span>{theme === 'dark' ? 'Light mode' : 'Dark mode'}</span></button>
       </div>
     </aside>
-    {menuOpen && <button className="sidebar-scrim" aria-label="Close navigation" onClick={() => setMenuOpen(false)} />}
+    {scrim.present && <button ref={scrimRef} className="sidebar-scrim" aria-label="Close navigation" data-closing={scrim.closing || undefined} tabIndex={scrim.closing ? -1 : undefined} onClick={() => setMenuOpen(false)} />}
 
     <section className="portal-main">
       <header className="topbar">
@@ -154,11 +170,11 @@ export function PortalShell() {
           aria-controls="portal-navigation"
           aria-expanded={!sidebarCollapsed}
           className="icon-button sidebar-toggle"
-          onClick={() => setSidebarCollapsed((value) => !value)}
+          onClick={() => { setSidebarMoving(true); setSidebarCollapsed((value) => !value); }}
           title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
         >{sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}</button>
         <span className="topbar-divider" aria-hidden="true" />
-        <nav className="console-topnav" aria-label="Console links">
+        <nav ref={topnavRef} className="console-topnav" aria-label="Console links">
           {consoleLinks.map((item) => isPortalRoute(item.href)
             ? <NavLink key={item.id} to={item.href} className={({ isActive }) => ['console-topnav-link', isActive && 'active', item.id === 'playground' && highlightPlayground && 'playground-introduction-highlight'].filter(Boolean).join(' ')}>{item.label}</NavLink>
             : <a key={item.id} className="console-topnav-link" href={siteLinkHref(item.href)} target={item.external ? '_blank' : undefined} rel={item.external ? 'noreferrer' : undefined}>{item.label}{item.external && <ExternalLink size={12} aria-hidden="true" />}</a>)}
@@ -171,7 +187,7 @@ export function PortalShell() {
           <button className="account-trigger" onClick={() => setAccountOpen((value) => !value)} aria-haspopup="menu" aria-expanded={accountOpen}>
             <span className="avatar" translate="no">{initials}</span><span className="account-name" translate="no">{accountName}</span><ChevronDown size={15} />
           </button>
-          {accountOpen && <div className="account-dropdown" role="menu">
+          {accountMenu.present && <div ref={accountMenuRef} className="account-dropdown" role="menu" data-closing={accountMenu.closing || undefined} inert={accountMenu.closing || undefined}>
             <div className="account-summary" translate="no"><strong>{accountName}</strong><span>{user?.email}</span></div>
             <button role="menuitem" onClick={() => { setAccountOpen(false); navigate('/profile'); }}><Settings size={16} /> Account settings</button>
             <button role="menuitem" disabled={signingOut} onClick={signOut}><LogOut size={16} /> {signingOut ? 'Signing out…' : 'Sign out'}</button>

@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowDown, ArrowUp, ChevronDown, Square } from 'lucide-react';
+import { prefersReducedMotion } from '@kineticrouter/brand-ui';
 import type { ChannelMonitor, ModelPrice, PlaygroundModel } from '@kineticrouter/portal-contract';
 import { Button, ErrorState } from '../components/Ui';
 import { PlaygroundHistory } from '../components/PlaygroundHistory';
 import { PlaygroundMessage } from '../components/PlaygroundMessage';
 import { portalApi, queryString } from '../lib/api';
+import { useArrivals } from '../lib/arrivals';
 import { useAuth } from '../lib/auth';
 import { usePlayground } from '../lib/playground-context';
 import { usePlaygroundIntroduction } from '../lib/playground-introduction-context';
@@ -32,6 +34,12 @@ export function PlaygroundPage() {
   const follow = useRef(true);
   const viewGeneration = useRef(0);
   const scrollIntent = useRef(0);
+  // Following the newest text: the glide in progress, the last position it set,
+  // until when the reader's own scrolling is left alone, and the chat already placed at its end.
+  const glide = useRef(0);
+  const followedTop = useRef<number | null>(null);
+  const readerScrolling = useRef(0);
+  const placedChat = useRef('');
   const busy = activity === 'Sending' || activity === 'Receiving';
   const keys = usePlaygroundKeys();
   const keyOptions = useMemo(() => keys.data?.pages.flatMap(page => page.items) ?? [], [keys.data]);
@@ -50,34 +58,78 @@ export function PlaygroundPage() {
   const requestedChat = params.get('chat');
   useEffect(() => { if (requestedChat && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(requestedChat)) void store.open(requestedChat); else setParams({ chat: store.getSnapshot().chatId }, { replace: true }); }, [requestedChat, store, setParams]);
   useEffect(() => { store.refresh(); }, [store]);
-  useEffect(() => { viewGeneration.current += 1; setOlderLoading(false); follow.current = true; setFollowing(true); }, [state.chatId]);
-  useEffect(() => { if (follow.current && transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight; }, [messages]);
+  /**
+   * Keeps the newest text in view. A chat that opens, or a view that resizes,
+   * is placed at its end at once; text that grows while the reader follows it
+   * glides into view, closing most of the distance each frame so it settles
+   * without overshoot. Scrolling by the reader always wins.
+   */
+  const toLatest = useCallback((smooth: boolean) => {
+    const element = transcript.current;
+    if (!element) return;
+    if (!smooth || prefersReducedMotion()) {
+      cancelAnimationFrame(glide.current); glide.current = 0;
+      element.scrollTop = element.scrollHeight; followedTop.current = element.scrollTop;
+      return;
+    }
+    if (glide.current || performance.now() < readerScrolling.current) return;
+    let last = performance.now();
+    const step = (time: number) => {
+      const distance = element.scrollHeight - element.clientHeight - element.scrollTop;
+      if (!follow.current || distance < 1 || performance.now() < readerScrolling.current) { glide.current = 0; return; }
+      const before = element.scrollTop;
+      element.scrollTop += Math.max(1, Math.ceil(distance * (1 - Math.exp(-Math.max(0, time - last) / 50))));
+      last = time; followedTop.current = element.scrollTop;
+      // At the end already (scroll positions snap to device pixels, so a sliver can remain).
+      if (element.scrollTop === before) { glide.current = 0; return; }
+      glide.current = requestAnimationFrame(step);
+    };
+    glide.current = requestAnimationFrame(step);
+  }, []);
+  /** The reader is scrolling: stop any glide and leave the position to them for a moment. */
+  function leaveToReader() {
+    scrollIntent.current += 1;
+    readerScrolling.current = performance.now() + 250;
+    cancelAnimationFrame(glide.current); glide.current = 0;
+  }
+  useLayoutEffect(() => { viewGeneration.current += 1; setOlderLoading(false); follow.current = true; setFollowing(true); }, [state.chatId]);
+  useLayoutEffect(() => {
+    if (!follow.current) return;
+    toLatest(placedChat.current === state.chatId && !state.loading);
+    if (!state.loading) placedChat.current = state.chatId;
+  }, [messages, state.chatId, state.loading, toLatest]);
   useEffect(() => {
     const viewport = transcript.current, content = transcriptContent.current;
     if (!viewport || !content) return;
-    let frame = 0;
-    const observer = new ResizeObserver(() => {
+    let frame = 0, resized = false;
+    const observer = new ResizeObserver(entries => {
+      resized ||= entries.some(entry => entry.target === viewport);
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        if (follow.current) viewport.scrollTop = viewport.scrollHeight;
+        // A resized view keeps its end in place at once, unless a glide is already on its way there.
+        if (follow.current) toLatest(!resized || glide.current !== 0);
+        resized = false;
       });
     });
     observer.observe(viewport); observer.observe(content);
-    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
-  }, []);
+    return () => { observer.disconnect(); cancelAnimationFrame(frame); cancelAnimationFrame(glide.current); glide.current = 0; };
+  }, [toLatest]);
+  // Messages that arrive while the chat is open settle in; those it opened with, and earlier history, do not.
+  useArrivals(transcriptContent, 'data-message-id', { scope: state.chatId, ready: !state.loading, ordered: true, version: messages });
   useEffect(() => {
     if (!textarea.current) return;
     textarea.current.style.height = 'auto';
     textarea.current.style.height = `${Math.min(textarea.current.scrollHeight, 140)}px`;
   }, [draft]);
 
-  function jumpToLatest() {
+  function jumpToLatest(smooth = true) {
     scrollIntent.current += 1;
     follow.current = true; setFollowing(true);
-    if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
+    readerScrolling.current = 0;
+    toLatest(smooth);
   }
   const openChat = useCallback((id: string) => { void store.open(id); setParams({ chat: id }); }, [store, setParams]);
-  function newChat() { const id = store.newChat(); if (!id) return; setParams({ chat: id }); jumpToLatest(); textarea.current?.focus(); }
+  function newChat() { const id = store.newChat(); if (!id) return; setParams({ chat: id }); jumpToLatest(false); textarea.current?.focus(); }
   async function loadOlder() {
     const element = transcript.current, id = state.chatId;
     const generation = viewGeneration.current;
@@ -123,22 +175,31 @@ export function PlaygroundPage() {
       </PlaygroundHistory>
     </aside>
     <section className="playground-chat" aria-label="Conversation">
-      <div className="playground-transcript" ref={transcript} role="log" aria-label="Messages" aria-live="off" tabIndex={0} onPointerDown={() => { scrollIntent.current += 1; }} onWheel={() => { scrollIntent.current += 1; }} onTouchMove={() => { scrollIntent.current += 1; }} onKeyDown={event => {
-        if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) { scrollIntent.current += 1; }
+      <div className="playground-transcript" ref={transcript} role="log" aria-label="Messages" aria-live="off" tabIndex={0} onPointerDown={event => {
+        // Pressing the scroll bar hands scrolling to the reader; pressing text does not.
+        if (event.target === event.currentTarget && event.nativeEvent.offsetX >= event.currentTarget.clientWidth) leaveToReader(); else scrollIntent.current += 1;
+      }} onWheel={leaveToReader} onTouchMove={leaveToReader} onKeyDown={event => {
+        if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) leaveToReader();
       }} onClickCapture={event => {
         if (event.target instanceof Element && event.target.closest('.playground-message-details summary')) {
           scrollIntent.current += 1; follow.current = false; setFollowing(false);
         }
       }} onScroll={() => {
         const element = transcript.current;
-        if (element) { follow.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80; setFollowing(follow.current); }
+        if (!element) return;
+        const atEnd = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+        // Following only ever moves forward, so a position at or past the last one it set
+        // means newer text arrived ahead of the glide, not that the reader scrolled away.
+        if (!atEnd && follow.current && followedTop.current !== null && element.scrollTop >= followedTop.current - 1) return;
+        followedTop.current = atEnd ? element.scrollTop : null;
+        follow.current = atEnd; setFollowing(atEnd);
       }}>
         <div className="playground-transcript-content" ref={transcriptContent}>
         {state.older && <div className="playground-earlier"><button type="button" className="playground-text-button" disabled={olderLoading} onClick={() => void loadOlder()}>{olderLoading ? 'Loading...' : 'Load earlier messages'}</button></div>}
         {state.loading ? <div className="playground-intro"><p>Loading chat...</p></div> : !messages.length ? <div className="playground-intro"><p>What would you like to try?</p></div> : messages.map(message => <PlaygroundMessage key={`${state.chatId}:${message.id}`} message={message} usageDisplay="details" />)}
         </div>
       </div>
-      {!following && messages.length > 0 && <button type="button" className="playground-jump" onClick={jumpToLatest}><ArrowDown size={14} /> Jump to latest</button>}
+      {!following && messages.length > 0 && <button type="button" className="playground-jump" onClick={() => jumpToLatest()}><ArrowDown size={14} /> Jump to latest</button>}
       {state.activeChatId && state.activeChatId !== state.chatId && <p className="playground-notice playground-background">Another chat is responding. <button type="button" className="playground-text-button" onClick={() => openChat(state.activeChatId!)}>Open chat</button><button type="button" className="playground-text-button" onClick={store.stop}>Stop</button></p>}
       {state.omittedTurns > 0 && <p className="playground-notice playground-context">Earlier messages remain saved; the model receives the most recent messages that fit its context limit.</p>}
       <form className="playground-composer" onSubmit={send}>
