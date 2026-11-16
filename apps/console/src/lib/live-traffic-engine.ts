@@ -279,13 +279,16 @@ export class LiveTrafficEngine {
   /**
    * A new thread from an API key. A running request (`forward`) passes straight through kineticRouter
    * and waits at the provider that key used last, because that is where the request is waiting.
+   * The gateway says a request is running, not how far it has got, so it waits there for the
+   * account's usual time to first token and is then drawn streaming back to its key.
    */
   private spawn(key: string, start: number, forward = false): Thread {
     const tHub = start + T.connect;
-    const tRoute0 = forward ? tHub : Infinity, tRouted = tRoute0 + T.route;
+    const tRoute0 = forward ? tHub : Infinity, tRouted = tRoute0 + T.route, tArrive = tRouted + T.dispatch;
+    const tFirst = forward ? Math.max(tArrive + .6, start + clamp((this.stats?.firstTokenMs ?? 1500) / 1000, .5, 20)) : Infinity;
     const thread: Thread = {
       id: `t${Math.random().toString(36).slice(2)}`, key, provider: forward ? this.recentProvider.get(key) ?? this.accountProvider : null, model: null, kind: 'running',
-      t0: start, tHub, tRoute0, tRouted, tArrive: tRouted + T.dispatch, tFirst: Infinity, tLast: Infinity, tDone: Infinity, tFail: Infinity, tEnd: Infinity, tGone: Infinity,
+      t0: start, tHub, tRoute0, tRouted, tArrive, tFirst, tLast: Infinity, tDone: Infinity, tFail: Infinity, tEnd: Infinity, tGone: Infinity,
       endBy: Infinity, prompt: 0, read: 0, write: 0, out: 0, share: 0, atRouter: false,
       emitted: 0, delivered: 0, pend: 0, beads: [], beadAcc: 0, rate: 0, phase: rnd(0, TAU), waves: rnd(.7, 1.3), lanes: new Map(),
     };
@@ -309,9 +312,13 @@ export class LiveTrafficEngine {
       thread.tRoute0 = Math.max(start, thread.tHub);
       thread.tRouted = thread.tRoute0 + T.route;
       thread.tArrive = thread.tRouted + T.dispatch;
+      // Whatever was drawn flowing along the old route goes with it.
+      thread.beads = []; thread.beadAcc = 0;
     }
     const reached = Math.max(start, thread.tArrive);
     if (item.kind === 'error') {
+      // A failed request delivers nothing: no stream, and nothing left on its way to the key.
+      thread.tFirst = Infinity; thread.tLast = Infinity; thread.beads = [];
       thread.statusCode = item.data.statusCode;
       thread.reason = errorReason(item.data);
       thread.atRouter = atRouter;
@@ -325,8 +332,11 @@ export class LiveTrafficEngine {
       if (data.durationMs !== undefined) thread.durationMs = data.durationMs;
       const wait = forwarded ? .3 : clamp((data.firstTokenMs ?? 800) / 1000, .5, 2.5);
       const generate = clamp(((data.durationMs ?? 0) - (data.firstTokenMs ?? 0)) / 1000, 1.6, 5);
-      thread.tFirst = reached + wait;
-      thread.tLast = thread.tFirst + generate;
+      // A running request already drawn streaming carries straight on, without waiting again:
+      // its real tokens follow the dots already on their way to the key.
+      const streaming = forwarded && thread.tFirst <= this.t;
+      if (!streaming) thread.tFirst = reached + wait;
+      thread.tLast = Math.max(thread.tFirst, start) + generate;
       thread.rate = thread.out / generate;
       thread.tDone = thread.tLast + T.travel;
       thread.tEnd = thread.tDone + T.hold;
@@ -429,7 +439,8 @@ export class LiveTrafficEngine {
         this.provLast.set(r.provider, t);
       }
       // Tokens leave the provider in chunks while it streams; each chunk is a bead on the thread.
-      const a = Math.max(t0, r.tFirst), b = Math.min(t, r.tLast);
+      // A running request's beads carry no count (it is not known yet), so the figure at the key stays put.
+      const a = Math.max(t0, r.tFirst), b = Math.min(t, r.tLast, r.tEnd);
       if (b > a && Number.isFinite(a)) {
         const n = Math.min((b - a) * r.rate, r.out - r.emitted);
         r.emitted += n; r.pend += n;
