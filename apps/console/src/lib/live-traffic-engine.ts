@@ -16,7 +16,7 @@ import {
  */
 
 /** Seconds of screen time per step. */
-const T = { connect: 2.2, route: 1.1, dispatch: 2.2, travel: 4.6, hold: 1.1, errHold: 3.8, unzip: 2.4, ping: 3, ending: 15 };
+const T = { connect: 2.2, route: 1.1, dispatch: 2.2, travel: 4.6, hold: 1.1, errHold: 3.8, unzip: 2.4, ping: 3, ending: 15, link: 1.6 };
 const TAU = Math.PI * 2;
 const MAX_THREADS = 36;
 /** On first load, finished requests this recent are replayed so the scene does not open empty. */
@@ -45,6 +45,8 @@ type Thread = {
   t0: number; tHub: number; tRoute0: number; tRouted: number; tArrive: number; tFirst: number; tLast: number; tDone: number; tFail: number; tEnd: number; tGone: number;
   /** A running request the gateway no longer counts; it fades if its record has not arrived by then. */
   endBy: number;
+  /** When the provider of a request already out past kineticRouter became known; its far end then moves over to it. */
+  link: number;
   prompt: number; read: number; write: number; out: number; share: number;
   ttftMs?: number; durationMs?: number; statusCode?: number; reason?: string; atRouter: boolean;
   emitted: number; delivered: number; pend: number; beads: Array<{ te: number; tok: number }>; beadAcc: number; rate: number;
@@ -77,7 +79,7 @@ const rnd = (a: number, b: number) => a + Math.random() * (b - a);
 const FONT_FAMILY = 'inter,system-ui,-apple-system,sans-serif';
 const font = (weight: number, size: number) => weight + ' ' + size.toFixed(1) + 'px ' + FONT_FAMILY;
 const rgbCache = new Map<string, [number, number, number]>();
-function rgba(hex: string, a: number): string {
+function rgbOf(hex: string): [number, number, number] {
   let c = rgbCache.get(hex);
   if (!c) {
     let h = hex.trim().replace('#', '');
@@ -86,7 +88,16 @@ function rgba(hex: string, a: number): string {
     c = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
     rgbCache.set(hex, c);
   }
+  return c;
+}
+function rgba(hex: string, a: number): string {
+  const c = rgbOf(hex);
   return `rgba(${c[0]},${c[1]},${c[2]},${clamp(a, 0, 1).toFixed(3)})`;
+}
+/** `from` turned `k` of the way into `to`. */
+function blend(from: string, to: string, k: number, a: number): string {
+  const x = rgbOf(from), y = rgbOf(to), c = (i: number) => Math.round(lerp(x[i]!, y[i]!, k));
+  return `rgba(${c(0)},${c(1)},${c(2)},${clamp(a, 0, 1).toFixed(3)})`;
 }
 function rrect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   r = Math.min(r, w / 2, h / 2);
@@ -139,10 +150,6 @@ export class LiveTrafficEngine {
   private keyOrder: string[] = [];
   private readonly provLast = new Map<ProviderId, number>();
   private readonly keyLast = new Map<string, number>();
-  /** The provider each API key's latest finished request went to. */
-  private readonly recentProvider = new Map<string, ProviderId>();
-  /** The provider of the account's latest finished request, for keys with no history yet. */
-  private accountProvider: ProviderId | null = null;
   private readonly views = new Set<LiveView>();
   private snapshot: LiveTraffic | null = null;
   private stats: LiveStats | null = null;
@@ -174,7 +181,7 @@ export class LiveTrafficEngine {
   /** Forgets everything, so a different account signing in never sees the last one's requests. */
   reset() {
     this.threads = []; this.seen.clear(); this.primed = false; this.provOrder = []; this.keyOrder = [];
-    this.provLast.clear(); this.keyLast.clear(); this.recentProvider.clear(); this.accountProvider = null; this.snapshot = null; this.stats = null;
+    this.provLast.clear(); this.keyLast.clear(); this.snapshot = null; this.stats = null;
     for (const view of this.views) view.nodes.clear();
   }
   isPaused() { return this.paused; }
@@ -232,14 +239,6 @@ export class LiveTrafficEngine {
     ].filter(item => !this.seen.has(item.id));
     for (const item of fresh) this.seen.add(item.id);
     if (this.seen.size > 600) for (const id of [...this.seen].slice(0, this.seen.size - 600)) this.seen.delete(id);
-    // Where each key's requests went most recently. A running request is drawn on to that provider,
-    // since the gateway only says which provider served it once it finishes.
-    const newestFirst = [...snapshot.requests, ...(snapshot.errors ?? []).filter(error => !failedAtRouter(error))]
-      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-    const latest = new Map<string, ProviderId>();
-    for (const record of newestFirst) if (!latest.has(record.apiKeyName)) latest.set(record.apiKeyName, providerOf(record.model));
-    for (const [key, provider] of latest) this.recentProvider.set(key, provider);
-    if (newestFirst[0]) this.accountProvider = providerOf(newestFirst[0].model);
     if (!this.primed) {
       // History is not replayed, except the last few seconds so the scene does not open empty.
       this.primed = true;
@@ -256,8 +255,10 @@ export class LiveTrafficEngine {
       const offset = span > 0 && Number.isFinite(created) ? ((created - first) / span) * window : index * .35;
       const start = t + offset;
       const keyName = item.data.apiKeyName;
-      const waiting = this.threads.filter(thread => thread.kind === 'running' && thread.key === keyName && thread.tEnd === Infinity)
-        .sort((a, b) => (a.endBy === Infinity ? 1 : 0) - (b.endBy === Infinity ? 1 : 0) || a.t0 - b.t0)[0];
+      // A request kineticRouter turned away never ran, so it cannot be one of the running threads.
+      const waiting = item.kind === 'error' && failedAtRouter(item.data) ? undefined
+        : this.threads.filter(thread => thread.kind === 'running' && thread.key === keyName && thread.tEnd === Infinity)
+          .sort((a, b) => (a.endBy === Infinity ? 1 : 0) - (b.endBy === Infinity ? 1 : 0) || a.t0 - b.t0)[0];
       if (waiting) this.resolve(waiting, item, start);
       else if (this.threads.length < MAX_THREADS) {
         const thread = this.spawn(keyName, start);
@@ -278,18 +279,19 @@ export class LiveTrafficEngine {
 
   /**
    * A new thread from an API key. A running request (`forward`) passes straight through kineticRouter
-   * and waits at the provider that key used last, because that is where the request is waiting.
-   * The gateway says a request is running, not how far it has got, so it waits there for the
-   * account's usual time to first token and is then drawn streaming back to its key.
+   * towards the providers. The gateway says a request is running, not which provider it is at or
+   * how far it has got, so no provider is named: the thread ends in a dashed line pointing at the
+   * providers, waits there for the account's usual time to first token and is then drawn streaming
+   * back to its key. When its record arrives it moves over to the provider that served it.
    */
   private spawn(key: string, start: number, forward = false): Thread {
     const tHub = start + T.connect;
     const tRoute0 = forward ? tHub : Infinity, tRouted = tRoute0 + T.route, tArrive = tRouted + T.dispatch;
     const tFirst = forward ? Math.max(tArrive + .6, start + clamp((this.stats?.firstTokenMs ?? 1500) / 1000, .5, 20)) : Infinity;
     const thread: Thread = {
-      id: `t${Math.random().toString(36).slice(2)}`, key, provider: forward ? this.recentProvider.get(key) ?? this.accountProvider : null, model: null, kind: 'running',
+      id: `t${Math.random().toString(36).slice(2)}`, key, provider: null, model: null, kind: 'running',
       t0: start, tHub, tRoute0, tRouted, tArrive, tFirst, tLast: Infinity, tDone: Infinity, tFail: Infinity, tEnd: Infinity, tGone: Infinity,
-      endBy: Infinity, prompt: 0, read: 0, write: 0, out: 0, share: 0, atRouter: false,
+      endBy: Infinity, link: -Infinity, prompt: 0, read: 0, write: 0, out: 0, share: 0, atRouter: false,
       emitted: 0, delivered: 0, pend: 0, beads: [], beadAcc: 0, rate: 0, phase: rnd(0, TAU), waves: rnd(.7, 1.3), lanes: new Map(),
     };
     this.threads.push(thread);
@@ -301,9 +303,10 @@ export class LiveTrafficEngine {
   private resolve(thread: Thread, item: { kind: 'request'; data: LiveTrafficRequest } | { kind: 'error'; data: LiveTrafficError }, start: number) {
     const provider = providerOf(item.data.model);
     const atRouter = item.kind === 'error' && failedAtRouter(item.data);
-    // A running thread already waiting at the right provider carries on from there; one drawn to
-    // another provider, or one the router itself turned away, is re-routed to where it really went.
-    const forwarded = thread.kind === 'running' && thread.tRoute0 !== Infinity && thread.provider === provider && !atRouter;
+    // A running thread carries on from where it is: once out past kineticRouter, its far end moves
+    // over to the provider the record names. Only a thread the router itself turned away starts again.
+    const forwarded = thread.kind === 'running' && thread.tRoute0 !== Infinity && !atRouter;
+    if (forwarded && this.t >= thread.tRoute0) thread.link = this.t;
     thread.kind = item.kind;
     thread.model = item.data.model;
     thread.provider = provider;
@@ -315,7 +318,7 @@ export class LiveTrafficEngine {
       // Whatever was drawn flowing along the old route goes with it.
       thread.beads = []; thread.beadAcc = 0;
     }
-    const reached = Math.max(start, thread.tArrive);
+    const reached = Math.max(start, thread.tArrive, thread.link + T.link);
     if (item.kind === 'error') {
       // A failed request delivers nothing: no stream, and nothing left on its way to the key.
       thread.tFirst = Infinity; thread.tLast = Infinity; thread.beads = [];
@@ -356,6 +359,11 @@ export class LiveTrafficEngine {
     if (t < r.tLast) return ['stream', 0];
     if (t < r.tDone) return ['drain', 0];
     return ['done', 0];
+  }
+
+  /** How far a thread has moved over to the provider its record named: 1 once there, or when it was known from the start. */
+  private linkOf(r: Thread, t: number) {
+    return this.reduced || r.link === -Infinity ? 1 : ease((t - r.link) / T.link);
   }
 
   /** The request under the pointer in a view, for the dialog's tooltip. */
@@ -565,7 +573,9 @@ export class LiveTrafficEngine {
     const virtual = routed && !pn && r.kind === 'running';
     const hasB = routed && (!!pn || virtual);
     if (hasB) {
-      const bx = pn ? pn.x + K.provR * pn.s + 1.5 : lerp(hxL, view.provX, .6), by = pn ? pn.y + lane.p : hy, dB = (hxL - bx) * .5;
+      // With no provider known the far end points at the providers column; once one is, it moves over to it.
+      const vx = lerp(hxL, view.provX, .6), e = pn ? this.linkOf(r, this.t) : 0;
+      const bx = pn ? lerp(vx, pn.x + K.provR * pn.s + 1.5, e) : vx, by = pn ? lerp(hy, pn.y + lane.p, e) : hy, dB = (hxL - bx) * .5;
       cubic(pts, hxL, hy, hxL - dB, hy, bx + dB, by, bx, by, N, false);
       sway(pts, N + 1, N, slack('dispatch'), r.phase + 1.7, r.waves * 1.15, -tt * .8);
     }
@@ -586,7 +596,9 @@ export class LiveTrafficEngine {
     else if (stage === 'unzip') { s0 = end * (RM ? 0 : ease(k)); alpha = 1 - k; }
     r.lanes.get(view.id)!.vis = [s0, s1];
     const pc = (r.provider && PROVIDER_COLORS[r.provider]) || C.mutedFg;
-    const sw = r.atRouter || stage === 'connect' || stage === 'hold' || !r.provider ? 0 : stage === 'route' ? (RM ? 1 : ease(k)) : 1;
+    // A thread that set off before its provider was known takes on the provider's colour as it moves over.
+    const e = this.linkOf(r, t), tint = (a: number) => e < 1 ? blend(C.mutedFg, pc, e, a) : rgba(pc, a);
+    const sw = (r.atRouter || stage === 'connect' || stage === 'hold' || !r.provider ? 0 : stage === 'route' ? (RM ? 1 : ease(k)) : 1) * e;
     const lw = K.lw * (focused ? 1.7 : 1), A = K.wireA * dim * alpha;
     ctx.lineCap = 'round';
     const seg = (color: string, b0: number, b1: number, a: number) => {
@@ -596,9 +608,11 @@ export class LiveTrafficEngine {
     };
     const split = P.sA * (1 - sw);
     if (sw < 1) seg(C.mutedFg, 0, split, A * .85);
-    if (sw > 0) seg(pc, split, 1, A * .8);
+    if (sw > 0 && (e >= 1 || !P.hasB)) seg(pc, split, 1, A * .8);
+    else if (sw > 0) { seg(pc, split, P.sC, A * .8); seg(pc, P.sC, 1, A * .8 * e); }
     // No provider known yet: the far half is dashed and points at the providers, never ending at the router.
-    if (P.virtual) { ctx.setLineDash([3, 5]); seg(C.mutedFg, P.sC, 1, A * .7); ctx.setLineDash([]); }
+    // It fades into the provider's solid line as the thread moves over to it.
+    if (P.virtual || (P.hasB && e < 1)) { ctx.setLineDash([3, 5]); seg(C.mutedFg, P.sC, 1, A * .7 * (P.virtual ? 1 : 1 - e)); ctx.setLineDash([]); }
     if (r.kind === 'error' && t >= r.tFail) {
       const kE = RM ? 1 : easeOut((t - r.tFail) / 1.5), sf = atRouter ? P.sA : 1;
       seg(C.danger, sf * (1 - kE), sf, Math.min(1, A * 1.1));
@@ -621,13 +635,13 @@ export class LiveTrafficEngine {
       const [from, to] = stage === 'hold' ? [0, P.sA] : [P.sC, 1];
       const s = from + (to - from) * (.5 - .5 * Math.cos(TAU * ph));
       const [x, y] = at(P, s);
-      dot(ctx, x, y, 2.1 * sc, rgba(stage === 'hold' ? C.fg : pc, dim * (stage === 'hold' ? .75 : 1)));
+      dot(ctx, x, y, 2.1 * sc, stage === 'hold' ? rgba(C.fg, dim * .75) : tint(dim));
     }
     for (const bead of r.beads) {
       const s = 1 - (t - bead.te) / T.travel;
       if (s < s0 || s > 1) continue;
       const [x, y] = at(P, s);
-      dot(ctx, x, y, clamp(1.2 + bead.tok * .07, 1.3, 2.8) * sc, rgba(pc, dim * Math.max(alpha, .6)));
+      dot(ctx, x, y, clamp(1.2 + bead.tok * .07, 1.3, 2.8) * sc, tint(dim * Math.max(alpha, .6)));
     }
   }
 
