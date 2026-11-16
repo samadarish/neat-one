@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SupportAudio, SupportAudioBlockedError } from './support-audio';
 import { claimSupportAlert, SUPPORT_SOUND_URL } from './support-alerts';
+import { SUPPORT_REACTION_SOUND_GAIN, SUPPORT_REACTION_SOUND_URL } from '@kineticrouter/portal-contract/support-client';
 
 class FakeSource {
   buffer?: AudioBuffer;
@@ -24,6 +25,8 @@ class FakeContext extends EventTarget {
   close = vi.fn(() => { this.state = 'closed'; return Promise.resolve(); });
   decodeAudioData = vi.fn(async () => ({ duration: 1.5 } as AudioBuffer));
   createBufferSource = vi.fn(() => { const source = new FakeSource(); this.sources.push(source); return source; });
+  gains: Array<{ gain: { value: number }; connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }> = [];
+  createGain = vi.fn(() => { const node = { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() }; this.gains.push(node); return node; });
   constructor() { super(); FakeContext.instances.push(this); }
 }
 
@@ -47,6 +50,28 @@ describe('support sound activation and playback', () => {
     expect(FakeContext.instances).toHaveLength(1);
     expect(FakeContext.instances[0]?.createBufferSource).not.toHaveBeenCalled();
     expect(changed).toHaveBeenLastCalledWith({ ready: true, blocked: false });
+  });
+
+  it('plays a reaction from its own file through a quieter gain stage, leaving message playback direct', async () => {
+    const sound = create();
+    await sound.prepare('reaction');
+    expect(fetch).toHaveBeenCalledWith(SUPPORT_REACTION_SOUND_URL, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(fetch).not.toHaveBeenCalledWith(SUPPORT_SOUND_URL, expect.anything());
+    const context = FakeContext.instances[0]!;
+    const ended = sound.start('reaction');
+    expect(SUPPORT_REACTION_SOUND_GAIN).toBeLessThan(1);
+    expect(context.gains[0]?.gain.value).toBe(SUPPORT_REACTION_SOUND_GAIN);
+    expect(context.sources[0]?.connect).toHaveBeenCalledWith(context.gains[0]);
+    expect(context.gains[0]?.connect).toHaveBeenCalledWith(context.destination);
+    context.sources[0]?.end(); await ended;
+    expect(context.gains[0]?.disconnect).toHaveBeenCalledOnce();
+    // The message sound is a separate file and is not made quieter.
+    expect(() => sound.start()).toThrow(SupportAudioBlockedError);
+    await sound.prepare();
+    const message = sound.start();
+    expect(context.sources[1]?.connect).toHaveBeenCalledWith(context.destination);
+    expect(context.gains).toHaveLength(1);
+    context.sources[1]?.end(); await message;
   });
 
   it('allows a first incoming message without an explicit activation button when the browser permits it', async () => {

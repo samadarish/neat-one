@@ -3,7 +3,7 @@ import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
 import {
   supportCreateSchema, supportHeartbeatSchema, supportListSchema, supportPresenceSchema,
-  supportReadSchema, supportReplySchema, supportStatusSchema, supportWelcomeListSchema, supportNotificationPreferencesSchema, supportNotificationClaimSchema, type SupportEvent,
+  supportReactionSchema, supportReadSchema, supportReplySchema, supportStatusSchema, supportWelcomeListSchema, supportNotificationPreferencesSchema, supportNotificationClaimSchema, type SupportEvent,
 } from '@kineticrouter/portal-contract';
 import { SupportError, supportForbidden, supportInvalid, type SupportActor, type SupportStore } from './support-store.js';
 import type { SupportRealtime } from './support-realtime.js';
@@ -24,6 +24,8 @@ type SupportRoutesOptions = {
   /** Enforces the upload size once the caller is signed in and within its limits. */
   imageBodyLimit?(c: Context): Promise<Response | undefined>;
   notificationRateLimit(c: Context): Promise<boolean>;
+  /** Reactions have their own allowance so reacting never uses up the message allowance. */
+  reactionRateLimit?(c: Context): Promise<boolean>;
   customer(userId: string): SupportActor | undefined;
   validationIntervalMs?: number;
 };
@@ -51,7 +53,7 @@ async function messageInput(c: Context, uploadsAllowed: boolean) {
     if (seen.has(name)) throw new SupportError(400, 'SUPPORT_IMAGE_INVALID', 'Attach only one image per message.');
     seen.add(name);
     if (name === 'image' && typeof value !== 'string') image = value;
-    else if (typeof value === 'string' && ['clientTicketId', 'clientMessageId', 'subject', 'message', 'preferredLanguage'].includes(name)) fields[name] = value;
+    else if (typeof value === 'string' && ['clientTicketId', 'clientMessageId', 'subject', 'message', 'preferredLanguage', 'replyToMessageId'].includes(name)) fields[name] = value;
     else throw supportInvalid();
   }
   fields.message ??= '';
@@ -144,6 +146,15 @@ export function installSupportRoutes(app: Hono<any>, options: SupportRoutesOptio
       const result = await store.reply(actor(c, admin), id, input, image);
       if (result.created) await publish({ type: 'message', ticketId: id, message: result.message }, result.ownerId);
       return success(c, { ticket: result.ticket, message: result.message });
+    });
+    app.post(`${prefix}/tickets/:id/messages/:messageId/reactions`, async c => {
+      if (await options.reactionRateLimit?.(c)) throw new SupportError(429, 'SUPPORT_RATE_LIMITED', 'You are reacting too quickly. Please wait a moment.');
+      const input = supportReactionSchema.parse(await c.req.json());
+      const id = ticketId(c), messageId = idSchema.parse(c.req.param('messageId'));
+      const result = await store.react(actor(c, admin), id, messageId, input);
+      // Reactions update open conversations live; only an added reaction carries a notification.
+      if (result.changed) await publish({ type: 'reaction', ticketId: id, messageId, reactions: result.reactions, ...(result.added ? { added: result.added } : {}) }, result.ownerId);
+      return success(c, { ticketId: id, messageId, reactions: result.reactions });
     });
     app.post(`${prefix}/tickets/:id/read`, async c => {
       const input = supportReadSchema.parse(await c.req.json());

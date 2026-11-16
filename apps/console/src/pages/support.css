@@ -228,3 +228,95 @@
 .support-receipt { display:inline-flex; align-items:center; flex:none; color:var(--muted-foreground); }
 .support-receipt.support-seen { color:var(--primary); }
 .support-empty-conversation { margin:28px auto; padding:0 16px; color:var(--muted-foreground); text-align:center; font-size:13px; }
+/* Replies, reactions and message actions. Console tokens only; nothing glows, pulses or bounces.
+   A message without a quote or reactions looks exactly as before. */
+.support-messages { container:support-thread / inline-size; }
+.support-message-line { position:relative; display:flex; flex-direction:column; align-items:inherit; min-width:0; max-width:100%; touch-action:pan-y; }
+.support-message-line > .support-message-bubble { max-width:100%; }
+/* React, Reply, Copy: beside the bubble on hover or keyboard focus, or after a tap on touch screens. */
+.support-message-actions { position:absolute; top:3px; z-index:4; display:flex; gap:2px; padding:3px; border:1px solid var(--border); border-radius:8px; background:var(--elevated); box-shadow:0 3px 12px #00000017; opacity:0; visibility:hidden; transition:opacity var(--motion-fast) var(--ease-standard),visibility 0s linear var(--motion-fast); }
+/* An invisible bridge across the gap, so moving the pointer to the actions keeps them open. */
+.support-message-actions::before { content:''; position:absolute; top:-4px; bottom:-4px; width:12px; }
+.support-message:not(.support-message-own) .support-message-actions { left:calc(100% + 8px); }
+.support-message:not(.support-message-own) .support-message-actions::before { right:100%; }
+.support-message-own .support-message-actions { right:calc(100% + 8px); }
+.support-message-own .support-message-actions::before { left:100%; }
+.support-message-line:hover > .support-message-actions,.support-message-line:focus-within > .support-message-actions,.support-message[data-actions-open] .support-message-actions { opacity:1; visibility:visible; transition:opacity var(--motion-fast) var(--ease-standard),visibility 0s; }
+.support-message-actions button { display:grid; place-items:center; width:28px; height:28px; padding:0; border:0; border-radius:5px; color:var(--muted-foreground); background:transparent; cursor:pointer; transition:background-color var(--motion-fast) var(--ease-standard),color var(--motion-fast) var(--ease-standard); }
+.support-message-actions button:hover,.support-message-actions button[aria-expanded=true] { color:var(--foreground); background:var(--muted); }
+.support-message-actions button[data-copied] { color:var(--success); }
+.support-message-actions button svg { animation:kr-fade-in var(--motion-fast) var(--ease-out); }
+/* A narrow thread has no room beside the bubble, so the actions sit just above it. */
+@container support-thread (max-width:560px) {
+  .support-message .support-message-actions { top:auto; bottom:calc(100% + 4px); }
+  .support-message:not(.support-message-own) .support-message-actions { left:0; }
+  .support-message-own .support-message-actions { right:0; }
+  .support-message .support-message-actions::before { top:100%; bottom:auto; left:0; right:0; width:auto; height:6px; }
+}
+/* The quoted message at the top of a reply, with the open ticket's cyan edge. */
+.support-quote { display:flex; align-items:center; gap:10px; width:100%; min-width:0; margin:0 0 6px; padding:5px 10px 6px; border:0; border-left:2px solid var(--primary); border-radius:4px; color:var(--foreground); background:color-mix(in srgb,var(--foreground) 6%,transparent); font:inherit; text-align:left; white-space:normal; cursor:pointer; transition:background-color var(--motion-fast) var(--ease-standard); }
+.support-quote:hover { background:color-mix(in srgb,var(--foreground) 10%,transparent); }
+.support-quote-copy { display:grid; flex:1; gap:1px; min-width:0; }
+.support-quote-author { overflow:hidden; font-size:12px; font-weight:600; line-height:18px; text-overflow:ellipsis; white-space:nowrap; }
+.support-quote-text { display:-webkit-box; overflow:hidden; color:var(--muted-foreground); font-size:12px; line-height:18px; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow-wrap:anywhere; }
+.support-quote-text svg,.support-reply-preview-copy span svg { display:inline-block; margin-right:4px; vertical-align:-2px; }
+.support-quote-thumb { width:34px; height:34px; flex:none; border-radius:4px; object-fit:cover; background:var(--muted); }
+.support-message-with-image .support-quote { margin-bottom:8px; }
+/* The original, after choosing its quote: a soft tint that fades away. */
+.support-message[data-highlight] .support-message-bubble { animation:support-highlight 2s var(--ease-in-out); }
+.support-message-own[data-highlight] .support-message-bubble { animation-name:support-highlight-own; }
+.support-message[data-highlight] .support-message-with-image { animation:none; }
+.support-message[data-highlight] .support-message-with-image .support-message-image { animation:support-highlight-image 2s var(--ease-in-out); }
+@keyframes support-highlight { 0%,35% { background-color:color-mix(in srgb,var(--primary) 22%,var(--muted)); } }
+@keyframes support-highlight-own { 0%,35% { background-color:color-mix(in srgb,var(--primary) 26%,transparent); } }
+@keyframes support-highlight-image { 0%,35% { outline:1px solid var(--primary); outline-offset:2px; } 100% { outline:1px solid transparent; outline-offset:2px; } }
+/* Reactions: emoji and count, badge-style. Yours carry the brand tint. */
+.support-reactions { display:flex; flex-wrap:wrap; align-items:center; gap:4px; max-width:100%; margin-top:1px; }
+.support-message-own .support-reactions { justify-content:flex-end; }
+.support-reaction { display:inline-flex; align-items:center; gap:5px; height:24px; padding:0 8px 0 6px; border:1px solid var(--border); border-radius:7px; color:var(--muted-foreground); background:transparent; font:inherit; font-size:11px; font-weight:600; line-height:1; font-variant-numeric:tabular-nums; cursor:pointer; animation:kr-pop-in var(--motion-base) var(--ease-out); transition:background-color var(--motion-fast) var(--ease-standard),border-color var(--motion-fast) var(--ease-standard),color var(--motion-fast) var(--ease-standard),scale var(--motion-fast) var(--ease-standard); }
+.support-reaction:hover:not(:disabled) { color:var(--foreground); background:var(--muted); }
+.support-reaction:active:not(:disabled) { scale:.96; }
+.support-reaction[aria-pressed=true] { border-color:var(--brand-border); color:var(--primary); background:var(--brand-soft); }
+.support-reaction[aria-pressed=true]:hover:not(:disabled) { background:color-mix(in srgb,var(--primary) 16%,transparent); }
+.support-reaction:disabled { cursor:default; opacity:1; }
+.support-emoji { font-family:'Segoe UI Emoji','Apple Color Emoji','Noto Color Emoji',sans-serif; font-size:14px; font-weight:400; line-height:1; }
+.support-reaction-add { display:inline-grid; place-items:center; width:26px; height:24px; padding:0; border:1px dashed var(--border); border-radius:7px; color:var(--muted-foreground); background:transparent; cursor:pointer; opacity:0; transition:opacity var(--motion-fast) var(--ease-standard),color var(--motion-fast) var(--ease-standard),background-color var(--motion-fast) var(--ease-standard); }
+.support-message:hover .support-reaction-add,.support-message:focus-within .support-reaction-add,.support-message[data-actions-open] .support-reaction-add { opacity:1; }
+.support-reaction-add:hover { color:var(--foreground); background:var(--muted); }
+/* The picker: six emoji in one row, and the name of the one you point at. */
+.support-reaction-picker { position:fixed; z-index:75; display:grid; gap:2px; padding:5px; border:1px solid var(--border-strong); border-radius:8px; background:var(--elevated); box-shadow:0 5px 18px rgba(0,0,0,.14); transform-origin:var(--picker-origin,bottom left); animation:kr-pop-in var(--motion-base) var(--ease-out); }
+.support-reaction-picker[data-closing] { pointer-events:none; animation:kr-pop-out var(--motion-fast) var(--ease-in) forwards; }
+.support-reaction-options { display:flex; gap:2px; }
+.support-reaction-option { display:grid; place-items:center; width:36px; height:36px; padding:0; border:0; border-radius:6px; background:transparent; cursor:pointer; transition:background-color var(--motion-fast) var(--ease-standard),scale var(--motion-fast) var(--ease-standard); }
+.support-reaction-option .support-emoji { font-size:20px; }
+.support-reaction-option:hover,.support-reaction-option:focus-visible { outline:0; background:var(--muted); }
+.support-reaction-option:focus-visible { box-shadow:inset 0 0 0 2px var(--primary); }
+.support-reaction-option:active { scale:.94; }
+.support-reaction-option[aria-pressed=true] { background:var(--brand-soft); box-shadow:inset 0 0 0 1px var(--brand-border); }
+.support-reaction-caption { padding:3px 6px 1px; border-top:1px solid var(--border); color:var(--muted-foreground); font-size:11px; line-height:18px; white-space:nowrap; }
+.support-reaction-caption strong { color:var(--foreground); font-weight:600; }
+/* Replying: what you are answering, above the message field. */
+.support-reply-preview { display:flex; align-items:center; gap:10px; margin:0 0 8px; padding:6px 6px 6px 11px; border-left:2px solid var(--primary); border-radius:6px; background:var(--muted); animation:kr-rise-in var(--motion-base) var(--ease-out); }
+.support-reply-preview[data-closing] { animation:kr-fade-out var(--motion-fast) var(--ease-in) forwards; }
+.support-reply-preview > svg { flex:none; color:var(--primary); }
+.support-reply-preview-copy { display:grid; flex:1; gap:1px; min-width:0; font-size:12px; line-height:18px; }
+.support-reply-preview-copy strong { overflow:hidden; font-weight:600; text-overflow:ellipsis; white-space:nowrap; }
+.support-reply-preview-copy > span { overflow:hidden; color:var(--muted-foreground); text-overflow:ellipsis; white-space:nowrap; }
+.support-reply-preview .support-quote-thumb { width:32px; height:32px; }
+.support-reply-cancel { display:grid; place-items:center; flex:none; width:28px; height:28px; padding:0; border:0; border-radius:5px; color:var(--muted-foreground); background:transparent; cursor:pointer; transition:background-color var(--motion-fast) var(--ease-standard),color var(--motion-fast) var(--ease-standard); }
+.support-reply-cancel:hover { color:var(--foreground); background:color-mix(in srgb,var(--foreground) 8%,transparent); }
+/* Swiping a message right on a phone: the reply arrow fades in as the bubble follows the finger. */
+.support-swipe-hint { position:absolute; top:50%; left:-30px; display:grid; place-items:center; width:24px; height:24px; margin-top:-12px; border-radius:50%; color:var(--primary); background:var(--brand-soft); opacity:var(--swipe-progress,0); pointer-events:none; }
+.support-message[data-swiping],.support-message[data-swipe-release] { position:relative; }
+.support-message[data-swipe-release] { transition:translate var(--motion-base) var(--ease-out); }
+/* The compact, high-contrast tooltip that support availability uses. */
+.support-action-tooltip { position:fixed; z-index:90; width:max-content; max-width:min(260px,calc(100vw - 16px)); padding:5px 9px; border-radius:4px; color:var(--background); background:var(--foreground); box-shadow:0 3px 10px #00000026; font-size:12px; line-height:1.5; overflow-wrap:anywhere; pointer-events:none; animation:kr-fade-in var(--motion-fast) var(--ease-out); }
+.support-action-tooltip kbd { margin-left:6px; padding:0 4px; border:1px solid color-mix(in srgb,var(--background) 35%,transparent); border-radius:3px; font:inherit; font-size:11px; opacity:.8; }
+.support-quote:focus-visible,.support-reaction:focus-visible,.support-reaction-add:focus-visible,.support-reply-cancel:focus-visible,.support-message-actions button:focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
+@media (hover:none) { .support-reaction-add { opacity:1; } }
+@media (max-width:760px) {
+  .support-reaction { height:28px; padding-inline:7px 9px; }
+  .support-reaction-add { width:30px; height:28px; }
+  .support-message-actions button { width:34px; height:34px; }
+}
+@media (prefers-reduced-motion:reduce) { .support-message[data-swipe-release] { transition:none; } }

@@ -1068,3 +1068,110 @@ describe('support allowances', () => {
     expect(pulled).toBeGreaterThan(11 * 1024 * 1024);
   });
 });
+
+describe('support replies and reactions', () => {
+  it('quotes an earlier message of the same ticket and refuses quotes from elsewhere or changed retries', async () => {
+    const f = await fixture();
+    const { data } = await f.create();
+    const ticketId = data.ticket.id, original = data.message;
+    const quoted = { clientMessageId: randomUUID(), message: 'Here is the request ID.', replyToMessageId: original.id };
+    const response = await f.request(f.customer, `/support/tickets/${ticketId}/messages`, 'POST', quoted);
+    expect(response.status).toBe(200);
+    const sent = (await response.json()).data.message;
+    expect(sent.replyTo).toEqual({ id: original.id, sequence: 1, sender: 'customer', body: 'Please help with a request.' });
+    // A retry with the same ID is the same message; quoting something else with it is a conflict.
+    expect((await (await f.request(f.customer, `/support/tickets/${ticketId}/messages`, 'POST', quoted)).json()).data.message.id).toBe(sent.id);
+    expect((await f.request(f.customer, `/support/tickets/${ticketId}/messages`, 'POST', { ...quoted, replyToMessageId: sent.id })).status).toBe(409);
+    expect((await f.request(f.customer, `/support/tickets/${ticketId}/messages`, 'POST', { clientMessageId: randomUUID(), message: 'Hi', replyToMessageId: original.id.slice(0, 8) })).status).toBe(400);
+    // A message from another ticket cannot be quoted, even by an administrator.
+    const other = (await f.create()).data;
+    const elsewhere = await f.request(f.admin, `/admin/support/tickets/${ticketId}/messages`, 'POST', { clientMessageId: randomUUID(), message: 'Hi', replyToMessageId: other.message.id });
+    expect(elsewhere.status).toBe(400);
+    expect((await elsewhere.json()).error.code).toBe('SUPPORT_REPLY_UNAVAILABLE');
+    const detail = (await (await f.request(f.admin, `/admin/support/tickets/${ticketId}`)).json()).data;
+    expect(detail.messages.map((message: { replyTo?: { id: string } }) => message.replyTo?.id)).toEqual([undefined, original.id]);
+  });
+
+  it('accepts a quote with an image reply', async () => {
+    const f = await fixture();
+    const { data } = await f.create();
+    const form = imageForm({ clientMessageId: randomUUID(), message: '', replyToMessageId: data.message.id }, await screenshot());
+    const response = await f.upload(f.admin, `/admin/support/tickets/${data.ticket.id}/messages`, form);
+    expect(response.status).toBe(200);
+    const message = (await response.json()).data.message;
+    expect(message.image).toBeDefined();
+    expect(message.replyTo).toMatchObject({ id: data.message.id, sender: 'customer' });
+  });
+
+  it('sets reactions idempotently per side and publishes each change once, with a notification only for additions', async () => {
+    const f = await fixture();
+    const { data } = await f.create();
+    const ticketId = data.ticket.id, messageId = data.message.id;
+    const path = (admin: boolean) => `${admin ? '/admin/support' : '/support'}/tickets/${ticketId}/messages/${messageId}/reactions`;
+    const customerEvents: SupportEvent[] = [], adminEvents: SupportEvent[] = [], otherEvents: SupportEvent[] = [];
+    const subscriptions = await Promise.all([
+      f.supportRealtime.subscribe({ actorId: f.customer.user.id, admin: false, sessionId: f.customer.id, receive: event => customerEvents.push(event), close: () => {} }),
+      f.supportRealtime.subscribe({ actorId: f.admin.user.id, admin: true, sessionId: f.admin.id, receive: event => adminEvents.push(event), close: () => {} }),
+      f.supportRealtime.subscribe({ actorId: f.other.user.id, admin: false, sessionId: f.other.id, receive: event => otherEvents.push(event), close: () => {} }),
+    ]);
+    try {
+      const add = await f.request(f.admin, path(true), 'POST', { emoji: 'check', active: true });
+      expect(add.status).toBe(200);
+      expect((await add.json()).data).toEqual({ ticketId, messageId, reactions: [{ emoji: 'check', sender: 'admin' }] });
+      const event = customerEvents.at(-1)!;
+      expect(event).toMatchObject({ type: 'reaction', ticketId, messageId, reactions: [{ emoji: 'check', sender: 'admin' }], added: { emoji: 'check', sender: 'admin' } });
+      expect(event.added!.id).toMatch(/^[0-9a-f-]{36}$/);
+      // Only the side is shared, never who on that side reacted.
+      expect(Object.keys(event.added!).sort()).toEqual(['emoji', 'id', 'sender']);
+      expect(JSON.stringify(event)).not.toMatch(/senderId|sender_id|admin@example/);
+      expect(adminEvents.at(-1)).toEqual(event);
+      // Repeating the same state changes nothing and publishes nothing.
+      expect((await (await f.request(f.admin, path(true), 'POST', { emoji: 'check', active: true })).json()).data.reactions).toHaveLength(1);
+      expect(customerEvents.filter(item => item.type === 'reaction')).toHaveLength(1);
+      // Both sides can choose the same emoji; each side has at most one of each.
+      await f.request(f.customer, path(false), 'POST', { emoji: 'check', active: true });
+      await f.request(f.customer, path(false), 'POST', { emoji: 'handshake', active: true });
+      const removed = await f.request(f.customer, path(false), 'POST', { emoji: 'check', active: false });
+      expect((await removed.json()).data.reactions).toEqual([{ emoji: 'check', sender: 'admin' }, { emoji: 'handshake', sender: 'customer' }]);
+      expect(customerEvents.at(-1)).toEqual({ type: 'reaction', ticketId, messageId, reactions: [{ emoji: 'check', sender: 'admin' }, { emoji: 'handshake', sender: 'customer' }] });
+      expect(otherEvents.filter(item => item.type === 'reaction')).toEqual([]);
+      const detail = (await (await f.request(f.customer, `/support/tickets/${ticketId}`)).json()).data;
+      expect(detail.messages[0].reactions).toEqual([{ emoji: 'check', sender: 'admin' }, { emoji: 'handshake', sender: 'customer' }]);
+      // Reactions never count as unread or reorder the inbox.
+      const list = (await (await f.request(f.customer, '/support/tickets')).json()).data;
+      expect(list.unreadCount).toBe(0);
+      expect(list.items[0].updatedAt).toBe(data.ticket.updatedAt);
+    } finally { subscriptions.forEach(unsubscribe => unsubscribe()); }
+  });
+
+  it('keeps reactions to the fixed set, the ticket owner and open tickets for customers', async () => {
+    const f = await fixture();
+    const { data } = await f.create();
+    const path = `/support/tickets/${data.ticket.id}/messages/${data.message.id}/reactions`;
+    for (const body of [{ emoji: 'eyes', active: true }, { emoji: 'check' }, { emoji: 'check', active: true, extra: 1 }]) expect((await f.request(f.customer, path, 'POST', body)).status).toBe(400);
+    expect((await f.request(f.other, path, 'POST', { emoji: 'check', active: true })).status).toBe(404);
+    expect((await f.request(f.customer, `/support/tickets/${data.ticket.id}/messages/${randomUUID()}/reactions`, 'POST', { emoji: 'check', active: true })).status).toBe(404);
+    const elsewhere = (await f.create()).data;
+    expect((await f.request(f.customer, `/support/tickets/${data.ticket.id}/messages/${elsewhere.message.id}/reactions`, 'POST', { emoji: 'check', active: true })).status).toBe(404);
+    expect((await f.request(f.admin, `/admin/support/tickets/${data.ticket.id}`, 'PATCH', { status: 'resolved' })).status).toBe(200);
+    const resolved = await f.request(f.customer, path, 'POST', { emoji: 'check', active: true });
+    expect(resolved.status).toBe(403);
+    expect((await resolved.json()).error.code).toBe('SUPPORT_TICKET_RESOLVED');
+    expect((await f.request(f.admin, `/admin${path}`, 'POST', { emoji: 'bulb', active: true })).status).toBe(200);
+    const forged = await f.app.request(`/portal/v1/admin${path}`, { method: 'POST', headers: { ...headers(f.admin), 'x-csrf-token': 'forged' }, body: JSON.stringify({ emoji: 'bulb', active: false }) });
+    expect(forged.status).toBe(403);
+    expect((await f.request(f.customer, `/admin${path}`, 'POST', { emoji: 'bulb', active: false })).status).toBe(403);
+  });
+
+  it('limits how quickly one account can react', async () => {
+    const f = await fixture();
+    const { data } = await f.create();
+    const path = `/support/tickets/${data.ticket.id}/messages/${data.message.id}/reactions`;
+    const statuses: number[] = [];
+    for (let index = 0; index < 62; index++) statuses.push((await f.request(f.customer, path, 'POST', { emoji: 'thumbs_up', active: index % 2 === 0 })).status);
+    expect(statuses.slice(0, 60).every(status => status === 200)).toBe(true);
+    expect(statuses.at(-1)).toBe(429);
+    // Reacting never uses up the allowance for sending messages.
+    expect((await f.request(f.customer, `/support/tickets/${data.ticket.id}/messages`, 'POST', { clientMessageId: randomUUID(), message: 'Still here' })).status).toBe(200);
+  });
+});

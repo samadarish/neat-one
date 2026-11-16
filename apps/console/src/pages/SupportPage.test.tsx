@@ -8,7 +8,8 @@ import { mergeSupportMessages, supportMessageBody, supportNotificationActions, s
 const support = vi.hoisted(() => ({
   presence: { status: 'away', mode: 'automatic' }, connection: 'connected', unreadCount: 2,
   soundEnabled: true, soundReady: false, soundBlocked: false, desktopEnabled: false, error: '',
-  enableSound: vi.fn(), toggleSound: vi.fn(), testSound: vi.fn(), enableDesktop: vi.fn(), setPresence: vi.fn(), setStatusText: vi.fn(),
+  enableSound: vi.fn(), toggleSound: vi.fn(), testSound: vi.fn(), testReactionSound: vi.fn(), enableDesktop: vi.fn(), setPresence: vi.fn(), setStatusText: vi.fn(),
+  subscribeReactions: vi.fn(() => () => {}),
 }));
 vi.mock('../lib/auth', () => ({ useAuth: () => ({ user: { id: 'customer-1', role: 'user' } }) }));
 vi.mock('../lib/support-context', () => ({ useSupport: () => support }));

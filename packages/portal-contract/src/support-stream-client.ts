@@ -1,4 +1,13 @@
-import type { SupportEvent } from './support.js';
+import { SUPPORT_REACTION_EMOJI, type SupportEvent } from './support.js';
+
+const reactionEmoji = new Set<string>(SUPPORT_REACTION_EMOJI);
+const isSender = (value: unknown) => value === 'admin' || value === 'customer';
+function validReactionEvent(event: SupportEvent) {
+  return typeof event.ticketId === 'string' && Boolean(event.ticketId) && typeof event.messageId === 'string' && Boolean(event.messageId)
+    && Array.isArray(event.reactions) && event.reactions.length <= 12
+    && event.reactions.every(reaction => reaction && reactionEmoji.has(reaction.emoji) && isSender(reaction.sender))
+    && (event.added === undefined || (typeof event.added?.id === 'string' && Boolean(event.added.id) && reactionEmoji.has(event.added.emoji) && isSender(event.added.sender)));
+}
 
 /** A separate transport: the ordinary JSON client has a 20-second timeout. */
 export async function consumeSupportStream(body: ReadableStream<Uint8Array>, onEvent: (event: SupportEvent) => void, signal: AbortSignal, idleTimeoutMs = 45000) {
@@ -22,7 +31,8 @@ export async function consumeSupportStream(body: ReadableStream<Uint8Array>, onE
         if (!line) {
           if (data.length) {
             const event = JSON.parse(data.join('\n')) as SupportEvent;
-            if (!event || !['ready', 'message', 'tickets', 'read', 'presence', 'notification-preferences'].includes(event.type)) throw new Error('Invalid support event.');
+            if (!event || !['ready', 'message', 'tickets', 'read', 'presence', 'notification-preferences', 'reaction'].includes(event.type)) throw new Error('Invalid support event.');
+            if (event.type === 'reaction' && !validReactionEvent(event)) throw new Error('Invalid support reaction.');
             if ((event.type === 'notification-preferences' || event.preferences !== undefined) && (!event.preferences || typeof event.preferences.sound !== 'boolean' || typeof event.preferences.initialized !== 'boolean')) throw new Error('Invalid notification preferences.');
             if (event.type === 'message' && (typeof event.message?.id !== 'string' || !event.message.id || typeof event.message.ticketId !== 'string' || !event.message.ticketId || typeof event.message.body !== 'string' || !['admin', 'customer'].includes(event.message.sender))) throw new Error('Invalid support message.');
             onEvent(event);

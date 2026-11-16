@@ -1,9 +1,12 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
-import { useSlidingIndicator } from '@kineticrouter/brand-ui';
-import { ArrowDown, ArrowLeft, Check, CheckCheck, ChevronLeft, ChevronRight, CircleCheck, MessageCircle, MessagesSquare, Plus, RotateCcw, Search, Send } from 'lucide-react';
-import { SUPPORT_LANGUAGE_CODES, SUPPORT_LANGUAGE_LABELS, type SupportDetail, type SupportLanguage, type SupportMessage, type SupportPresenceMode, type SupportTicket, type SupportTicketPage } from '@kineticrouter/portal-contract';
+import { usePresence, useSlidingIndicator } from '@kineticrouter/brand-ui';
+import { ArrowDown, ArrowLeft, Check, CheckCheck, ChevronLeft, ChevronRight, CircleCheck, Copy, MessageCircle, MessagesSquare, Plus, Reply, RotateCcw, Search, Send, SmilePlus } from 'lucide-react';
+import {
+  SUPPORT_LANGUAGE_CODES, SUPPORT_LANGUAGE_LABELS, type SupportDetail, type SupportLanguage, type SupportMessage, type SupportPresenceMode,
+  type SupportQuotedMessage, type SupportReaction, type SupportReactionEmoji, type SupportReactionResult, type SupportSender, type SupportTicket, type SupportTicketPage,
+} from '@kineticrouter/portal-contract';
 import { Button, ErrorState, LoadingState } from '../components/Ui';
 import { Modal } from '../components/Modal';
 import { SupportAvailability, SupportStatusEditor } from '../components/SupportAvailability';
@@ -11,6 +14,8 @@ import { WelcomeMessageContent, WelcomeSeenTracker } from '../components/Welcome
 import { SupportMessageText } from '../components/SupportMessageText';
 import { RowActionsMenu, type RowAction } from '../components/RowActionsMenu';
 import { useSupportImageDraft, SupportImagePicker, SupportMessageImage } from '../components/SupportImageAttachment';
+import { SupportActionTooltips, SupportQuote, SupportReactionBar, SupportReactionPicker, SupportReplyPreview } from '../components/SupportReactions';
+import { isSupportQuote, quoteSupportMessage, setSupportReaction, withSupportReactions } from '../lib/support-reactions';
 import { jsonBody, portalApi, PortalApiError, queryString } from '../lib/api';
 import { useArrivals } from '../lib/arrivals';
 import { useAuth } from '../lib/auth';
@@ -19,7 +24,14 @@ import { OriginalText } from '@kineticrouter/i18n/react';
 import './support.css';
 
 type SendResult = { ticket: SupportTicket; message: SupportMessage; created: boolean; ownerId: string };
-type Draft = { subject: string; preferredLanguage: SupportLanguage; message: string; clientTicketId: string; clientMessageId: string };
+type Draft = { subject: string; preferredLanguage: SupportLanguage; message: string; clientTicketId: string; clientMessageId: string; replyTo?: SupportQuotedMessage };
+/** What a message can do in an open conversation. Stable for the conversation's lifetime. */
+export type SupportThreadActions = {
+  reply(message: SupportMessage): void;
+  react(message: SupportMessage, emoji: SupportReactionEmoji, active: boolean): void;
+  openPicker(message: SupportMessage, anchor: HTMLElement): void;
+  show(quote: SupportQuotedMessage): void;
+};
 type TicketFilter = 'all' | 'open' | 'resolved';
 
 function newDraft(): Draft {
@@ -30,7 +42,10 @@ function readDraft(key: string): Draft {
   try {
     const value = JSON.parse(sessionStorage.getItem(key) ?? 'null') as Draft | null;
     if (value && typeof value.subject === 'string' && typeof value.message === 'string'
-      && typeof value.clientMessageId === 'string' && typeof value.clientTicketId === 'string') return { ...value, preferredLanguage: SUPPORT_LANGUAGE_CODES.includes(value.preferredLanguage) ? value.preferredLanguage : 'en' };
+      && typeof value.clientMessageId === 'string' && typeof value.clientTicketId === 'string') {
+      const { replyTo, ...rest } = value;
+      return { ...rest, preferredLanguage: SUPPORT_LANGUAGE_CODES.includes(value.preferredLanguage) ? value.preferredLanguage : 'en', ...(isSupportQuote(replyTo) ? { replyTo } : {}) };
+    }
   } catch { /* Storage may be unavailable in a private browsing session. */ }
   return newDraft();
 }
@@ -78,15 +93,16 @@ export function supportThreadEntries(messages: SupportMessage[]) {
   });
 }
 
-export function supportNotificationActions({ admin, soundEnabled, desktopEnabled, mode = 'automatic', toggleSound, enableDesktop, testSound, setPresence, editStatus }: {
+export function supportNotificationActions({ admin, soundEnabled, desktopEnabled, mode = 'automatic', toggleSound, enableDesktop, testSound, testReactionSound, setPresence, editStatus }: {
   admin: boolean; soundEnabled: boolean; desktopEnabled: boolean; mode?: SupportPresenceMode;
-  toggleSound(): void; enableDesktop(): void; testSound(): void; setPresence(mode: SupportPresenceMode): void; editStatus(): void;
+  toggleSound(): void; enableDesktop(): void; testSound(): void; testReactionSound?(): void; setPresence(mode: SupportPresenceMode): void; editStatus(): void;
 }): RowAction[] {
   return [
     { label: soundEnabled ? 'Mute sound' : 'Enable sound', onSelect: toggleSound },
     { label: desktopEnabled ? 'Turn off desktop alerts' : 'Enable desktop alerts', onSelect: enableDesktop },
     ...(admin ? [
       { label: 'Test sound', onSelect: testSound },
+      ...(testReactionSound ? [{ label: 'Test reaction sound', onSelect: testReactionSound }] : []),
       ...(['automatic', 'online', 'away', 'offline'] as const).map(value => ({
         label: `Availability: ${value[0]!.toUpperCase()}${value.slice(1)}${mode === value ? ' (current)' : ''}`,
         disabled: mode === value, onSelect: () => setPresence(value),
@@ -108,16 +124,42 @@ export function SupportReceipt({ seen }: { seen: boolean }) {
   return <span className={`support-receipt${seen ? ' support-seen' : ''}`} role="img" aria-label={seen ? 'Read by customer' : 'Sent to customer'} title={seen ? 'Read by customer' : 'Sent to customer'}>{seen ? <CheckCheck size={14} aria-hidden="true" /> : <Check size={14} aria-hidden="true" />}</span>;
 }
 
-export const SupportMessageBubble = memo(function SupportMessageBubble({ message, admin, customerReadSequence = 0, showAuthor = true, customerLabel = 'Customer', conversationVisible = false }: {
+/** Copies text, falling back to a hidden field where the Clipboard API is unavailable. */
+async function copySupportText(value: string) {
+  try { await navigator.clipboard.writeText(value); return; } catch { /* Fall back below. */ }
+  const field = document.createElement('textarea');
+  field.value = value; field.setAttribute('readonly', ''); field.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+  document.body.append(field); field.select();
+  try { if (!document.execCommand('copy')) throw new Error('copy'); } finally { field.remove(); }
+}
+
+export const SupportMessageBubble = memo(function SupportMessageBubble({ message, admin, customerReadSequence = 0, showAuthor = true, customerLabel = 'Customer', conversationVisible = false, thread, canRespond = false, pickerOpen = false, actionsOpen = false }: {
   message: SupportMessage; admin: boolean; customerReadSequence?: number; showAuthor?: boolean; customerLabel?: string; conversationVisible?: boolean;
+  /** Present in an open conversation; omitted, the message has no actions. */
+  thread?: SupportThreadActions;
+  /** Whether this person may reply and react here. Customers cannot on resolved tickets. */
+  canRespond?: boolean; pickerOpen?: boolean; actionsOpen?: boolean;
 }) {
   const bubbleRef = useRef<HTMLDivElement>(null);
-  const own = message.sender === (admin ? 'admin' : 'customer');
+  const [copied, setCopied] = useState(false);
+  useEffect(() => { if (!copied) return; const timer = setTimeout(() => setCopied(false), 1600); return () => clearTimeout(timer); }, [copied]);
+  const side: SupportSender = admin ? 'admin' : 'customer';
+  const own = message.sender === side;
   const seen = admin && own && message.sequence <= customerReadSequence;
   const timestamp = stamp(message.createdAt);
-  return <li className={`support-message${own ? ' support-message-own' : ''}${showAuthor ? '' : ' support-message-continuation'}`} data-sequence={message.sequence} data-incoming={!own || undefined}>
+  const names: Record<SupportSender, string> = { admin: admin ? 'You' : 'kineticRouter Support', customer: admin ? customerLabel : 'You' };
+  const reactions = message.reactions ?? [];
+  return <li className={`support-message${own ? ' support-message-own' : ''}${showAuthor ? '' : ' support-message-continuation'}`} data-sequence={message.sequence} data-message-id={message.id} data-incoming={!own || undefined} data-actions-open={pickerOpen || actionsOpen || undefined}>
     <span className={showAuthor ? 'support-message-author' : 'support-visually-hidden'}>{own ? 'You' : message.sender === 'admin' ? 'kineticRouter Support' : customerLabel}</span>
-    <div ref={bubbleRef} className={`support-message-bubble ${message.image ? 'support-message-with-image' : ''}`}>{message.image && <SupportMessageImage image={message.image} />}{message.kind === 'welcome' ? <WelcomeMessageContent body={message.body} /> : message.body && <SupportMessageText body={message.body} />}</div>
+    <div className="support-message-line">
+      <div ref={bubbleRef} className={`support-message-bubble ${message.image ? 'support-message-with-image' : ''}`}>{message.replyTo && <SupportQuote quote={message.replyTo} author={names[message.replyTo.sender]} onShow={() => thread?.show(message.replyTo!)} />}{message.image && <SupportMessageImage image={message.image} />}{message.kind === 'welcome' ? <WelcomeMessageContent body={message.body} /> : message.body && <SupportMessageText body={message.body} />}</div>
+      {thread && (canRespond || message.body) && <div className="support-message-actions" role="toolbar" aria-label="Message actions">
+        {canRespond && <button type="button" aria-label="Add reaction" data-tip="Add reaction" aria-haspopup="dialog" aria-expanded={pickerOpen} onClick={event => thread.openPicker(message, event.currentTarget)}><SmilePlus size={15} aria-hidden="true" /></button>}
+        {canRespond && <button type="button" aria-label="Reply" data-tip="Reply" onClick={() => thread.reply(message)}><Reply size={15} aria-hidden="true" /></button>}
+        {message.body && <button type="button" aria-label={copied ? 'Copied' : 'Copy text'} data-tip={copied ? 'Copied' : 'Copy text'} data-copied={copied || undefined} onClick={() => void copySupportText(message.body).then(() => setCopied(true), () => {})}>{copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}</button>}
+      </div>}
+    </div>
+    {reactions.length > 0 && <SupportReactionBar reactions={reactions} side={side} names={names} readOnly={!thread || !canRespond} adding={pickerOpen} onToggle={(emoji, active) => thread?.react(message, emoji, active)} onAdd={anchor => thread?.openPicker(message, anchor)} />}
     {!admin && message.kind === 'welcome' && <WelcomeSeenTracker bubbleRef={bubbleRef} ticketId={message.ticketId} messageId={message.id} visible={conversationVisible} />}
     <div className="support-message-meta"><time dateTime={message.createdAt} title={timestamp} aria-label={timestamp}>{messageTime.format(new Date(message.createdAt))}</time>{admin && own && <SupportReceipt seen={seen} />}</div>
   </li>;
@@ -188,7 +230,7 @@ export function SupportPage({ admin = false }: { admin?: boolean }) {
   const settings = supportNotificationActions({
     admin, soundEnabled: support.soundEnabled, desktopEnabled: support.desktopEnabled, mode: support.presence.mode,
     toggleSound: support.toggleSound, enableDesktop: () => void control(support.enableDesktop),
-    testSound: () => void control(support.testSound), setPresence: mode => void control(() => support.setPresence(mode)),
+    testSound: () => void control(support.testSound), testReactionSound: () => void control(support.testReactionSound), setPresence: mode => void control(() => support.setPresence(mode)),
     editStatus,
   });
   const selectedTicket = detail.data?.ticket;
@@ -246,6 +288,7 @@ export function SupportPage({ admin = false }: { admin?: boolean }) {
     </div>
     {!admin && <NewTicket key={`new:${user?.id}`} open={creating} returnFocusRef={newTicketOpener} draftKey={`kinetic-support-draft:${user?.id}:customer:new`} onBack={closeNewTicket} onCreated={id => openTicket(id)} />}
     {admin && editingStatus && <SupportStatusEditor initialValue={support.presence.statusText ?? ''} onSave={support.setStatusText} onClose={() => setEditingStatus(false)} returnFocusRef={statusEditorOpener} />}
+    <SupportActionTooltips />
   </div>;
 }
 
@@ -261,7 +304,11 @@ function NewTicket({ open, returnFocusRef, draftKey, onBack, onCreated }: { open
     send.reset();
   });
   const send = useMutation({
-    mutationFn: () => portalApi<SendResult>('/support/tickets', { method: 'POST', ...supportMessageBody(draft, attachment.image) }),
+    mutationFn: () => {
+      // A new ticket has nothing to quote; send only the ticket fields.
+      const { subject, preferredLanguage, message, clientTicketId, clientMessageId } = draft;
+      return portalApi<SendResult>('/support/tickets', { method: 'POST', ...supportMessageBody({ subject, preferredLanguage, message, clientTicketId, clientMessageId }, attachment.image) });
+    },
     onSuccess: async result => { setDraft(newDraft()); writeDraft(draftKey, null); await attachment.clear(); void client.invalidateQueries({ queryKey: ['support'] }); onCreated(result.ticket.id); },
     onSettled: () => { sending.current = false; },
   });
@@ -299,6 +346,8 @@ function TicketConversation({ admin, ticketId, draftKey, detail, visible }: { ad
   const { user } = useAuth();
   const queryKey = ['support', 'detail', admin, ticketId];
   const [draft, setDraft] = useState(() => readDraft(draftKey));
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const textarea = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (composeRequested && detail.isSuccess && visible && !initialFocusDone.current) {
@@ -332,7 +381,7 @@ function TicketConversation({ admin, ticketId, draftKey, detail, visible }: { ad
   }, [detail.data?.messages]);
   const nextBefore = earlierCursor === undefined ? detail.data?.nextBefore : earlierCursor;
   const reply = useMutation({
-    mutationFn: () => portalApi<SendResult>(`${prefix}/tickets/${encodeURIComponent(ticketId)}/messages`, { method: 'POST', ...supportMessageBody({ clientMessageId: draft.clientMessageId, message: draft.message }, attachment.image) }),
+    mutationFn: () => portalApi<SendResult>(`${prefix}/tickets/${encodeURIComponent(ticketId)}/messages`, { method: 'POST', ...supportMessageBody({ clientMessageId: draft.clientMessageId, message: draft.message, ...(draft.replyTo ? { replyToMessageId: draft.replyTo.id } : {}) }, attachment.image) }),
     onSuccess: async result => {
       const next = newDraft(); setDraft(next); writeDraft(draftKey, null); nearBottom.current = true;
       await attachment.clear();
@@ -350,6 +399,175 @@ function TicketConversation({ admin, ticketId, draftKey, detail, visible }: { ad
   useEffect(() => {
     if (!customerReadOnly && reply.error instanceof PortalApiError && reply.error.code === 'SUPPORT_TICKET_RESOLVED') reply.reset();
   }, [customerReadOnly, reply.error, reply.reset]);
+
+  // Replies, reactions, and showing a quoted original.
+  const support = useSupport();
+  const side: SupportSender = admin ? 'admin' : 'customer';
+  const canRespond = !customerReadOnly;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const nextBeforeRef = useRef(nextBefore);
+  nextBeforeRef.current = nextBefore;
+  const [picker, setPicker] = useState<{ messageId: string; anchor: HTMLElement; own: boolean }>();
+  const pickerRef = useRef(picker);
+  pickerRef.current = picker;
+  const pickerPanel = useRef<HTMLDivElement>(null);
+  const pickerPresence = usePresence(Boolean(picker), pickerPanel);
+  const lastPicker = useRef(picker);
+  if (picker) lastPicker.current = picker;
+  const replySlot = useRef<HTMLDivElement>(null);
+  const replyPresence = usePresence(Boolean(draft.replyTo), replySlot);
+  const lastQuote = useRef(draft.replyTo);
+  if (draft.replyTo) lastQuote.current = draft.replyTo;
+  const [actionsFor, setActionsFor] = useState<string>();
+  const [reactionError, setReactionError] = useState('');
+  const [pendingShow, setPendingShow] = useState<string>();
+  const reactionRequests = useRef(new Map<string, number>());
+  const swipe = useRef<{ pointer: number; item: HTMLElement; messageId: string; x: number; y: number; dx: number; active: boolean; hint?: HTMLElement }>(undefined);
+  const patchReactions = useCallback((messageId: string, reactions: SupportReaction[]) => {
+    const apply = (list: SupportMessage[]) => list.some(message => message.id === messageId)
+      ? list.map(message => message.id === messageId ? withSupportReactions(message, reactions) : message) : list;
+    setRetainedMessages(apply);
+    client.setQueryData<SupportDetail>(['support', 'detail', admin, ticketId], current => current ? { ...current, messages: apply(current.messages) } : current);
+  }, [admin, client, ticketId]);
+  const { subscribeReactions } = support;
+  useEffect(() => subscribeReactions(event => { if (event.ticketId === ticketId) patchReactions(event.messageId, event.reactions); }), [patchReactions, subscribeReactions, ticketId]);
+  useEffect(() => { if (!reactionError) return; const timer = setTimeout(() => setReactionError(''), 6000); return () => clearTimeout(timer); }, [reactionError]);
+  useEffect(() => {
+    if (!actionsFor) return;
+    const outside = (event: PointerEvent) => { if (!(event.target instanceof Element) || event.target.closest('.support-message')?.getAttribute('data-message-id') !== actionsFor) setActionsFor(undefined); };
+    document.addEventListener('pointerdown', outside, true);
+    return () => document.removeEventListener('pointerdown', outside, true);
+  }, [actionsFor]);
+  function updateDraft(next: Draft) { draftRef.current = next; setDraft(next); writeDraft(draftKey, next); reply.reset(); }
+  function startReply(message: SupportMessage) {
+    if (customerReadOnly) return;
+    setActionsFor(undefined);
+    // A different quoted message is a different message, so it needs a new retry ID.
+    updateDraft({ ...draftRef.current, replyTo: quoteSupportMessage(message), clientMessageId: crypto.randomUUID() });
+    if (textarea.current?.getClientRects().length) textarea.current.focus({ preventScroll: true });
+  }
+  function cancelReply() {
+    if (!draftRef.current.replyTo || sending.current) return;
+    const { replyTo: _removed, ...rest } = draftRef.current;
+    updateDraft({ ...rest, clientMessageId: crypto.randomUUID() });
+  }
+  async function react(message: SupportMessage, emoji: SupportReactionEmoji, active: boolean) {
+    if (customerReadOnly) return;
+    const previous = messagesRef.current.find(item => item.id === message.id)?.reactions ?? [];
+    const request = (reactionRequests.current.get(message.id) ?? 0) + 1;
+    reactionRequests.current.set(message.id, request);
+    patchReactions(message.id, setSupportReaction(previous, emoji, side, active));
+    setReactionError('');
+    try {
+      const result = await portalApi<SupportReactionResult>(`${prefix}/tickets/${encodeURIComponent(ticketId)}/messages/${encodeURIComponent(message.id)}/reactions`, { method: 'POST', ...jsonBody({ emoji, active }) });
+      // Only the latest change to a message decides what it shows.
+      if (reactionRequests.current.get(message.id) === request) patchReactions(message.id, result.reactions);
+    } catch (error) {
+      if (reactionRequests.current.get(message.id) === request) patchReactions(message.id, previous);
+      setReactionError(failure(error));
+      // Put the reaction back without reloading the conversation; the periodic refresh reconciles.
+      if (error instanceof PortalApiError && error.code === 'SUPPORT_TICKET_RESOLVED') client.setQueryData<SupportDetail>(queryKey, current => current ? { ...current, ticket: { ...current.ticket, status: 'resolved' } } : current);
+    }
+  }
+  function openPicker(message: SupportMessage, anchor: HTMLElement) {
+    if (customerReadOnly) return;
+    setActionsFor(undefined);
+    setPicker(current => current?.anchor === anchor ? undefined : { messageId: message.id, anchor, own: message.sender === side });
+  }
+  const closePicker = useCallback((restoreFocus: boolean) => {
+    const anchor = pickerRef.current?.anchor;
+    setPicker(undefined);
+    if (restoreFocus && anchor?.isConnected) anchor.focus({ preventScroll: true });
+  }, []);
+  // Bring a message into view and tint it briefly so the eye finds it.
+  const reveal = useCallback((id: string) => {
+    const node = scroller.current;
+    const item = node ? [...node.querySelectorAll<HTMLElement>('[data-message-id]')].find(element => element.dataset.messageId === id) : undefined;
+    if (!node || !item) return false;
+    const highlight = () => {
+      item.removeAttribute('data-highlight'); void item.offsetWidth; item.setAttribute('data-highlight', '');
+      window.setTimeout(() => item.removeAttribute('data-highlight'), 2200);
+    };
+    const box = node.getBoundingClientRect(), rect = item.getBoundingClientRect();
+    if (rect.top >= box.top && rect.bottom <= box.bottom) { highlight(); return true; }
+    nearBottom.current = false;
+    const reduce = window.matchMedia?.('(prefers-reduced-motion:reduce)').matches;
+    node.scrollTo({ top: Math.max(0, node.scrollTop + rect.top - box.top - (node.clientHeight - rect.height) / 2), behavior: reduce ? 'auto' : 'smooth' });
+    let done = false;
+    const finish = () => { if (!done) { done = true; highlight(); } };
+    node.addEventListener('scrollend', finish, { once: true });
+    window.setTimeout(finish, 700);
+    return true;
+  }, []);
+  async function showOriginal(quote: SupportQuotedMessage) {
+    if (reveal(quote.id) || loadingOlder) return;
+    // The original is on an earlier page: load back to it, then show it.
+    setLoadingOlder(true); setOlderError('');
+    try {
+      const pages: SupportMessage[] = [];
+      let cursor = nextBeforeRef.current;
+      for (let page = 0; cursor != null && page < 40; page++) {
+        const result = await portalApi<SupportDetail>(`${prefix}/tickets/${encodeURIComponent(ticketId)}${queryString({ before: cursor })}`);
+        pages.push(...result.messages); cursor = result.nextBefore;
+        if (!result.messages.length || result.messages[0]!.sequence <= quote.sequence) break;
+      }
+      nearBottom.current = false;
+      setRetainedMessages(current => mergeSupportMessages(current, pages)); setEarlierCursor(cursor);
+      setPendingShow(quote.id);
+    } catch (error) { setOlderError(failure(error)); }
+    finally { setLoadingOlder(false); }
+  }
+  useLayoutEffect(() => {
+    if (!pendingShow) return;
+    reveal(pendingShow); setPendingShow(undefined);
+  }, [messages, pendingShow, reveal]);
+  const actions = useRef({ startReply, react, openPicker, showOriginal });
+  actions.current = { startReply, react, openPicker, showOriginal };
+  const thread = useMemo<SupportThreadActions>(() => ({
+    reply: message => actions.current.startReply(message),
+    react: (message, emoji, active) => { void actions.current.react(message, emoji, active); },
+    openPicker: (message, anchor) => actions.current.openPicker(message, anchor),
+    show: quote => { void actions.current.showOriginal(quote); },
+  }), []);
+  // On touch screens: tap a message to show its actions, or swipe it right to reply.
+  function pointerDown(event: ReactPointerEvent<HTMLOListElement>) {
+    if (event.pointerType === 'mouse') return;
+    const target = event.target as Element, item = target.closest<HTMLElement>('.support-message');
+    if (!target.closest('.support-message-line') || target.closest('.support-message-actions') || !item?.dataset.messageId) return;
+    swipe.current = { pointer: event.pointerId, item, messageId: item.dataset.messageId, x: event.clientX, y: event.clientY, dx: 0, active: false };
+  }
+  function pointerMove(event: ReactPointerEvent<HTMLOListElement>) {
+    const current = swipe.current;
+    if (!current || current.pointer !== event.pointerId) return;
+    const dx = event.clientX - current.x, dy = event.clientY - current.y;
+    if (!current.active) {
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { swipe.current = undefined; return; }
+      if (!canRespond || dx <= 10 || dx <= Math.abs(dy)) return;
+      current.active = true; current.item.dataset.swiping = '';
+      current.hint = document.createElement('span'); current.hint.className = 'support-swipe-hint'; current.hint.setAttribute('aria-hidden', 'true');
+      current.hint.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg>';
+      current.item.prepend(current.hint);
+    }
+    current.dx = Math.max(0, Math.min(dx * .6, 64));
+    current.item.style.translate = `${current.dx}px`;
+    current.hint?.style.setProperty('--swipe-progress', String(Math.min(current.dx / 48, 1)));
+  }
+  function pointerEnd(event: ReactPointerEvent<HTMLOListElement>) {
+    const current = swipe.current;
+    if (!current || current.pointer !== event.pointerId) return;
+    swipe.current = undefined;
+    if (!current.active) {
+      const target = event.target as Element;
+      if (event.type === 'pointerup' && !target.closest('button, a')) setActionsFor(open => open === current.messageId ? undefined : current.messageId);
+      return;
+    }
+    const { item, hint, dx, messageId } = current;
+    item.removeAttribute('data-swiping'); item.dataset.swipeRelease = ''; item.style.translate = '0px';
+    window.setTimeout(() => { item.removeAttribute('data-swipe-release'); item.style.translate = ''; hint?.remove(); }, 240);
+    const message = messagesRef.current.find(entry => entry.id === messageId);
+    if (dx >= 48 && message) startReply(message);
+  }
   useLayoutEffect(() => {
     const node = textarea.current;
     if (!node) return;
@@ -454,21 +672,31 @@ function TicketConversation({ admin, ticketId, draftKey, detail, visible }: { ad
   if (detail.isLoading) return <LoadingState label="Loading conversation" shape="thread" />;
   if (detail.error || !detail.data) return <ErrorState error={detail.error} retry={() => void detail.refetch()} />;
   const ticket = detail.data.ticket;
+  const customerLabel = ticket.ownerLabel || ticket.ownerEmail || 'Customer';
+  const pickerState = lastPicker.current, pickerMessage = pickerState && messages.find(message => message.id === pickerState.messageId);
+  const quote = lastQuote.current;
   return <>
     <div className="support-message-area"><div className="support-message-scroll" ref={scroller} tabIndex={0} aria-label="Message history" onScroll={() => { const node = scroller.current; if (node) { nearBottom.current = node.scrollHeight - node.scrollTop - node.clientHeight < 90; if (nearBottom.current) setNewMessages(false); } }}>
       {nextBefore != null && <div className="support-earlier"><Button variant="ghost" disabled={loadingOlder} onClick={() => void loadEarlier()}>{loadingOlder ? 'Loading…' : 'Load earlier messages'}</Button></div>}
       {olderError && <p className="support-notice support-notice-error" role="alert">{olderError} <button type="button" onClick={() => void loadEarlier()}>Try again</button></p>}
       {!messages.length && <p className="support-empty-conversation">{admin ? 'Start the conversation by sending a message.' : 'No messages yet.'}</p>}
-      <ol className="support-messages" aria-label="Messages">{supportThreadEntries(messages).map(({ message, startsDay, startsGroup }) => <Fragment key={message.id}>
+      <ol className="support-messages" aria-label="Messages" onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerEnd} onPointerCancel={pointerEnd}>{supportThreadEntries(messages).map(({ message, startsDay, startsGroup }) => <Fragment key={message.id}>
         {startsDay && <li className="support-date-divider"><time dateTime={message.createdAt}>{messageDay.format(new Date(message.createdAt))}</time></li>}
-        <SupportMessageBubble message={message} admin={admin} customerReadSequence={ticket.customerReadSequence} showAuthor={startsGroup} customerLabel={ticket.ownerLabel || ticket.ownerEmail || 'Customer'} conversationVisible={visible} />
+        <SupportMessageBubble message={message} admin={admin} customerReadSequence={ticket.customerReadSequence} showAuthor={startsGroup} customerLabel={customerLabel} conversationVisible={visible}
+          thread={thread} canRespond={canRespond} pickerOpen={picker?.messageId === message.id} actionsOpen={actionsFor === message.id} />
       </Fragment>)}</ol>
     </div>{newMessages && <Button variant="secondary" className="support-jump" onClick={scrollBottom}><ArrowDown size={14} />New messages</Button>}</div>
+    {pickerPresence.present && pickerState && pickerMessage && <SupportReactionPicker panelRef={pickerPanel} anchor={pickerState.anchor} own={pickerState.own} closing={pickerPresence.closing}
+      selected={new Set((pickerMessage.reactions ?? []).filter(reaction => reaction.sender === side).map(reaction => reaction.emoji))}
+      onSelect={(emoji, active, keyboard) => { void react(pickerMessage, emoji, active); closePicker(keyboard); }} onClose={closePicker} />}
     {customerReadOnly ? <div className="support-composer"><p className="support-resolved-note" role="status"><CircleCheck size={14} />This ticket is resolved. Create a new ticket for more help.</p></div> : <form className="support-composer" onSubmit={submit}>
       {ticket.status === 'resolved' && <p className="support-resolved-note"><CircleCheck size={14} />This ticket is resolved. Reopen it if more help is needed.</p>}
+      {reactionError && <p className="support-notice support-notice-error" role="alert">{reactionError} Your reaction was not saved.</p>}
       {reply.error && <p className="support-notice support-notice-error" role="alert">{failure(reply.error)} Your message is saved. Try sending again.</p>}
-      <div className="support-compose-row"><label className="support-compose-label"><span className="support-visually-hidden">Your message</span><textarea ref={textarea} className="field-textarea" aria-label="Your message" placeholder="Write a message…" rows={1} maxLength={10000} required={!attachment.image} readOnly={reply.isPending} aria-busy={reply.isPending || undefined} value={draft.message} onPaste={event => { if (!sending.current) attachment.onPaste(event); }} onChange={event => { const next = { ...draft, message: event.target.value, clientMessageId: crypto.randomUUID() }; setDraft(next); writeDraft(draftKey, next); reply.reset(); }} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} /></label><Button disabled={reply.isPending || attachment.busy || (!draft.message.trim() && !attachment.image)}><Send size={15} />{reply.isPending ? 'Sending…' : reply.error ? 'Try again' : 'Send'}</Button></div>
-      <div className="support-compose-actions"><SupportImagePicker attachment={attachment} disabled={reply.isPending} /><span className="support-compose-hint"><span className="support-key-hint">Enter to send · Shift + Enter for a new line</span>{(draft.message || attachment.image) && <span className="support-mobile-hint">Your draft is saved</span>}</span></div>
+      {replyPresence.present && quote && <div ref={replySlot}><SupportReplyPreview quote={quote} author={quote.sender === side ? 'your message' : quote.sender === 'admin' ? 'kineticRouter Support' : customerLabel} closing={replyPresence.closing}
+        onCancel={() => { cancelReply(); textarea.current?.focus({ preventScroll: true }); }} /></div>}
+      <div className="support-compose-row"><label className="support-compose-label"><span className="support-visually-hidden">Your message</span><textarea ref={textarea} className="field-textarea" aria-label="Your message" placeholder="Write a message…" rows={1} maxLength={10000} required={!attachment.image} readOnly={reply.isPending} aria-busy={reply.isPending || undefined} value={draft.message} onPaste={event => { if (!sending.current) attachment.onPaste(event); }} onChange={event => { const next = { ...draft, message: event.target.value, clientMessageId: crypto.randomUUID() }; setDraft(next); writeDraft(draftKey, next); reply.reset(); }} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } else if (event.key === 'Escape' && draftRef.current.replyTo && !reply.isPending) { event.preventDefault(); cancelReply(); } }} /></label><Button disabled={reply.isPending || attachment.busy || (!draft.message.trim() && !attachment.image)}><Send size={15} />{reply.isPending ? 'Sending…' : reply.error ? 'Try again' : 'Send'}</Button></div>
+      <div className="support-compose-actions"><SupportImagePicker attachment={attachment} disabled={reply.isPending} /><span className="support-compose-hint"><span className="support-key-hint">Enter to send · Shift + Enter for a new line</span>{draft.replyTo && <span className="support-key-hint"> · Esc to cancel the reply</span>}{(draft.message || attachment.image) && <span className="support-mobile-hint">Your draft is saved</span>}</span></div>
     </form>}
   </>;
 }

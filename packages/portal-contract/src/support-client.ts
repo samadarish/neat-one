@@ -4,7 +4,7 @@ import { scheduleSupportWelcome } from './support-welcome-client.js';
 
 export { consumeSupportStream, clearSupportDrafts } from './support-stream-client.js';
 export { SupportAudio, SupportAudioBlockedError, SUPPORT_AUDIO_BOOTSTRAP_SCRIPT } from './support-audio.js';
-export { claimSupportAlert, isIncomingSupportMessage, readSupportPreferences, supportPreferenceKey, SUPPORT_SOUND_URL } from './support-alerts.js';
+export { claimSupportAlert, isIncomingSupportMessage, readSupportPreferences, supportPreferenceKey, SUPPORT_SOUND_URL, SUPPORT_REACTION_SOUND_URL, SUPPORT_REACTION_SOUND_GAIN, type SupportSoundKind } from './support-alerts.js';
 export { SupportSoundController } from './support-sound-client.js';
 export { SUPPORT_WELCOME_DELAY_MS, scheduleSupportWelcome } from './support-welcome-client.js';
 export const SUPPORT_REPLY_NOTICE_MS = 6_500;

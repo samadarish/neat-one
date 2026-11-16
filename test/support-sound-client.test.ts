@@ -43,6 +43,18 @@ describe('shared support sound delivery', () => {
     await controller.notify('first-reply');
     expect(audio.instances[0]!.start).toHaveBeenCalledOnce();
   });
+  it('plays a reaction with the reaction sound, claiming it once by the reaction ID', async () => {
+    const f = fixture(), first = f.create(), second = f.create();
+    await Promise.all([first.notify('reaction-1', 'reaction'), second.notify('reaction-1', 'reaction')]);
+    const prepared = audio.instances.flatMap(instance => instance.prepare.mock.calls.map(call => call[0]));
+    expect(prepared).toEqual(['reaction', 'reaction']);
+    const started = audio.instances.flatMap(instance => instance.start.mock.calls.map(call => call[0]));
+    expect(started).toEqual(['reaction']);
+    expect([...f.claims]).toEqual(['reaction-1']);
+    f.preferences.sound = false;
+    await first.notify('reaction-2', 'reaction');
+    expect(audio.instances.flatMap(instance => instance.start.mock.calls)).toHaveLength(1);
+  });
   it('retries activation on ordinary clicks, typing, taps, and returning to the page and removes listeners on logout', () => {
     const f = fixture(), controller = f.create(), listen = vi.spyOn(window, 'addEventListener');
     controller.start();

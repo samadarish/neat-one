@@ -13,7 +13,8 @@ vi.mock('../lib/api', async importOriginal => ({ ...await importOriginal<typeof 
 vi.mock('../lib/auth', () => ({ useAuth: () => ({ user: { id: 'image-test-admin', role: 'admin', status: 'active' } }) }));
 vi.mock('../lib/support-context', () => ({ useSupport: () => ({
   presence: { status: 'online', mode: 'automatic' }, connection: 'connected', unreadCount: 0,
-  soundEnabled: false, desktopEnabled: false, toggleSound: vi.fn(), enableDesktop: vi.fn(), testSound: vi.fn(), setPresence: vi.fn(),
+  soundEnabled: false, desktopEnabled: false, toggleSound: vi.fn(), enableDesktop: vi.fn(), testSound: vi.fn(), testReactionSound: vi.fn(), setPresence: vi.fn(),
+  subscribeReactions: () => () => {},
 }) }));
 
 const ticket: SupportTicket = {

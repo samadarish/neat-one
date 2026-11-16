@@ -10,7 +10,20 @@ export const SUPPORT_LANGUAGE_LABELS: Record<SupportLanguage, string> = {
 };
 export type SupportPresence = { status: 'online' | 'away' | 'offline'; mode?: SupportPresenceMode; statusText?: string; lastSeenAt?: string | null };
 export type SupportImage = { url: string; mimeType: 'image/webp'; width: number; height: number; byteSize: number };
-export type SupportMessage = { id: string; ticketId: string; sequence: number; sender: SupportSender; body: string; createdAt: string; image?: SupportImage; kind?: 'welcome' };
+/** A fixed, professional set. Only these keys are stored; the console decides how each one looks. */
+export const SUPPORT_REACTION_EMOJI = ['thumbs_up', 'thumbs_down', 'check', 'cross', 'bulb', 'handshake'] as const;
+export type SupportReactionEmoji = typeof SUPPORT_REACTION_EMOJI[number];
+/** One side's reaction. Reactions name the side, never the person. */
+export type SupportReaction = { emoji: SupportReactionEmoji; sender: SupportSender };
+/** A copy of the message a reply quotes, taken when the reply is sent. Messages never change afterwards. */
+export type SupportQuotedMessage = { id: string; sequence: number; sender: SupportSender; body: string; image?: SupportImage; kind?: 'welcome' };
+export type SupportMessage = {
+  id: string; ticketId: string; sequence: number; sender: SupportSender; body: string; createdAt: string; image?: SupportImage; kind?: 'welcome';
+  replyTo?: SupportQuotedMessage; reactions?: SupportReaction[];
+};
+/** Describes a reaction that was just added, so the other side can be notified once. */
+export type SupportReactionChange = { id: string; emoji: SupportReactionEmoji; sender: SupportSender };
+export type SupportReactionResult = { ticketId: string; messageId: string; reactions: SupportReaction[] };
 export type SupportTicket = {
   id: string; subject: string; status: SupportStatus; createdAt: string; updatedAt: string;
   preferredLanguage: SupportLanguage;
@@ -29,8 +42,10 @@ export type SupportWelcomeRecipient = {
 export type SupportWelcomePage = { items: SupportWelcomeRecipient[]; total: number };
 export type SupportNotificationPreferences = { sound: boolean; initialized: boolean };
 export type SupportEvent = {
-  type: 'ready' | 'message' | 'tickets' | 'read' | 'presence' | 'notification-preferences';
+  type: 'ready' | 'message' | 'tickets' | 'read' | 'presence' | 'notification-preferences' | 'reaction';
   ticketId?: string; message?: SupportMessage; presence?: SupportPresence; preferences?: SupportNotificationPreferences;
+  /** Reaction events carry the message's complete reaction list, and `added` when one was just added. */
+  messageId?: string; reactions?: SupportReaction[]; added?: SupportReactionChange;
 };
 export const supportNotificationPreferencesSchema = z.object({ sound: z.boolean(), initialize: z.boolean().optional() }).strict();
 export const supportNotificationClaimSchema = z.object({ messageId: z.string().uuid() }).strict();
@@ -40,7 +55,9 @@ export const supportCreateSchema = z.object({
   preferredLanguage: z.enum(SUPPORT_LANGUAGE_CODES).default('en'),
 });
 // A blank body is permitted only with a validated image; the support store enforces that invariant.
-export const supportReplySchema = z.object({ clientMessageId: z.string().uuid(), message: z.string().trim().max(10000) });
+export const supportReplySchema = z.object({ clientMessageId: z.string().uuid(), message: z.string().trim().max(10000), replyToMessageId: z.string().uuid().optional() });
+/** Sets one reaction on or off; repeating a request changes nothing. */
+export const supportReactionSchema = z.object({ emoji: z.enum(SUPPORT_REACTION_EMOJI), active: z.boolean() }).strict();
 export const supportReadSchema = z.object({ sequence: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER) });
 export const supportStatusSchema = z.object({ status: z.enum(['open', 'resolved']) });
 export const supportPresenceSchema = z.object({
@@ -57,4 +74,5 @@ export type SupportPresenceUpdate = z.infer<typeof supportPresenceSchema>;
 export type SupportWelcomeQuery = z.infer<typeof supportWelcomeListSchema>;
 export type SupportCreateInput = z.input<typeof supportCreateSchema>;
 export type SupportReplyInput = z.infer<typeof supportReplySchema>;
+export type SupportReactionInput = z.infer<typeof supportReactionSchema>;
 export type SupportListQuery = z.infer<typeof supportListSchema>;

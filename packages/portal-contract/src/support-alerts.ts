@@ -1,6 +1,13 @@
 import type { SupportMessage } from './support.js';
 
 export const SUPPORT_SOUND_URL = '/sounds/message-notification.mp3';
+export const SUPPORT_REACTION_SOUND_URL = '/sounds/reaction-notification.mp3';
+/**
+ * Both supplied files are equally loud (about 0.1 RMS while sounding), so half
+ * gain (−6 dB) keeps a reaction clearly quieter than a new message.
+ */
+export const SUPPORT_REACTION_SOUND_GAIN = 0.5;
+export type SupportSoundKind = 'message' | 'reaction';
 export const supportPreferenceKey = (userId: string) => `kinetic-support-alerts:${userId}`;
 export function readSupportPreferences(userId: string, storage: Pick<Storage, 'getItem'> | undefined): { sound: boolean; desktop: boolean } {
   try {

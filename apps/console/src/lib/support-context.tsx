@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type PropsWithChildren } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router-dom';
-import type { SupportEvent, SupportMessage, SupportPresence, SupportPresenceMode, SupportTicketPage, SupportWelcomeResult } from '@kineticrouter/portal-contract';
+import type { SupportEvent, SupportMessage, SupportPresence, SupportPresenceMode, SupportReactionChange, SupportTicketPage, SupportWelcomeResult } from '@kineticrouter/portal-contract';
+import { useTranslations } from '@kineticrouter/i18n/react';
 import { useAuth } from './auth';
 import { getCsrfToken, jsonBody, portalApi } from './api';
 import { clearSupportDrafts, consumeSupportStream } from './support-stream';
@@ -11,12 +12,21 @@ import { clearSupportImageDrafts } from './support-image-drafts';
 import { scheduleSupportWelcome } from './support-welcome';
 import { setTitleUnreadCount } from './page-title';
 import { usePresence } from '@kineticrouter/brand-ui';
+import { supportReaction } from './support-reactions';
+
+/** A reaction event for an open conversation to apply. */
+export type SupportReactionEvent = Required<Pick<SupportEvent, 'ticketId' | 'messageId' | 'reactions'>>;
+type ReactionNotice = SupportReactionChange & { ticketId: string };
+/** Reactions within this interval share one sound, so quick changes never chime repeatedly. */
+const REACTION_SOUND_GAP_MS = 2500;
 
 type Connection = 'connecting' | 'connected' | 'reconnecting' | 'unavailable';
 type SupportContextValue = {
   presence: SupportPresence; connection: Connection; unreadCount: number;
   soundEnabled: boolean; soundReady: boolean; soundBlocked: boolean; desktopEnabled: boolean; error?: string;
-  enableSound(): Promise<void>; toggleSound(): void; testSound(): Promise<void>;
+  enableSound(): Promise<void>; toggleSound(): void; testSound(): Promise<void>; testReactionSound(): Promise<void>;
+  /** Live reaction changes, for the open conversation. Returns the unsubscribe function. */
+  subscribeReactions(listener: (event: SupportReactionEvent) => void): () => void;
   enableDesktop(): Promise<void>; setPresence(mode: SupportPresenceMode): Promise<void>;
   setStatusText(text: string): Promise<void>;
 };
@@ -35,13 +45,18 @@ export function SupportProvider({ children }: PropsWithChildren) {
   const [soundReady, setSoundReady] = useState(false), [soundBlocked, setSoundBlocked] = useState(false), [error, setError] = useState<string>();
   const [notice, setNotice] = useState<SupportMessage>(), [restart, setRestart] = useState(0);
   const [welcomeNotice, setWelcomeNotice] = useState<SupportMessage>();
+  const [reactionNotice, setReactionNotice] = useState<ReactionNotice>();
+  const reactionListeners = useRef(new Set<(event: SupportReactionEvent) => void>());
+  const { text } = useTranslations();
   // Toasts fade out showing what they showed, after their message has been cleared.
-  const noticeToastRef = useRef<HTMLDivElement>(null), welcomeToastRef = useRef<HTMLDivElement>(null);
+  const noticeToastRef = useRef<HTMLDivElement>(null), welcomeToastRef = useRef<HTMLDivElement>(null), reactionToastRef = useRef<HTMLDivElement>(null);
   const noticeToast = usePresence(Boolean(notice), noticeToastRef), welcomeToast = usePresence(Boolean(welcomeNotice), welcomeToastRef);
-  const lastNotice = useRef(notice), lastWelcome = useRef(welcomeNotice);
+  const reactionToast = usePresence(Boolean(reactionNotice), reactionToastRef);
+  const lastNotice = useRef(notice), lastWelcome = useRef(welcomeNotice), lastReaction = useRef(reactionNotice);
   if (notice) lastNotice.current = notice;
   if (welcomeNotice) lastWelcome.current = welcomeNotice;
-  const noticeShown = lastNotice.current, welcomeShown = lastWelcome.current;
+  if (reactionNotice) lastReaction.current = reactionNotice;
+  const noticeShown = lastNotice.current, welcomeShown = lastWelcome.current, reactionShown = lastReaction.current;
   const [welcomeRestart, setWelcomeRestart] = useState(0);
   const alertRef = useRef<((message: SupportMessage, welcome?: boolean) => void) | undefined>(undefined);
   const connectionRef = useRef(connection);
@@ -75,6 +90,14 @@ export function SupportProvider({ children }: PropsWithChildren) {
     try { await getSound().test(); }
     catch (cause) { if (!(cause instanceof SupportAudioBlockedError)) setError((cause as Error).message); }
   }, [getSound]);
+  const testReactionSound = useCallback(async () => {
+    try { await getSound().test('reaction'); }
+    catch (cause) { if (!(cause instanceof SupportAudioBlockedError)) setError((cause as Error).message); }
+  }, [getSound]);
+  const subscribeReactions = useCallback((listener: (event: SupportReactionEvent) => void) => {
+    reactionListeners.current.add(listener);
+    return () => { reactionListeners.current.delete(listener); };
+  }, []);
   const toggleSound = useCallback(() => {
     if (!preferencesRef.current.sound) { void enableSound(); return; }
     savePreferences({ ...preferencesRef.current, sound: false });
@@ -110,7 +133,8 @@ export function SupportProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     const controller = new AbortController(), received = new Set<string>();
     let stopped = false, retryTimer: ReturnType<typeof setTimeout> | undefined, failures = 0;
-    const stop = () => { stopped = true; controller.abort(); clearTimeout(retryTimer); soundRef.current?.close(); soundRef.current = null; setNotice(undefined); setWelcomeNotice(undefined); try { clearSupportDrafts(window.sessionStorage); } catch { /* Restricted storage. */ } void clearSupportImageDrafts(userId); };
+    let lastReactionSound = 0;
+    const stop = () => { stopped = true; controller.abort(); clearTimeout(retryTimer); soundRef.current?.close(); soundRef.current = null; setNotice(undefined); setWelcomeNotice(undefined); setReactionNotice(undefined); try { clearSupportDrafts(window.sessionStorage); } catch { /* Restricted storage. */ } void clearSupportImageDrafts(userId); };
     const signedOut = () => { stop(); try { localStore()?.setItem(`kinetic-support-logout:${userId}`, `${Date.now()}:${Math.random()}`); } catch { /* The server also expires streams. */ } };
     const retryLogout = () => { setRestart(value => value + 1); setWelcomeRestart(value => value + 1); };
     const refresh = () => { void client.invalidateQueries({ queryKey: ['support'] }); void portalApi<SupportPresence>(`${prefix}/presence`, { signal: controller.signal }).then(value => { if (!stopped) setPresenceState(value); }).catch(() => {}); };
@@ -138,12 +162,31 @@ export function SupportProvider({ children }: PropsWithChildren) {
         }
       });
     };
+    // A reaction from the other side plays the quieter reaction sound once per browser session,
+    // and shows a notice unless its conversation is already open. Reactions never count as unread.
+    const reactionAlert = (ticketId: string, added: SupportReactionChange) => {
+      if (stopped || added.sender !== (admin ? 'customer' : 'admin') || received.has(added.id)) return;
+      received.add(added.id); if (received.size > 1000) received.delete(received.values().next().value!);
+      const selected = new URLSearchParams(window.location.search).get('ticket');
+      if (!window.location.pathname.endsWith('/support') || selected !== ticketId) setReactionNotice({ ...added, ticketId });
+      const now = Date.now();
+      if (preferencesRef.current.sound && now - lastReactionSound >= REACTION_SOUND_GAP_MS) {
+        lastReactionSound = now;
+        void getSound().notify(added.id, 'reaction');
+      }
+    };
     alertRef.current = alert;
     const onEvent = (event: SupportEvent) => {
       if (stopped) return;
       if ((event.type === 'ready' || event.type === 'notification-preferences') && event.preferences) { const sound = getSound(); sound.start(); void sound.connect(event.preferences); }
       if (event.type === 'ready') { failures = 0; setConnection('connected'); refresh(); }
       else if (event.type === 'presence' && event.presence) setPresenceState(previous => ({ ...previous, ...event.presence }));
+      else if (event.type === 'reaction') {
+        if (!event.ticketId || !event.messageId || !event.reactions) return;
+        const change = { ticketId: event.ticketId, messageId: event.messageId, reactions: event.reactions };
+        for (const listener of reactionListeners.current) listener(change);
+        if (event.added) reactionAlert(event.ticketId, event.added);
+      }
       else { void client.invalidateQueries({ queryKey: ['support'] }); if (event.type === 'message' && event.message && event.message.kind !== 'welcome') alert(event.message); }
     };
     async function connect() {
@@ -224,12 +267,17 @@ export function SupportProvider({ children }: PropsWithChildren) {
   }, [admin, connection, prefix]);
   useEffect(() => { setTitleUnreadCount(unreadCount); return () => setTitleUnreadCount(0); }, [unreadCount]);
   useEffect(() => { if (!notice) return; const timer = setTimeout(() => setNotice(undefined), 6500); return () => clearTimeout(timer); }, [notice]);
+  useEffect(() => { if (!reactionNotice) return; const timer = setTimeout(() => setReactionNotice(undefined), 6500); return () => clearTimeout(timer); }, [reactionNotice]);
+  useEffect(() => {
+    if (reactionNotice && location.pathname.endsWith('/support') && new URLSearchParams(location.search).get('ticket') === reactionNotice.ticketId) setReactionNotice(undefined);
+  }, [location.pathname, location.search, reactionNotice]);
   const setPresence = useCallback(async (mode: SupportPresenceMode) => { const value = await portalApi<SupportPresence>(`${prefix}/presence`, { method: 'PATCH', ...jsonBody({ mode }) }); setPresenceState(value); }, [prefix]);
   const setStatusText = useCallback(async (statusText: string) => { const value = await portalApi<SupportPresence>(`${prefix}/presence`, { method: 'PATCH', ...jsonBody({ statusText }) }); setPresenceState(value); }, [prefix]);
-  return <SupportContext.Provider value={{ presence, connection, unreadCount, soundEnabled: preferences.sound, soundReady, soundBlocked, desktopEnabled: preferences.desktop && typeof Notification !== 'undefined' && Notification.permission === 'granted', error, enableSound, toggleSound, testSound, enableDesktop, setPresence, setStatusText }}>
+  return <SupportContext.Provider value={{ presence, connection, unreadCount, soundEnabled: preferences.sound, soundReady, soundBlocked, desktopEnabled: preferences.desktop && typeof Notification !== 'undefined' && Notification.permission === 'granted', error, enableSound, toggleSound, testSound, testReactionSound, subscribeReactions, enableDesktop, setPresence, setStatusText }}>
     {children}
     <div className="support-message-notices">
     {welcomeToast.present && welcomeShown && <div ref={welcomeToastRef} className="support-message-toast support-welcome-toast" role="status" data-closing={welcomeToast.closing || undefined} inert={welcomeToast.closing || undefined}><button aria-label="Open welcome chat" onClick={() => { navigate(`/support?ticket=${encodeURIComponent(welcomeShown.ticketId)}`); setWelcomeNotice(undefined); }}><strong>Welcome to kineticRouter!</strong><span>Questions about the API? We’re here to help.</span><span className="support-toast-action">Open chat</span></button><button className="icon-button" aria-label="Dismiss welcome notification" onClick={() => setWelcomeNotice(undefined)}>×</button></div>}
+    {reactionToast.present && reactionShown && <div ref={reactionToastRef} className="support-message-toast support-reaction-toast" role="status" data-closing={reactionToast.closing || undefined} inert={reactionToast.closing || undefined}><button onClick={() => { navigate(`${admin ? '/admin/support' : '/support'}?ticket=${encodeURIComponent(reactionShown.ticketId)}`); setReactionNotice(undefined); }}><strong>New reaction</strong><span><span className="support-emoji" aria-hidden="true">{supportReaction(reactionShown.emoji).symbol}</span> {admin ? `A customer reacted with ${text(supportReaction(reactionShown.emoji).label)}` : `kineticRouter Support reacted with ${text(supportReaction(reactionShown.emoji).label)}`}</span></button><button className="icon-button" aria-label="Dismiss reaction notification" onClick={() => setReactionNotice(undefined)}>×</button></div>}
     {noticeToast.present && noticeShown && <div ref={noticeToastRef} className="support-message-toast" role="status" data-closing={noticeToast.closing || undefined} inert={noticeToast.closing || undefined}><button onClick={() => { navigate(`${admin ? '/admin/support' : '/support'}?ticket=${encodeURIComponent(noticeShown.ticketId)}`); setNotice(undefined); }}><strong>New support message</strong><span>{noticeShown.body.trim().slice(0, 100) || 'Image'}</span></button><button className="icon-button" aria-label="Dismiss message notification" onClick={() => setNotice(undefined)}>×</button></div>}
     </div>
   </SupportContext.Provider>;

@@ -485,6 +485,48 @@ for (const kind of ['memory', 'postgres'] as const) {
       expect((await store.detail(customer, ticket.id)).ticket.messageCount).toBe(1);
     });
 
+    it('stores a quoted copy with a reply and rejects quotes from another ticket', async () => {
+      const first = await store.create(customer, input());
+      const long = await store.reply(admin, first.ticket.id, reply('x'.repeat(400)));
+      const quoted = await store.reply(customer, first.ticket.id, { ...reply('Thanks'), replyToMessageId: long.message.id });
+      expect(quoted.message.replyTo).toEqual({ id: long.message.id, sequence: 2, sender: 'admin', body: 'x'.repeat(280) });
+      const withImage = await store.reply(admin, first.ticket.id, reply(''), await image());
+      const imageQuote = await store.reply(customer, first.ticket.id, { ...reply('Got it'), replyToMessageId: withImage.message.id });
+      expect(imageQuote.message.replyTo).toMatchObject({ id: withImage.message.id, body: '', image: { mimeType: 'image/webp' } });
+      const second = await store.create(customer, input('Another'));
+      await expect(store.reply(customer, first.ticket.id, { ...reply('No'), replyToMessageId: second.message.id })).rejects.toMatchObject({ status: 400, code: 'SUPPORT_REPLY_UNAVAILABLE' });
+      const detail = await store.detail(customer, first.ticket.id);
+      expect(detail.messages.map(message => message.replyTo?.id ?? null)).toEqual([null, null, long.message.id, null, withImage.message.id]);
+    });
+
+    it('keeps one reaction per side and emoji in first-added order, enforcing ownership and resolution', async () => {
+      const { ticket, message } = await store.create(customer, input());
+      const added = await store.react(admin, ticket.id, message.id, { emoji: 'bulb', active: true });
+      expect(added).toMatchObject({ ownerId: customer.id, changed: true, reactions: [{ emoji: 'bulb', sender: 'admin' }], added: { emoji: 'bulb', sender: 'admin' } });
+      const again = await store.react(admin, ticket.id, message.id, { emoji: 'bulb', active: true });
+      expect(again.changed).toBe(false); expect(again.added).toBeUndefined();
+      await store.react(customer, ticket.id, message.id, { emoji: 'thumbs_up', active: true });
+      await store.react(customer, ticket.id, message.id, { emoji: 'bulb', active: true });
+      expect((await store.detail(admin, ticket.id)).messages[0]!.reactions).toEqual([
+        { emoji: 'bulb', sender: 'admin' }, { emoji: 'thumbs_up', sender: 'customer' }, { emoji: 'bulb', sender: 'customer' },
+      ]);
+      const removed = await store.react(customer, ticket.id, message.id, { emoji: 'thumbs_up', active: false });
+      expect(removed).toMatchObject({ changed: true, reactions: [{ emoji: 'bulb', sender: 'admin' }, { emoji: 'bulb', sender: 'customer' }] });
+      expect((await store.react(customer, ticket.id, message.id, { emoji: 'thumbs_up', active: false })).changed).toBe(false);
+      await expect(store.react(other, ticket.id, message.id, { emoji: 'check', active: true })).rejects.toMatchObject({ status: 404 });
+      await expect(store.react(customer, ticket.id, randomUUID(), { emoji: 'check', active: true })).rejects.toMatchObject({ status: 404, code: 'SUPPORT_MESSAGE_NOT_FOUND' });
+      await expect(store.react(customer, ticket.id, message.id, { emoji: 'eyes' as never, active: true })).rejects.toMatchObject({ status: 400 });
+      // Concurrent identical requests add one reaction.
+      const together = await Promise.all(Array.from({ length: 6 }, () => store.react(admin, ticket.id, message.id, { emoji: 'check', active: true })));
+      expect(together.filter(result => result.added)).toHaveLength(1);
+      // Reactions neither reorder the inbox nor count as unread.
+      expect((await storedTicket(ticket.id)).updatedAt).toBe(ticket.updatedAt);
+      expect((await store.list(customer, all)).unreadCount).toBe(0);
+      await store.setStatus(admin, ticket.id, 'resolved');
+      await expect(store.react(customer, ticket.id, message.id, { emoji: 'check', active: true })).rejects.toMatchObject({ status: 403, code: 'SUPPORT_TICKET_RESOLVED' });
+      expect((await store.react(admin, ticket.id, message.id, { emoji: 'cross', active: true })).changed).toBe(true);
+    });
+
     it('stores one private image per message and enforces ownership on every image read', async () => {
       const attachment = await image();
       const created = await store.create(customer, { ...input(), message: '' }, attachment);

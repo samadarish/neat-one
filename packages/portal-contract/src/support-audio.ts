@@ -1,4 +1,9 @@
-import { SUPPORT_SOUND_URL } from './support-alerts.js';
+import { SUPPORT_REACTION_SOUND_GAIN, SUPPORT_REACTION_SOUND_URL, SUPPORT_SOUND_URL, type SupportSoundKind } from './support-alerts.js';
+
+const SOUNDS: Record<SupportSoundKind, { url: string; gain: number }> = {
+  message: { url: SUPPORT_SOUND_URL, gain: 1 },
+  reaction: { url: SUPPORT_REACTION_SOUND_URL, gain: SUPPORT_REACTION_SOUND_GAIN },
+};
 
 export class SupportAudioBlockedError extends Error {
   constructor() { super('Interact with this page to activate message sounds.'); this.name = 'SupportAudioBlockedError'; }
@@ -31,9 +36,9 @@ export const SUPPORT_AUDIO_BOOTSTRAP_SCRIPT = String.raw`(() => {
 /** One quietly activated audio context per signed-in tab; activation never plays a sample. */
 export class SupportAudio {
   private context?: AudioContext;
-  private buffer?: AudioBuffer;
-  private loading?: Promise<AudioBuffer>;
-  private loadController?: AbortController;
+  private readonly buffers = new Map<SupportSoundKind, AudioBuffer>();
+  private readonly loading = new Map<SupportSoundKind, Promise<AudioBuffer>>();
+  private readonly loadControllers = new Set<AbortController>();
   private current?: Playback;
   private blocked = false;
   private closed = false;
@@ -80,20 +85,23 @@ export class SupportAudio {
     this.blocked = false; this.report();
   }
 
-  private loadBuffer() {
-    if (this.buffer) return Promise.resolve(this.buffer);
-    if (!this.loading) {
+  private loadBuffer(kind: SupportSoundKind = 'message') {
+    const loaded = this.buffers.get(kind);
+    if (loaded) return Promise.resolve(loaded);
+    let loading = this.loading.get(kind);
+    if (!loading) {
       const context = this.getContext(), controller = new AbortController();
-      this.loadController = controller;
+      this.loadControllers.add(controller);
       const timer = setTimeout(() => controller.abort(), 5000);
-      this.loading = fetch(SUPPORT_SOUND_URL, { signal: controller.signal })
+      loading = fetch(SOUNDS[kind].url, { signal: controller.signal })
         .then(response => { if (!response.ok) throw new Error('The message sound could not be loaded.'); return response.arrayBuffer(); })
         .then(bytes => context.decodeAudioData(bytes))
-        .then(buffer => { if (this.closed) throw new Error('Message sounds are closed.'); this.buffer = buffer; return buffer; })
-        .catch(cause => { this.loading = undefined; throw cause; })
-        .finally(() => { clearTimeout(timer); });
+        .then(buffer => { if (this.closed) throw new Error('Message sounds are closed.'); this.buffers.set(kind, buffer); return buffer; })
+        .catch(cause => { this.loading.delete(kind); throw cause; })
+        .finally(() => { clearTimeout(timer); this.loadControllers.delete(controller); });
+      this.loading.set(kind, loading);
     }
-    return this.loading;
+    return loading;
   }
 
   /** Call directly from a trusted gesture, before awaiting anything else. */
@@ -104,25 +112,29 @@ export class SupportAudio {
   }
 
   /** Preparation occurs outside the cross-tab lock so blocked tabs cannot hold it. */
-  async prepare() { await this.resume(true); await this.loadBuffer(); }
+  async prepare(kind: SupportSoundKind = 'message') { await this.resume(true); await this.loadBuffer(kind); }
 
   whenIdle() { return this.current?.finished ?? Promise.resolve(); }
 
   /** Starts immediately, returning completion separately so the claim lock stays short. */
-  start(): Promise<void> {
-    if (!this.buffer || this.context?.state !== 'running' || this.closed) {
+  start(kind: SupportSoundKind = 'message'): Promise<void> {
+    const buffer = this.buffers.get(kind);
+    if (!buffer || this.context?.state !== 'running' || this.closed) {
       this.blocked = !this.closed; this.report(); throw new SupportAudioBlockedError();
     }
     this.current?.stop();
     const source = this.context.createBufferSource();
-    source.buffer = this.buffer;
-    source.connect(this.context.destination);
+    source.buffer = buffer;
+    // A reaction plays through a gain stage so it stays quieter than a new message.
+    const gain = SOUNDS[kind].gain === 1 ? undefined : this.context.createGain();
+    if (gain) { gain.gain.value = SOUNDS[kind].gain; source.connect(gain); gain.connect(this.context.destination); }
+    else source.connect(this.context.destination);
     let finish!: () => void;
     const finished = new Promise<void>(resolve => { finish = resolve; });
     let timer: ReturnType<typeof setTimeout> | undefined, ended = false;
     const cleanup = () => {
       if (ended) return;
-      ended = true; clearTimeout(timer); source.onended = null; source.disconnect();
+      ended = true; clearTimeout(timer); source.onended = null; source.disconnect(); gain?.disconnect();
       if (this.current === playback) this.current = undefined;
       finish();
     };
@@ -130,7 +142,7 @@ export class SupportAudio {
     this.current = playback;
     source.onended = cleanup;
     // A suspended/frozen document must not retain an indefinitely pending queue.
-    timer = setTimeout(playback.stop, Math.min(10000, this.buffer.duration * 1000 + 1000));
+    timer = setTimeout(playback.stop, Math.min(10000, buffer.duration * 1000 + 1000));
     try { source.start(); } catch (cause) { playback.stop(); throw cause; }
     return finished;
   }
@@ -138,12 +150,12 @@ export class SupportAudio {
   cancel() { this.current?.stop(); this.blocked = false; this.report(); }
   close() {
     if (this.closed) return;
-    this.closed = true; this.current?.stop(); this.loadController?.abort();
+    this.closed = true; this.current?.stop(); for (const controller of this.loadControllers) controller.abort();
     this.context?.removeEventListener('statechange', this.stateChanged);
     const primed = (window as AudioBrowser).__kineticSupportAudio;
     if (primed && primed.context === this.context) primed.context = undefined;
     void this.context?.close().catch(() => {});
-    this.context = undefined; this.buffer = undefined; this.loading = undefined; this.blocked = false;
+    this.context = undefined; this.buffers.clear(); this.loading.clear(); this.loadControllers.clear(); this.blocked = false;
     this.report();
   }
 }

@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import {
-  supportCreateSchema, supportListSchema, supportReplySchema, supportWelcomeListSchema,
-  type SupportCreateInput, type SupportDetail, type SupportListQuery, type SupportMessage,
+  supportCreateSchema, supportListSchema, supportReactionSchema, supportReplySchema, supportWelcomeListSchema,
+  type SupportCreateInput, type SupportDetail, type SupportListQuery, type SupportMessage, type SupportQuotedMessage,
+  type SupportReaction, type SupportReactionChange, type SupportReactionInput,
   type SupportReplyInput, type SupportStatus, type SupportTicket, type SupportTicketPage,
   type SupportWelcomePage, type SupportWelcomeQuery, type SupportWelcomeRecipient,
 } from '@kineticrouter/portal-contract';
@@ -10,6 +11,8 @@ export type SupportActor = { id: string; label: string; email: string; admin: bo
 /** Validated, normalized image data. Bytes are persisted separately from message JSON. */
 export type SupportImageRecord = { bytes: Buffer; mimeType: 'image/webp'; width: number; height: number; byteSize: number; sha256: string };
 export type SupportWriteResult = { ticket: SupportTicket; message: SupportMessage; created: boolean; ownerId: string };
+/** `added` is present only when this request added a reaction that was not there before. */
+export type SupportReactResult = { ownerId: string; reactions: SupportReaction[]; changed: boolean; added?: SupportReactionChange };
 export interface SupportStore {
   readonly configured: boolean;
   list(actor: SupportActor, query: SupportListQuery): Promise<SupportTicketPage>;
@@ -20,6 +23,7 @@ export interface SupportStore {
   viewWelcome(actor: SupportActor): Promise<{ ticketId: string; changed: boolean }>;
   welcomeList(actor: SupportActor, query: SupportWelcomeQuery): Promise<SupportWelcomePage>;
   reply(actor: SupportActor, id: string, input: SupportReplyInput, image?: SupportImageRecord): Promise<SupportWriteResult>;
+  react(actor: SupportActor, id: string, messageId: string, input: SupportReactionInput): Promise<SupportReactResult>;
   image(actor: SupportActor, id: string, messageId: string): Promise<SupportImageRecord>;
   read(actor: SupportActor, id: string, sequence: number): Promise<{ ownerId: string; changed: boolean }>;
   setStatus(actor: SupportActor, id: string, status: SupportStatus): Promise<{ ownerId: string; changed: boolean }>;
@@ -36,6 +40,8 @@ export const supportConflict = () => new SupportError(409, 'SUPPORT_CONFLICT', '
 export const supportInvalid = () => new SupportError(400, 'SUPPORT_INVALID', 'Check the ticket details and try again.');
 export const supportForbidden = () => new SupportError(403, 'SUPPORT_FORBIDDEN', 'This action is not available for your account.');
 export const supportResolved = () => new SupportError(403, 'SUPPORT_TICKET_RESOLVED', 'This ticket is resolved. Create a new ticket for more help.');
+export const supportMessageMissing = () => new SupportError(404, 'SUPPORT_MESSAGE_NOT_FOUND', 'This message is not available.');
+export const supportQuoteMissing = () => new SupportError(400, 'SUPPORT_REPLY_UNAVAILABLE', 'The message you are replying to is not available.');
 
 /** Private persistence data. Never serialize these records directly into an API response. */
 export type SupportTicketRecord = Omit<SupportTicket, 'unreadCount'> & {
@@ -45,6 +51,8 @@ export type SupportTicketRecord = Omit<SupportTicket, 'unreadCount'> & {
   adminContactedAt?: string | null;
 };
 export type SupportMessageRecord = SupportMessage & { clientMessageId: string; senderId: string; imageHash?: string };
+/** Private reaction row. Only the side and emoji are ever returned. */
+export type SupportReactionRecord = { id: string; messageId: string; sender: 'customer' | 'admin'; senderId: string; emoji: SupportReaction['emoji']; createdAt: string };
 
 export function checkedCreate(actor: SupportActor, input: SupportCreateInput, image?: SupportImageRecord) {
   if (actor.admin) throw supportForbidden();
@@ -56,6 +64,15 @@ export function checkedReply(input: SupportReplyInput, image?: SupportImageRecor
   const parsed = supportReplySchema.safeParse(input);
   if (!parsed.success || (!parsed.data.message && !image)) throw supportInvalid();
   return parsed.data;
+}
+export function checkedReaction(input: SupportReactionInput): SupportReactionInput {
+  const parsed = supportReactionSchema.safeParse(input);
+  if (!parsed.success) throw supportInvalid();
+  return parsed.data;
+}
+/** Customers can still read a resolved ticket but no longer add or remove reactions. */
+export function checkReactionAllowed(actor: SupportActor, ticket: SupportTicketRecord) {
+  if (!actor.admin && ticket.status === 'resolved') throw supportResolved();
 }
 export function checkedList(input: SupportListQuery): SupportListQuery {
   const parsed = supportListSchema.safeParse(input);
@@ -90,12 +107,20 @@ export function newSupportTicket(actor: SupportActor, input: SupportCreateInput)
     customerReadSequence: 0, customerReadAt: null, adminReadSequence: 0,
   };
 }
-export function newSupportMessage(actor: SupportActor, ticket: SupportTicketRecord, input: SupportReplyInput, image?: SupportImageRecord): SupportMessageRecord {
+/** The quoted copy stored with a reply. Long text is shortened; the original stays complete. */
+export function quoteSupportMessage(message: SupportMessage): SupportQuotedMessage {
+  return {
+    id: message.id, sequence: message.sequence, sender: message.sender, body: message.body.slice(0, 280),
+    ...(message.image ? { image: { ...message.image } } : {}), ...(message.kind === 'welcome' ? { kind: 'welcome' as const } : {}),
+  };
+}
+export function newSupportMessage(actor: SupportActor, ticket: SupportTicketRecord, input: SupportReplyInput, image?: SupportImageRecord, quoted?: SupportMessage): SupportMessageRecord {
   const id = randomUUID();
   return {
     id, ticketId: ticket.id, sequence: ticket.messageCount + 1,
     sender: actor.admin ? 'admin' : 'customer', senderId: actor.id,
     clientMessageId: input.clientMessageId, body: input.message, createdAt: new Date().toISOString(),
+    ...(quoted ? { replyTo: quoteSupportMessage(quoted) } : {}),
     ...(image ? { imageHash: image.sha256, image: {
       url: `/portal/v1/support/tickets/${ticket.id}/messages/${id}/image`, mimeType: image.mimeType,
       width: image.width, height: image.height, byteSize: image.byteSize,
@@ -128,10 +153,23 @@ export function supportWelcomeRecipient(ticket: SupportTicketRecord): SupportWel
 }
 export function checkSupportReplay(actor: SupportActor, message: SupportMessageRecord, input: SupportReplyInput, image?: SupportImageRecord) {
   if (message.senderId !== actor.id || message.sender !== (actor.admin ? 'admin' : 'customer')
-    || message.body !== input.message || message.imageHash !== image?.sha256) throw supportConflict();
+    || message.body !== input.message || message.imageHash !== image?.sha256
+    || message.replyTo?.id !== input.replyToMessageId) throw supportConflict();
 }
-export function publicSupportMessage(message: SupportMessageRecord): SupportMessage {
-  return { id: message.id, ticketId: message.ticketId, sequence: message.sequence, sender: message.sender, body: message.body, createdAt: message.createdAt, ...(message.image ? { image: { ...message.image } } : {}), ...(message.kind === 'welcome' ? { kind: 'welcome' as const } : {}) };
+export function publicSupportMessage(message: SupportMessageRecord, reactions: SupportReaction[] = []): SupportMessage {
+  return {
+    id: message.id, ticketId: message.ticketId, sequence: message.sequence, sender: message.sender, body: message.body, createdAt: message.createdAt,
+    ...(message.image ? { image: { ...message.image } } : {}), ...(message.kind === 'welcome' ? { kind: 'welcome' as const } : {}),
+    ...(message.replyTo ? { replyTo: { ...message.replyTo, ...(message.replyTo.image ? { image: { ...message.replyTo.image } } : {}) } } : {}),
+    ...(reactions.length ? { reactions: reactions.map(reaction => ({ emoji: reaction.emoji, sender: reaction.sender })) } : {}),
+  };
+}
+/** Public side/emoji pairs. Callers pass records in the order they were added. */
+export function publicSupportReactions(records: SupportReactionRecord[]): SupportReaction[] {
+  return records.map(record => ({ emoji: record.emoji, sender: record.sender }));
+}
+export function newSupportReaction(actor: SupportActor, messageId: string, emoji: SupportReaction['emoji']): SupportReactionRecord {
+  return { id: randomUUID(), messageId, sender: actor.admin ? 'admin' : 'customer', senderId: actor.id, emoji, createdAt: new Date().toISOString() };
 }
 export function publicSupportTicket(actor: SupportActor, ticket: SupportTicketRecord, unreadCount: number, latestAdminMessageSequence = 0): SupportTicket {
   return {
@@ -160,6 +198,8 @@ export class MemorySupportStore implements SupportStore {
   private tickets = new Map<string, SupportTicketRecord>();
   private messages = new Map<string, SupportMessageRecord[]>();
   private images = new Map<string, SupportImageRecord>();
+  private reactions = new Map<string, SupportReactionRecord[]>();
+  private publicMessage(message: SupportMessageRecord) { return publicSupportMessage(message, publicSupportReactions(this.reactions.get(message.id) ?? [])); }
   private get(actor: SupportActor, id: string) {
     checkTicketId(id);
     const ticket = this.tickets.get(id);
@@ -187,7 +227,7 @@ export class MemorySupportStore implements SupportStore {
   async detail(actor: SupportActor, id: string, before?: number) {
     checkBefore(before);
     const ticket = this.get(actor, id);
-    const messages = this.messages.get(id)!.filter(message => before === undefined || message.sequence < before).slice(-50).map(publicSupportMessage);
+    const messages = this.messages.get(id)!.filter(message => before === undefined || message.sequence < before).slice(-50).map(message => this.publicMessage(message));
     return { ticket: this.dto(actor, ticket), messages, nextBefore: messages[0] && messages[0].sequence > 1 ? messages[0].sequence : null };
   }
   async create(actor: SupportActor, raw: SupportCreateInput, image?: SupportImageRecord) {
@@ -241,13 +281,29 @@ export class MemorySupportStore implements SupportStore {
     const existing = messages.find(message => message.clientMessageId === input.clientMessageId);
     if (existing) {
       checkSupportReplay(actor, existing, input, image);
-      return { ticket: this.dto(actor, ticket), message: publicSupportMessage(existing), created: false, ownerId: ticket.ownerId };
+      return { ticket: this.dto(actor, ticket), message: this.publicMessage(existing), created: false, ownerId: ticket.ownerId };
     }
     if (!actor.admin && ticket.status === 'resolved') throw supportResolved();
-    const message = newSupportMessage(actor, ticket, input, image);
+    const quoted = input.replyToMessageId === undefined ? undefined : messages.find(message => message.id === input.replyToMessageId);
+    if (input.replyToMessageId !== undefined && !quoted) throw supportQuoteMissing();
+    const message = newSupportMessage(actor, ticket, input, image, quoted);
     messages.push(message); applySupportMessage(ticket, message);
     if (image) this.images.set(message.id, { ...image, bytes: Buffer.from(image.bytes) });
     return { ticket: this.dto(actor, ticket), message: publicSupportMessage(message), created: true, ownerId: ticket.ownerId };
+  }
+  async react(actor: SupportActor, id: string, messageId: string, raw: SupportReactionInput) {
+    const input = checkedReaction(raw), ticket = this.get(actor, id);
+    if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(messageId) || !this.messages.get(id)!.some(message => message.id === messageId)) throw supportMessageMissing();
+    checkReactionAllowed(actor, ticket);
+    const records = this.reactions.get(messageId) ?? [];
+    const sender = actor.admin ? 'admin' : 'customer';
+    const index = records.findIndex(record => record.sender === sender && record.emoji === input.emoji);
+    let added: SupportReactionRecord | undefined;
+    if (input.active && index < 0) { added = newSupportReaction(actor, messageId, input.emoji); records.push(added); }
+    else if (!input.active && index >= 0) records.splice(index, 1);
+    const changed = Boolean(added) || (!input.active && index >= 0);
+    if (records.length) this.reactions.set(messageId, records); else this.reactions.delete(messageId);
+    return { ownerId: ticket.ownerId, reactions: publicSupportReactions(records), changed, ...(added ? { added: { id: added.id, emoji: added.emoji, sender: added.sender } } : {}) };
   }
   async image(actor: SupportActor, id: string, messageId: string) {
     this.get(actor, id); checkTicketId(messageId);

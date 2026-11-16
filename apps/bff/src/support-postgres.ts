@@ -1,13 +1,14 @@
 import { Pool, type PoolClient } from 'pg';
 import { randomUUID } from 'node:crypto';
-import type { SupportCreateInput, SupportListQuery, SupportReplyInput, SupportStatus, SupportWelcomeQuery } from '@kineticrouter/portal-contract';
+import type { SupportCreateInput, SupportListQuery, SupportMessage, SupportReactionInput, SupportReplyInput, SupportStatus, SupportWelcomeQuery } from '@kineticrouter/portal-contract';
 import { config } from './config.js';
 import { logStorageFailure } from './logger.js';
 import {
-  SupportError, advanceSupportRead, applySupportMessage, checkBefore, checkedCreate, checkedList, checkedReply, checkedWelcomeList,
-  checkSequence, checkStatus, checkSupportReplay, checkTicketId, newSupportMessage, newSupportTicket,
-  newSupportWelcome, publicSupportMessage, publicSupportTicket, supportConflict, supportForbidden, supportMissing, supportResolved, supportUnavailable, supportWelcomeRecipient,
-  type SupportActor, type SupportImageRecord, type SupportMessageRecord, type SupportStore, type SupportTicketRecord,
+  SupportError, advanceSupportRead, applySupportMessage, checkBefore, checkedCreate, checkedList, checkedReaction, checkedReply, checkedWelcomeList,
+  checkReactionAllowed, checkSequence, checkStatus, checkSupportReplay, checkTicketId, newSupportMessage, newSupportReaction, newSupportTicket,
+  newSupportWelcome, publicSupportMessage, publicSupportReactions, publicSupportTicket, supportConflict, supportForbidden, supportMessageMissing, supportMissing,
+  supportQuoteMissing, supportResolved, supportUnavailable, supportWelcomeRecipient,
+  type SupportActor, type SupportImageRecord, type SupportMessageRecord, type SupportReactionRecord, type SupportStore, type SupportTicketRecord,
 } from './support-store.js';
 
 const schema = `
@@ -31,7 +32,21 @@ CREATE TABLE IF NOT EXISTS kr_support_images (
  mime_type text NOT NULL CHECK(mime_type='image/webp'),
  width integer NOT NULL CHECK(width>0 AND width<=1600), height integer NOT NULL CHECK(height>0 AND height<=1600),
  sha256 text NOT NULL CHECK(sha256 ~ '^[a-f0-9]{64}$')
+);
+CREATE TABLE IF NOT EXISTS kr_support_reactions (
+ id uuid PRIMARY KEY, position bigint GENERATED ALWAYS AS IDENTITY,
+ message_id uuid NOT NULL REFERENCES kr_support_messages(id) ON DELETE CASCADE,
+ sender text NOT NULL CHECK(sender IN ('customer','admin')), sender_id text NOT NULL,
+ emoji text NOT NULL CHECK(emoji ~ '^[a-z_]{1,32}$'), created_at timestamptz NOT NULL,
+ UNIQUE(message_id,sender,emoji)
 );`;
+
+type ReactionRow = { id: string; message_id: string; sender: 'customer' | 'admin'; sender_id: string; emoji: SupportReactionRecord['emoji']; created_at: Date | string };
+const reactionRecord = (row: ReactionRow): SupportReactionRecord => ({
+  id: row.id, messageId: row.message_id, sender: row.sender, senderId: row.sender_id, emoji: row.emoji,
+  createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : new Date(row.created_at).toISOString(),
+});
+const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 
 export class PostgresSupportStore implements SupportStore {
   readonly pool: Pool;
@@ -82,6 +97,20 @@ export class PostgresSupportStore implements SupportStore {
     if (image) await client.query('INSERT INTO kr_support_images(message_id,bytes,mime_type,width,height,sha256) VALUES($1,$2,$3,$4,$5,$6)',
       [message.id, image.bytes, image.mimeType, image.width, image.height, image.sha256]);
   }
+  private async reactionsFor(client: PoolClient, messageIds: string[]) {
+    const grouped = new Map<string, SupportReactionRecord[]>();
+    if (!messageIds.length) return grouped;
+    const result = await client.query('SELECT id,message_id,sender,sender_id,emoji,created_at FROM kr_support_reactions WHERE message_id=ANY($1::uuid[]) ORDER BY position', [messageIds]);
+    for (const row of result.rows as ReactionRow[]) {
+      const record = reactionRecord(row);
+      grouped.set(record.messageId, [...(grouped.get(record.messageId) ?? []), record]);
+    }
+    return grouped;
+  }
+  private async publicMessages(client: PoolClient, records: SupportMessageRecord[]): Promise<SupportMessage[]> {
+    const reactions = await this.reactionsFor(client, records.map(record => record.id));
+    return records.map(record => publicSupportMessage(record, publicSupportReactions(reactions.get(record.id) ?? [])));
+  }
   private async dto(client: PoolClient, actor: SupportActor, ticket: SupportTicketRecord) {
     const result = await client.query("SELECT count(*) FILTER (WHERE sender=$2 AND seq>$3) AS unread, COALESCE(max(seq) FILTER (WHERE sender='admin'),0) AS latest_admin FROM kr_support_messages WHERE ticket_id=$1", [ticket.id, actor.admin ? 'customer' : 'admin', actor.admin ? ticket.adminReadSequence : ticket.customerReadSequence]);
     return publicSupportTicket(actor, ticket, Number(result.rows[0].unread), Number(result.rows[0].latest_admin));
@@ -113,7 +142,7 @@ export class PostgresSupportStore implements SupportStore {
     return this.transaction(async client => {
       const ticket = await this.locked(client, actor, id);
       const result = await client.query('SELECT data FROM kr_support_messages WHERE ticket_id=$1 AND ($2::bigint IS NULL OR seq<$2) ORDER BY seq DESC LIMIT 50', [id, before ?? null]);
-      const messages = result.rows.reverse().map(row => publicSupportMessage(row.data));
+      const messages = await this.publicMessages(client, result.rows.reverse().map(row => row.data as SupportMessageRecord));
       return { ticket: await this.dto(client, actor, ticket), messages, nextBefore: messages[0] && messages[0].sequence > 1 ? messages[0].sequence : null };
     });
   }
@@ -145,10 +174,16 @@ export class PostgresSupportStore implements SupportStore {
       const existing = prior.rows[0]?.data as SupportMessageRecord | undefined;
       if (existing) {
         checkSupportReplay(actor, existing, input, image);
-        return { ticket: await this.dto(client, actor, ticket), message: publicSupportMessage(existing), created: false, ownerId: ticket.ownerId };
+        return { ticket: await this.dto(client, actor, ticket), message: (await this.publicMessages(client, [existing]))[0]!, created: false, ownerId: ticket.ownerId };
       }
       if (!actor.admin && ticket.status === 'resolved') throw supportResolved();
-      const message = newSupportMessage(actor, ticket, input, image);
+      let quoted: SupportMessageRecord | undefined;
+      if (input.replyToMessageId !== undefined) {
+        const original = await client.query('SELECT data FROM kr_support_messages WHERE ticket_id=$1 AND id=$2', [id, input.replyToMessageId]);
+        quoted = original.rows[0]?.data as SupportMessageRecord | undefined;
+        if (!quoted) throw supportQuoteMissing();
+      }
+      const message = newSupportMessage(actor, ticket, input, image, quoted);
       await this.insertMessage(client, message, image); applySupportMessage(ticket, message); await this.save(client, ticket);
       return { ticket: await this.dto(client, actor, ticket), message: publicSupportMessage(message), created: true, ownerId: ticket.ownerId };
     });
@@ -202,6 +237,30 @@ export class PostgresSupportStore implements SupportStore {
       const totals = await client.query(`SELECT count(*) AS total FROM kr_support_tickets WHERE ${filter}`, [query.search]);
       const result = await client.query(`SELECT data FROM kr_support_tickets WHERE ${filter} ORDER BY data->>'createdAt' DESC,id DESC LIMIT 30 OFFSET $2`, [query.search, (query.page - 1) * 30]);
       return { items: result.rows.map(row => supportWelcomeRecipient(row.data)), total: Number(totals.rows[0].total) };
+    });
+  }
+  async react(actor: SupportActor, id: string, messageId: string, raw: SupportReactionInput) {
+    checkTicketId(id);
+    const input = checkedReaction(raw);
+    if (!UUID.test(messageId)) throw supportMessageMissing();
+    return this.transaction(async client => {
+      const ticket = await this.locked(client, actor, id);
+      const message = await client.query('SELECT 1 FROM kr_support_messages WHERE ticket_id=$1 AND id=$2', [id, messageId]);
+      if (!message.rowCount) throw supportMessageMissing();
+      checkReactionAllowed(actor, ticket);
+      const sender = actor.admin ? 'admin' : 'customer';
+      let added: SupportReactionRecord | undefined, changed = false;
+      if (input.active) {
+        const candidate = newSupportReaction(actor, messageId, input.emoji);
+        const inserted = await client.query('INSERT INTO kr_support_reactions(id,message_id,sender,sender_id,emoji,created_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT (message_id,sender,emoji) DO NOTHING',
+          [candidate.id, messageId, sender, candidate.senderId, candidate.emoji, candidate.createdAt]);
+        if (inserted.rowCount) { added = candidate; changed = true; }
+      } else {
+        const removed = await client.query('DELETE FROM kr_support_reactions WHERE message_id=$1 AND sender=$2 AND emoji=$3', [messageId, sender, input.emoji]);
+        changed = Boolean(removed.rowCount);
+      }
+      const reactions = publicSupportReactions((await this.reactionsFor(client, [messageId])).get(messageId) ?? []);
+      return { ownerId: ticket.ownerId, reactions, changed, ...(added ? { added: { id: added.id, emoji: added.emoji, sender: added.sender } } : {}) };
     });
   }
   async image(actor: SupportActor, id: string, messageId: string): Promise<SupportImageRecord> {

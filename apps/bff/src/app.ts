@@ -682,6 +682,7 @@ export function createApp(
     },
     imageBodyLimit: async c => await supportImageBodyLimit(c, async () => {}) || undefined,
     notificationRateLimit: c => store.hitRateLimit(`support:notifications:${requireSession(c).id}`, 120, 60),
+    reactionRateLimit: c => store.hitRateLimit(`support:reaction:${requireSession(c).user.id}`, 60, 60),
     customer: userId => { const user = analytics.supportCustomer(userId); return user ? { id: user.id, label: user.username || user.email, email: user.email, admin: false } : undefined; },
     validationIntervalMs: options.supportValidationIntervalMs,
     validate: async (c, admin) => {

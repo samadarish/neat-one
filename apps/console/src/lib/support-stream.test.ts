@@ -26,6 +26,28 @@ describe('support stream', () => {
       await expect(consumeSupportStream(body, () => {}, new AbortController().signal)).rejects.toThrow();
     }
   });
+  it('accepts well-formed reaction events and rejects unknown emoji or senders', async () => {
+    const read = async (text: string) => {
+      const body = new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new TextEncoder().encode(text)); controller.close(); } });
+      const events: SupportEvent[] = [];
+      await consumeSupportStream(body, value => events.push(value), new AbortController().signal);
+      return events;
+    };
+    const valid = { type: 'reaction', ticketId: 't', messageId: 'm', reactions: [{ emoji: 'handshake', sender: 'admin' }], added: { id: 'r', emoji: 'handshake', sender: 'admin' } };
+    expect(await read(`data: ${JSON.stringify(valid)}
+
+`)).toEqual([valid]);
+    const { added: _added, ...removal } = valid;
+    expect(await read(`data: ${JSON.stringify({ ...removal, reactions: [] })}
+
+`)).toHaveLength(1);
+    for (const invalid of [
+      { ...valid, reactions: [{ emoji: 'eyes', sender: 'admin' }] }, { ...valid, reactions: [{ emoji: 'check', sender: 'someone' }] },
+      { ...valid, messageId: '' }, { ...valid, reactions: undefined }, { ...valid, added: { emoji: 'check', sender: 'admin' } },
+    ]) await expect(read(`data: ${JSON.stringify(invalid)}
+
+`)).rejects.toThrow('Invalid support reaction.');
+  });
   it('cancels an idle stream on logout without waiting for a server frame', async () => {
     let cancelled = false; const controller = new AbortController();
     const body = new ReadableStream<Uint8Array>({ cancel() { cancelled = true; } });

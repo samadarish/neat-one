@@ -1,6 +1,6 @@
 import type { SupportNotificationPreferences } from './support.js';
 import { SupportAudio, SupportAudioBlockedError } from './support-audio.js';
-import { readSupportPreferences, supportPreferenceKey } from './support-alerts.js';
+import { readSupportPreferences, supportPreferenceKey, type SupportSoundKind } from './support-alerts.js';
 
 type Options = {
   userId: string; origin: string; csrfToken(): string;
@@ -95,8 +95,9 @@ export class SupportSoundController {
     return this.writes;
   }
   activate() { return this.audio.activate(); }
-  async test() { await this.audio.prepare(); await this.audio.whenIdle(); if (!this.stopped) await this.audio.start(); }
-  notify(messageId: string) {
+  async test(kind: SupportSoundKind = 'message') { await this.audio.prepare(kind); await this.audio.whenIdle(); if (!this.stopped) await this.audio.start(kind); }
+  /** Plays once per browser session for this ID: a message ID, or a reaction's own ID with `kind: 'reaction'`. */
+  notify(messageId: string, kind: SupportSoundKind = 'message') {
     const epoch = this.epoch, at = Date.now();
     const eligible = () => !this.stopped && this.enabled && epoch === this.epoch && Date.now() - at < 15000;
     this.queue = this.queue.catch(() => {}).then(async () => {
@@ -106,10 +107,10 @@ export class SupportSoundController {
       this.apply(preferences.sound);
       if (!eligible()) return;
       await this.audio.whenIdle();
-      await this.audio.prepare();
+      await this.audio.prepare(kind);
       if (!eligible()) return;
       const { claimed } = await this.request<{ claimed: boolean }>('notification-claims', 'POST', { messageId });
-      if (claimed && eligible()) await this.audio.start();
+      if (claimed && eligible()) await this.audio.start(kind);
     }).catch(error => {
       if (error instanceof SupportAudioBlockedError) this.epoch++;
       else if (!this.stopped) this.options.onError?.(error as Error);
