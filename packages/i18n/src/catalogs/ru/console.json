@@ -874,6 +874,7 @@
   "Provider display status for {0} has no endpoint.": "Статус дисплея провайдера для {0} не имеет конечного пункта.",
   "Provider display status is invalid: {0}": "Статус дисплея провайдера недействителен: {0}",
   "Provider has no public model: {0}": "Провайдер не имеет публичной модели: {0}",
+  "Providers": "Провайдеры",
   "Public pricing": "Общественные цены",
   "Public website": "Общественный сайт",
   "Python, Node.js, and cURL": "Python, Node.js и cURL",

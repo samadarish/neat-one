@@ -874,6 +874,7 @@
   "Provider display status for {0} has no endpoint.": "Der Anbieter-Display Status für {0} hat keinen Endpunkt.",
   "Provider display status is invalid: {0}": "Der Anbieter-Display Status ist ungültig: {0}",
   "Provider has no public model: {0}": "Der Anbieter hat kein öffentliches Modell: {0}",
+  "Providers": "Anbieter",
   "Public pricing": "Öffentliche Preise",
   "Public website": "Offizielle Webseite",
   "Python, Node.js, and cURL": "Python, Node.js und cURL",

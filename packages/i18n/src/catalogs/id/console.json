@@ -874,6 +874,7 @@
   "Provider display status for {0} has no endpoint.": "Status tampilan penyedia untuk {0} tidak memiliki titik akhir.",
   "Provider display status is invalid: {0}": "Status tampilan penyedia tidak sah: {0}",
   "Provider has no public model: {0}": "Penyedia tidak memiliki model publik: {0}",
+  "Providers": "Penyedia",
   "Public pricing": "Harga Publik",
   "Public website": "Situs web publik",
   "Python, Node.js, and cURL": "Python, Node.js dan cURL",

@@ -16,6 +16,7 @@
     "@kineticrouter/platform-config": "0.1.0",
     "@kineticrouter/portal-contract": "0.1.0",
     "@kineticrouter/sub2api-client": "0.1.0",
+    "@kineticrouter/upstream-client": "0.1.0",
     "hono": "^4.10.7",
     "pg": "^8.23.0",
     "pino": "^10.1.0",

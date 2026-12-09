@@ -29,6 +29,7 @@ const PAGE_NAMES: Array<[path: string, label: string]> = [
   ['/admin/playground/chats', 'Playground chats'],
   ['/admin/playground', 'Model settings'],
   ['/admin/website', 'Website settings'],
+  ['/admin/providers', 'Providers'],
   ['/admin/metrics', 'Metrics'],
   ['/admin/support', 'Support'],
   ['/dashboard', 'Dashboard'],

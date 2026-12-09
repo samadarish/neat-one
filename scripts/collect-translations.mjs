@@ -88,6 +88,10 @@ function sourceMessages(source, filename) {
   return result;
 }
 
+// The provider dashboard is admin-only and English-only, so the 11-language check skips its folders.
+const englishOnlyFolders = ['apps/console/src/providers/', 'apps/bff/src/upstreams/'];
+export const isEnglishOnly = filename => englishOnlyFolders.some(folder => path.relative(root, filename).split(path.sep).join('/').startsWith(folder));
+
 export const documentName = route => `docs-${route === '/docs' ? 'index' : route.slice('/docs/'.length).replaceAll('/', '--')}`;
 
 export async function collectSources() {
@@ -98,7 +102,7 @@ export async function collectSources() {
   for (const [namespace, directories] of Object.entries({ site: ['apps/site/components', 'apps/site/app', 'apps/site/data'], console: ['apps/console/src', 'apps/bff/src'] })) {
     // Only public-facing, static application text is collected. No environment,
     // credentials, user records, API payloads, or live account data are read.
-    const sources = [...(await Promise.all(directories.map(dir => filesIn(path.join(root, dir))))).flat(), ...shared];
+    const sources = [...(await Promise.all(directories.map(dir => filesIn(path.join(root, dir))))).flat(), ...shared].filter(file => !isEnglishOnly(file));
     for (const filename of sources) for (const message of sourceMessages(await fs.readFile(filename, 'utf8'), filename)) sets[namespace].add(message);
   }
   await fs.mkdir(path.join(root, '.cache'), { recursive: true });

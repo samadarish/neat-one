@@ -10,7 +10,8 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./support-client": { "types": "./dist/support-client.d.ts", "import": "./dist/support-client.js" }
+    "./support-client": { "types": "./dist/support-client.d.ts", "import": "./dist/support-client.js" },
+    "./upstreams": { "types": "./dist/upstreams.d.ts", "import": "./dist/upstreams.js" }
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

@@ -9,13 +9,15 @@ import { clearSupportImageDrafts } from './support-image-drafts';
 
 type LoginResult =
   | { requires2fa: true; tempToken: string; maskedEmail?: string }
-  | { requires2fa: false; user: PortalUser; csrfToken: string; capabilities: CapabilityMap; playgroundEnabled: boolean };
+  | { requires2fa: false; user: PortalUser; csrfToken: string; capabilities: CapabilityMap; playgroundEnabled: boolean; upstreamsEnabled?: boolean };
 
 type AuthContextValue = {
   loading: boolean;
   error?: unknown;
   authenticated: boolean;
   playgroundEnabled: boolean;
+  /** The provider dashboard is switched on for this server; only sent for an active admin. */
+  upstreamsEnabled: boolean;
   user?: PortalUser;
   capabilities?: CapabilityMap;
   login(email: string, password: string, turnstileToken?: string): Promise<LoginResult>;
@@ -90,6 +92,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
       client.setQueryData<SessionView>(['session'], {
         authenticated: true,
         playgroundEnabled: result.playgroundEnabled === true,
+        upstreamsEnabled: result.upstreamsEnabled === true,
         csrfToken: result.csrfToken,
         user: result.user,
         capabilities: result.capabilities,
@@ -103,6 +106,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
     error: session.data ? undefined : session.error,
     authenticated: Boolean(session.data?.authenticated),
     playgroundEnabled: !session.isError && session.data?.playgroundEnabled === true,
+    upstreamsEnabled: session.data?.upstreamsEnabled === true,
     user: session.data?.user,
     capabilities: session.data?.capabilities,
     login: async (email, password, turnstileToken) => finishLogin(await portalApi<LoginResult>('/auth/password/login', {

@@ -24,8 +24,10 @@ export async function reconcileSessionQueries(client: QueryClient, next: Session
 
 export async function applyMetricsAuthorizationState(client: QueryClient, session: SessionView) {
   if (session.authenticated && session.user?.role === 'admin' && session.user.status === 'active') return;
-  await client.cancelQueries({ queryKey: ['metrics'] });
+  // Admin-only data: metrics, and the provider dashboard (every key starts with 'upstreams').
+  await Promise.all([client.cancelQueries({ queryKey: ['metrics'] }), client.cancelQueries({ queryKey: ['upstreams'] })]);
   client.removeQueries({ queryKey: ['metrics'] });
+  client.removeQueries({ queryKey: ['upstreams'] });
 }
 
 export async function applyLoggedOutQueryState(client: QueryClient, capabilities: CapabilityMap) {

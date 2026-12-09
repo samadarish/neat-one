@@ -85,6 +85,7 @@ import { SupportError, type SupportStore } from './support-store.js';
 import { createSupportStore } from './support-postgres.js';
 import { SupportRealtimeService, type SupportRealtime } from './support-realtime.js';
 import { installSupportRoutes } from './support.js';
+import { createUpstreams, groupCheckBody, GROUP_CHECK_MAX_BYTES, GROUP_CHECK_PATH, GROUP_CHECK_TIMEOUT_MS, OwnSessionExpired, upstreamsConfig, UpstreamsError, type UpstreamsOptions } from './upstreams/index.js';
 
 type Variables = {
   requestId: string;
@@ -122,9 +123,11 @@ const configuredWriteGates: WriteGates = {
 
 export function createApp(
   store: SessionStore = createSessionStore(),
-  options: { client?: AccountServiceClient; onboardingClient?: OnboardingClient; authFlowStore?: AuthFlowStore; authGates?: AuthGates; playgroundClient?: PlaygroundGateway; playgroundSettingsStore?: PlaygroundSettingsStore; websiteSettingsStore?: WebsiteSettingsStore; playgroundIntroductionStore?: PlaygroundIntroductionStore; conversationStore?: ConversationStore; supportStore?: SupportStore; supportRealtime?: SupportRealtime; supportValidationIntervalMs?: number; writeGates?: Partial<WriteGates>; analyticsStore?: AnalyticsStore; analyticsEnabled?: boolean; analyticsNow?: () => number; liveTraffic?: LiveTrafficService } = {},
+  options: { client?: AccountServiceClient; onboardingClient?: OnboardingClient; authFlowStore?: AuthFlowStore; authGates?: AuthGates; playgroundClient?: PlaygroundGateway; playgroundSettingsStore?: PlaygroundSettingsStore; websiteSettingsStore?: WebsiteSettingsStore; playgroundIntroductionStore?: PlaygroundIntroductionStore; conversationStore?: ConversationStore; supportStore?: SupportStore; supportRealtime?: SupportRealtime; supportValidationIntervalMs?: number; writeGates?: Partial<WriteGates>; analyticsStore?: AnalyticsStore; analyticsEnabled?: boolean; analyticsNow?: () => number; liveTraffic?: LiveTrafficService; upstreams?: UpstreamsOptions } = {},
 ) {
   const client = options.client ?? defaultUpstream;
+  const { parts: upstreamParts, ...upstreamSettings } = options.upstreams ?? {};
+  const upstreams = createUpstreams({ ...upstreamsConfig, ...upstreamSettings }, { parts: upstreamParts, sub2apiBaseUrl: config.sub2apiBaseUrl });
   const authFlows = options.authFlowStore ?? createAuthFlowStore();
   const conversations = options.conversationStore ?? createConversationStore();
   const playgroundSettings = options.playgroundSettingsStore ?? createPlaygroundSettingsStore();
@@ -254,6 +257,7 @@ export function createApp(
     return success(c, {
       authenticated: true,
       playgroundEnabled,
+      ...upstreamsFlag(loaded.user, upstreams.settings.enabled),
       supportAvailable: supportStore.configured,
       csrfToken: loaded.csrfToken,
       user: publicUser(loaded.user),
@@ -269,7 +273,7 @@ export function createApp(
     settings: () => getPublicSettings(client, settingsCache),
     requireOrigin, rateLimit: authRateLimit,
     finish: async (c, result) => {
-      const response = await establishSession(c, store, client, settingsCache, writeGates, defaultCapabilities, result, await publicPlaygroundEnabled(playgroundSettings), enforceSessionLimit);
+      const response = await establishSession(c, store, client, settingsCache, writeGates, defaultCapabilities, result, await publicPlaygroundEnabled(playgroundSettings), upstreams.settings.enabled, enforceSessionLimit);
       analytics.recordAction(c, result.user, 'sign_in', '/sign-in');
       return response;
     },
@@ -280,7 +284,7 @@ export function createApp(
     const result = await client.login(input);
     if (result.requires2fa) return success(c, { requires2fa: true, tempToken: result.tempToken, maskedEmail: result.maskedEmail });
 
-    const response = await establishSession(c, store, client, settingsCache, writeGates, defaultCapabilities, result, await publicPlaygroundEnabled(playgroundSettings), enforceSessionLimit);
+    const response = await establishSession(c, store, client, settingsCache, writeGates, defaultCapabilities, result, await publicPlaygroundEnabled(playgroundSettings), upstreams.settings.enabled, enforceSessionLimit);
     analytics.recordAction(c, result.user, 'sign_in', '/sign-in');
     return response;
   });
@@ -289,7 +293,7 @@ export function createApp(
     const input = totpInputSchema.parse(await c.req.json());
     const result = await client.login2fa({ tempToken: input.tempToken, code: input.code });
     if (result.requires2fa) throw new Sub2ApiError({ status: 400, code: 'TOTP_REQUIRED', message: 'A valid authenticator code is required.' });
-    const response = await establishSession(c, store, client, settingsCache, writeGates, defaultCapabilities, result, await publicPlaygroundEnabled(playgroundSettings), enforceSessionLimit);
+    const response = await establishSession(c, store, client, settingsCache, writeGates, defaultCapabilities, result, await publicPlaygroundEnabled(playgroundSettings), upstreams.settings.enabled, enforceSessionLimit);
     analytics.recordAction(c, result.user, 'sign_in', '/sign-in');
     return response;
   });
@@ -659,6 +663,40 @@ export function createApp(
     return success(c, { read: true });
   });
 
+  // The provider dashboard, behind the admin middleware above. Not installed when it is off.
+  upstreams.install(app, {
+    // `shared`: one count for every administrator (a limit per provider); otherwise each administrator has their own.
+    rateLimit: (c, name, limit, windowSeconds, shared) => {
+      const admin = requireSession(c).user.id;
+      return store.hitRateLimit(shared ? `upstreams:${name}` : `upstreams:${name}:${admin}`, limit, windowSeconds);
+    },
+    adminRead: c => path => authRequest(c, store, client, token => client.request(path, { headers: { 'X-Admin-UI-Request': '1' } }, { ...authOptions(token), userUiRequest: false, maxResponseBytes: 16 * 1024 * 1024 })),
+    // Your Sub2API's group check: one fixed POST that only reads (Sub2API asks the account's provider with its stored key and
+    // stores nothing), so it needs no write switch. The body is built here from an integer id alone; a 401 is handled as every
+    // read's (authRequest refreshes the session and sends it once more, the first never reached Sub2API's handler); no other retry.
+    adminGroupCheck: c => async (accountId, options) => {
+      const body = groupCheckBody(accountId);
+      const timeoutMs = Math.min(GROUP_CHECK_TIMEOUT_MS, options?.timeoutMs ?? GROUP_CHECK_TIMEOUT_MS);
+      return authRequest(c, store, client, token => client.request(GROUP_CHECK_PATH, {
+        method: 'POST', body, headers: { 'X-Admin-UI-Request': '1' },
+      }, { ...authOptions(token), userUiRequest: false, timeoutMs, maxResponseBytes: GROUP_CHECK_MAX_BYTES }));
+    },
+    // Stage 3: a change's requests to your Sub2API, reads included, with this administrator's session. Never retried, and
+    // never refreshed after a 401: that comes back as OwnSessionExpired, which the change records before passing the 401 on.
+    adminWrite: c => ({
+      request: async (method, path, body, headers) => {
+        try {
+          return await authWrite(c, store, client, token => client.request(path, {
+            method, ...(body === undefined ? {} : { body: JSON.stringify(body) }), headers: { 'X-Admin-UI-Request': '1', ...headers },
+          }, { ...authOptions(token), userUiRequest: false, timeoutMs: method === 'GET' ? 6_000 : 8_000, maxResponseBytes: 4 * 1024 * 1024 }));
+        } catch (error) {
+          if (error instanceof Sub2ApiError && error.status === 401) throw new OwnSessionExpired(error);
+          throw error;
+        }
+      },
+    }),
+  });
+
   const supportAdminChecks = new Map<string, { until: number; value: Promise<boolean> }>();
   installSupportRoutes(app, {
     store: supportStore, realtime: supportRealtime,
@@ -733,6 +771,12 @@ export function createApp(
       if (error.status >= 500) logger.error({ requestId, upstreamStatus: error.upstreamStatus, failure: error.failure, path: c.req.path }, 'Playground model request failed');
       return failure(c, normalizeStatus(error.status), error.code, error.message);
     }
+    // The provider dashboard's own errors, with their plain-data details (who holds the lock, what Undo would overwrite, …).
+    if (error instanceof UpstreamsError) return failure(c, error.status, error.code, error.message, error.details);
+    // A change's 401 from your own Sub2API, recorded by the change first: answered as any session end is.
+    if (error instanceof OwnSessionExpired && error.original instanceof Sub2ApiError) {
+      return failure(c, 401, toPublicErrorCode(error.original.code, 401), toPublicUpstreamMessage(error.original.message, 401));
+    }
     if (error instanceof Sub2ApiError) {
       const status = normalizeStatus(error.status);
       if (status >= 500) logger.error({ err: error, requestId, upstreamStatus: error.status }, 'Upstream request failed');
@@ -750,11 +794,12 @@ export function createApp(
     return failure(c, 500, 'INTERNAL_ERROR', 'The portal could not complete the request.');
   });
 
-  return { app, store, analytics, playground, playgroundSettings, websiteSettings, playgroundIntroduction, conversations, authFlows, supportStore, supportRealtime };
+  return { app, store, analytics, playground, playgroundSettings, websiteSettings, playgroundIntroduction, conversations, authFlows, supportStore, supportRealtime, upstreams };
 }
 
 function isPublicPortalPath(path: string) {
   return path.startsWith('/portal/v1/auth/')
+    || path.startsWith('/portal/v1/upstreams-connect/')
     || path === '/portal/v1/config'
     || path === '/portal/v1/capabilities'
     || path === '/portal/v1/public-session';
@@ -871,6 +916,11 @@ function cachedCapabilities(settingsCache: SettingsCache, writeGates: WriteGates
   return settingsCache.value ? readCapabilities(settingsCache.value, writeGates) : undefined;
 }
 
+// Only an active administrator learns whether the provider dashboard is on.
+function upstreamsFlag(user: Pick<PortalUser, 'role' | 'status'>, enabled: boolean): { upstreamsEnabled?: boolean } {
+  return user.role === 'admin' && user.status === 'active' ? { upstreamsEnabled: enabled } : {};
+}
+
 async function establishSession(
   c: Context<{ Variables: Variables }>,
   store: SessionStore,
@@ -880,6 +930,7 @@ async function establishSession(
   defaultCapabilities: CapabilityMap,
   result: Extract<LoginResult, { requires2fa: false }>,
   playgroundEnabled: boolean,
+  upstreamsEnabled: boolean,
   afterSave?: (session: PortalSession) => Promise<void>,
 ) {
   const capabilities = cachedCapabilities(settingsCache, writeGates) ?? defaultCapabilities;
@@ -891,6 +942,7 @@ async function establishSession(
   return success(c, {
     requires2fa: false as const,
     playgroundEnabled,
+    ...upstreamsFlag(session.user, upstreamsEnabled),
     user: publicUser(session.user),
     csrfToken: session.csrfToken,
     capabilities: publicCapabilities(session.capabilities),
@@ -1201,10 +1253,11 @@ function failure(
   status: number,
   code: string,
   message: string,
+  details?: Record<string, unknown>,
 ) {
   return c.json({
     ok: false as const,
-    error: { code, message },
+    error: { code, message, ...(details ? { details } : {}) },
     requestId: c.get('requestId') || randomUUID(),
   }, status as 400);
 }

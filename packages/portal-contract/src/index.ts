@@ -157,6 +157,8 @@ export type ApiFailure = {
         message: string;
         reason?: string;
         metadata?: Record<string, unknown>;
+        /** Plain data some errors carry besides the message (the provider dashboard's: who holds a lock, what an undo would overwrite). */
+        details?: Record<string, unknown>;
     };
     requestId: string;
 };
@@ -196,6 +198,7 @@ export type PortalConfig = {
 export type SessionView = {
     authenticated: boolean;
     playgroundEnabled: boolean;
+    upstreamsEnabled?: boolean;
     supportAvailable?: boolean;
     csrfToken?: string;
     user?: PortalUser;

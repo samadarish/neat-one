@@ -6,13 +6,16 @@ export class PortalApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly requestId?: string;
+  /** Plain data the server sent besides the message, when it sent any. */
+  readonly details?: Record<string, unknown>;
 
-  constructor(input: { status: number; code: string; message: string; requestId?: string }) {
+  constructor(input: { status: number; code: string; message: string; requestId?: string; details?: Record<string, unknown> }) {
     super(input.message);
     this.name = 'PortalApiError';
     this.status = input.status;
     this.code = input.code;
     this.requestId = input.requestId;
+    if (input.details) this.details = input.details;
   }
 }
 
@@ -59,6 +62,7 @@ export async function portalApi<T>(path: string, init: RequestInit = {}, timeout
       code: failure?.error.code ?? `HTTP_${response.status}`,
       message: failure?.error.message ?? 'The request could not be completed.',
       requestId: failure?.requestId,
+      ...(failure?.error.details && typeof failure.error.details === 'object' && !Array.isArray(failure.error.details) ? { details: failure.error.details } : {}),
     });
     if (response.status === 401) window.dispatchEvent(new CustomEvent('portal:unauthorized'));
     throw error;

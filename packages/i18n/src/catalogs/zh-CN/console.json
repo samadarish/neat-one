@@ -874,6 +874,7 @@
   "Provider display status for {0} has no endpoint.": "提供商显示状态为 {0}没有终点。",
   "Provider display status is invalid: {0}": "提供商显示状态是无效的: {0}",
   "Provider has no public model: {0}": "提供商没有公共模型: {0}",
+  "Providers": "提供商",
   "Public pricing": "公共价格",
   "Public website": "公共网站",
   "Python, Node.js, and cURL": "Python、Node.js 和 cURL",

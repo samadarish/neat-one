@@ -865,6 +865,7 @@
   "Provider display status for {0} has no endpoint.": "Tình trạng hiển thị nhà cung cấp cho {0} không có điểm kết thúc.",
   "Provider display status is invalid: {0}": "trạng thái hiển thị nhà cung cấp không hợp lệ: {0}",
   "Provider has no public model: {0}": "Nhà cung cấp không có mô hình công cộng: {0}",
+  "Providers": "Nhà cung cấp",
   "Public pricing": "Giá công cộng",
   "Public website": "Website công cộng",
   "Python, Node.js, and cURL": "Python, Node.js và cURL",

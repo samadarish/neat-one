@@ -865,6 +865,7 @@
   "Provider display status for {0} has no endpoint.": "Provider display status for {0} has no endpoint.",
   "Provider display status is invalid: {0}": "Provider display status is invalid: {0}",
   "Provider has no public model: {0}": "Provider has no public model: {0}",
+  "Providers": "Providers",
   "Public pricing": "Public pricing",
   "Public website": "Public website",
   "Python, Node.js, and cURL": "Python, Node.js, and cURL",

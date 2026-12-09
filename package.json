@@ -14,7 +14,7 @@
     "dev": "npm run build:shared && concurrently -n site,console,bff -c blue,magenta,cyan \"npm run dev -w @kineticrouter/site\" \"npm run dev -w @kineticrouter/console\" \"npm run dev -w @kineticrouter/bff\"",
     "dev:site": "npm run build:shared && npm run dev -w @kineticrouter/site",
     "dev:console": "npm run build:shared && concurrently -n console,bff -c magenta,cyan \"npm run dev -w @kineticrouter/console\" \"npm run dev -w @kineticrouter/bff\"",
-    "build:shared": "npm run build -w @kineticrouter/platform-config && npm run build -w @kineticrouter/i18n && npm run build -w @kineticrouter/brand-ui && npm run build -w @kineticrouter/portal-contract && npm run build -w @kineticrouter/sub2api-client && npm run build -w @kineticrouter/analytics-client",
+    "build:shared": "npm run build -w @kineticrouter/platform-config && npm run build -w @kineticrouter/i18n && npm run build -w @kineticrouter/brand-ui && npm run build -w @kineticrouter/portal-contract && npm run build -w @kineticrouter/sub2api-client && npm run build -w @kineticrouter/upstream-client && npm run build -w @kineticrouter/analytics-client",
     "build:site": "npm run build:shared && npm run build -w @kineticrouter/site && node scripts/stage-site-dist.mjs",
     "build:console": "npm run build:shared && npm run build -w @kineticrouter/console",
     "build:bff": "npm run build:shared && npm run build -w @kineticrouter/bff",

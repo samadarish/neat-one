@@ -1,0 +1,395 @@
+import { Fragment, useEffect, useState } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { AlertTriangle, ArrowLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, FlaskConical, Pencil, PlugZap, RefreshCw, Route, Search } from 'lucide-react';
+import { CHARGED_MISMATCH_PCT, PRICE_MOVE_PCT, platformLabels, type Currency, type GroupModelPrice, type MarginGroup, type MarginRow, type PriceComponents, type Upstream, type UpstreamDetail } from '@kineticrouter/portal-contract/upstreams';
+import { blended, modelKey, realCost } from '@kineticrouter/upstream-client';
+import { Badge, Button, Card, EmptyState, ErrorState, LoadingState } from '../../components/Ui';
+import { LISTED_ONLY, NO_REQUESTS_YET, PlatformBadge, Segmented, SourceBadge, StateTabs, SyncBadge } from '../components/ProviderUi';
+import { PaidLine, PaidModal } from '../components/PaidPrices';
+import { Fact, FactStrip, SourceLine, Toolbar } from '../components/Layout';
+import { ProviderForm } from '../components/ProviderForm';
+import { DerivationModal } from '../components/DerivationModal';
+import { UpstreamIcon } from '../components/UpstreamIcon';
+import { RoutesTab } from '../components/RoutesTab';
+import { HealthBadge, pct } from '../components/HealthTable';
+import { ProviderHealthTab } from './HealthPage';
+import { ErrorsSection } from './ErrorsPage';
+import { PriceCompareModal } from '../components/PriceCompareModal';
+import { ModelRoutingModal } from '../components/ModelRoutingModal';
+import { ProbeModal } from '../components/ProbeModal';
+import { ChangesTable } from '../components/ChangesTable';
+import { VerdictCard } from '../components/VerdictCard';
+import { SetupModal, type SetupPreset } from '../components/SetupModal';
+import { RunwayNote, runwayDetail } from '../components/Runway';
+import { Toast, useNotice, type Notify } from '../components/Toast';
+import { SignInFact } from '../components/SignIn';
+import { ConnectModal } from '../components/ConnectModal';
+import { CONNECT_LIVE_ONLY, browserSession, connectLabel, needsConnect } from '../lib/connect';
+import { nextSyncText, useChangeOff, useChanges, useDashboardMode, useHealth, useLogs, useMargins, useRunway, useSyncUpstream, useUpstream, useUpstreamsMeta } from '../lib/upstreams';
+import { useQueryState } from '../lib/query-state';
+import { channelName, keyName, moveLabel, movePct, moveTitle, shower, shownMove, unpaid } from '../lib/paid';
+import { amount, balance, count, dateTime, fundingLabel, marginTone, multiplier, percent, purchaseLabel, relative, symbol, usd, type PriceView } from '../lib/format';
+import './providers.css';
+
+type Tab = 'groups' | 'health' | 'errors' | 'changes' | 'routes' | 'logs';
+const tabs: Tab[] = ['groups', 'health', 'errors', 'changes', 'routes', 'logs'];
+
+/**
+ * One provider. The header says who it is, the strip under it holds the facts
+ * you set or watch (balance, top-ups, health, sign-in, sync), the verdict says
+ * whether it is worth using, and the tabs are the same lenses as the main
+ * page, for this provider only.
+ */
+export function ProviderDetailPage() {
+  const { id = '' } = useParams();
+  const detail = useUpstream(id);
+  const sync = useSyncUpstream();
+  const health = useHealth('24h');
+  const [params, setParams] = useSearchParams();
+  // The tab is in the address, so a link can open one and Back returns to it. Old names still work.
+  const [tabParam, setTab] = useQueryState<string>('tab', 'groups');
+  const tab: Tab = tabParam === 'prices' ? 'groups' : tabParam === 'endpoints' ? 'logs' : tabs.find(item => item === tabParam) ?? 'groups';
+  const [editing, setEditing] = useState(false);
+  const { notice, notify: setNotice, clear } = useNotice();
+  const [testing, setTesting] = useState(false);
+  const [setup, setSetup] = useState<SetupPreset>();
+  const runway = useRunway();
+  const justAdded = params.get('new') === '1';
+  const changes = useChanges(id);
+  const { live } = useDashboardMode();
+  // Price tests spend this provider's balance: off where changes, price tests or its panel type are off.
+  const testOff = useChangeOff('price_test', [detail.data?.upstream.platform]);
+  const meta = useUpstreamsMeta();
+  const [connecting, setConnecting] = useState(false);
+
+  // ?connect=1 (right after adding a provider that signs in through the browser, or from Needs attention) opens Connect once.
+  const connectAsked = params.get('connect') === '1';
+  const askedFor = detail.data?.upstream;
+  useEffect(() => {
+    if (!connectAsked || !askedFor || !meta.data) return;
+    if (live && browserSession(askedFor)) setConnecting(true);
+    setParams(current => { const next = new URLSearchParams(current); next.delete('connect'); return next; }, { replace: true });
+  }, [connectAsked, askedFor, meta.data, live, setParams]);
+
+  if (detail.isLoading) return <LoadingState shape="panels" />;
+  if (detail.isError) return <div className="pd-page"><BackLink /><ErrorState error={detail.error} retry={() => void detail.refetch()} /></div>;
+  const data = detail.data!;
+  const { upstream } = data;
+  const failed = upstream.lastSync.status === 'error';
+  const session = browserSession(upstream);
+  const status = health.data?.providers.find(item => item.upstreamId === upstream.id);
+  const left = runway.data?.find(item => item.upstreamId === upstream.id);
+  const runSync = () => sync.mutate(upstream.id, {
+    onSuccess: result => setNotice(result.upstream.lastSync.status === 'ok' ? 'Synced. Groups and prices are up to date.' : result.upstream.lastSync.message ?? 'The sync failed.'),
+    onError: error => setNotice(error.message),
+  });
+  const edit = (label: string) => <button className="pd-fact-edit" onClick={() => setEditing(true)}><Pencil size={12} /> {label}</button>;
+
+  return <div className="pd-page">
+    <BackLink />
+    <header className="page-header pd-detail-header">
+      <div>
+        <div className="pd-title-row"><UpstreamIcon upstream={upstream} size={34} /><h1>{upstream.name}</h1><PlatformBadge platform={upstream.platform} />{data.platformVersion && <span className="pd-muted mono">{data.platformVersion}</span>}</div>
+        <p className="mono">{upstream.baseUrl}{upstream.website && upstream.website !== upstream.baseUrl && <span className="pd-muted"> · site {upstream.website.replace(/^https:\/\//, '')}</span>}</p>
+        {upstream.notes && <p>{upstream.notes}</p>}
+      </div>
+      <div className="page-header-actions pd-actions">
+        <Button variant="secondary" onClick={() => setEditing(true)} title="Name, sign-in, website, API addresses and top-ups"><Pencil size={15} /> Edit</Button>
+        <Button variant="secondary" onClick={() => setTesting(true)} disabled={failed || !upstream.lastSync.dataFrom || Boolean(testOff)} title={testOff ?? (failed ? 'Fix the sign-in first' : 'Send a few tiny paid requests to learn prices straight away')}><FlaskConical size={15} /> Test prices</Button>
+        <Button onClick={runSync} disabled={sync.isPending || upstream.syncing}><RefreshCw className={sync.isPending || upstream.syncing ? 'spin' : ''} size={15} /> {sync.isPending || upstream.syncing ? 'Syncing…' : 'Sync now'}</Button>
+      </div>
+    </header>
+
+    {!failed && upstream.counts.missing > 0 && !upstream.syncing && upstream.lastSync.status === 'ok' && <div className={`pd-banner ${justAdded ? 'pd-banner-brand' : 'pd-banner-warning'}`} role="status">
+      <FlaskConical size={17} />
+      <div><strong>{justAdded ? `${upstream.name} is synced. ` : ''}{upstream.counts.missing} price{upstream.counts.missing === 1 ? ' is' : 's are'} still missing</strong>
+        <span>The panel doesn’t list {upstream.counts.missing === 1 ? 'it' : 'them'} and there are no usable logs yet. A price test sends a few tiny paid requests and reads the price back in seconds.{testOff && ` ${testOff}`}</span></div>
+      <Button onClick={() => setTesting(true)} disabled={Boolean(testOff)} title={testOff}>Test now</Button>
+    </div>}
+
+    {failed && <div className="pd-banner pd-banner-danger" role="alert">
+      <AlertTriangle size={17} />
+      <div><strong>The last sync failed {relative(upstream.lastSync.at)}: {upstream.lastSync.message}</strong>
+        <span>{upstream.lastSync.dataFrom ? `Groups and prices below are from the last successful sync, ${relative(upstream.lastSync.dataFrom)} (${dateTime(upstream.lastSync.dataFrom)}).` : 'No data has been read from this panel yet.'}</span></div>
+      {session
+        ? <Button variant="secondary" onClick={() => setConnecting(true)} disabled={!live} title={live ? undefined : CONNECT_LIVE_ONLY}><PlugZap size={14} /> {connectLabel(session)}</Button>
+        : <Button variant="secondary" onClick={() => setEditing(true)}>Update sign-in</Button>}
+    </div>}
+
+    <FactStrip>
+      <Fact label="Balance" value={<span className="pd-inline"><span className="mono">{balance(upstream.balanceRaw === null ? null : upstream.balanceRaw * upstream.funding.unitsPerRawUnit, upstream.funding.unit)}</span><RunwayNote runway={left} loading={runway.isLoading} /></span>}
+        title={runwayDetail(left)}
+        helper={left?.failingSince
+          ? `Read ${relative(left.balanceAt)}, so it is out of date: your requests there fail for lack of balance since ${relative(left.failingSince)}`
+          : `Worth ${balance(upstream.balanceRaw === null ? null : upstream.balanceRaw * upstream.usdPerRawUnit)} at your top-up cost${left && left.perDayUsd >= 0.005 ? `. Your accounts spend about ${balance(left.perDayUsd)} a day` : ''}`} />
+      <Fact label="Real cost of balance" action={edit('Top-ups')} value={<span className="mono">{fundingLabel(upstream.funding, upstream.usdPerUnit)}</span>}
+        title={upstream.funding.purchases.map(purchase => purchaseLabel(purchase, upstream.funding.unit)).join(', ')}
+        helper={`${upstream.funding.purchases.length} top-up${upstream.funding.purchases.length === 1 ? '' : 's'}${upstream.funding.purchases.length > 1 ? `, ${upstream.funding.basis === 'latest' ? 'latest only' : 'averaged'}` : ''}: ${purchaseLabel(upstream.funding.purchases.at(-1)!, upstream.funding.unit)}`} />
+      <Fact label="Health · 24 h" action={<button className="pd-fact-edit" onClick={() => setTab('health')}>Details <ChevronRight size={12} /></button>} value={status ? <HealthBadge status={status.status} /> : health.data ? <HealthBadge status="idle" /> : <span className="pd-muted">…</span>}
+        helper={status ? `${pct(status.successPct)} of ${(status.requests + status.failed).toLocaleString('en-US')} requests worked` : health.data ? 'None of your accounts use it yet' : health.isError ? 'Your Sub2API could not be read' : 'Reading your Sub2API…'} />
+      <SignInFact upstream={upstream} onEdit={() => setEditing(true)} onConnect={() => setConnecting(true)} />
+      <Fact label="Last sync" value={<SyncBadge upstream={upstream} />} helper={lastSyncHelper(upstream)} />
+    </FactStrip>
+
+    <VerdictCard upstream={upstream} expanded={justAdded} onSetup={setSetup} />
+
+    <StateTabs label="Provider sections" value={tab} onChange={setTab} items={[
+      { id: 'groups', label: 'Groups & prices', count: data.prices.length },
+      { id: 'health', label: 'Health' },
+      { id: 'errors', label: 'Errors' },
+      { id: 'changes', label: 'Price changes', count: changes.data?.length },
+      { id: 'routes', label: 'API addresses', count: upstream.routes.length },
+      { id: 'logs', label: 'Sync & logs' },
+    ]} />
+    {tab === 'groups' && <PricesSection data={data} initialLayout={tabParam === 'prices' ? 'models' : 'groups'} onNotice={setNotice} onSetup={group => setSetup({ upstreamId: upstream.id, upstreamName: upstream.name, group })} />}
+    {tab === 'health' && <ProviderHealthTab upstreamId={upstream.id} />}
+    {tab === 'errors' && <ErrorsSection upstreamId={upstream.id} />}
+    {tab === 'routes' && <RoutesTab upstream={upstream} onNotice={setNotice} onEdit={() => setEditing(true)} />}
+    {tab === 'logs' && <SyncTab data={data} />}
+    {tab === 'changes' && (changes.isLoading ? <LoadingState shape="table" /> : changes.isError ? <ErrorState error={changes.error} retry={() => void changes.refetch()} /> : <>
+      <Card className="table-card"><ChangesTable changes={changes.data!} showProvider={false} /></Card>
+      <SourceLine>From comparing this panel’s syncs, and from what its logs show each request was charged at. Logs also catch changes the price list never showed.{changes.data!.some(change => change.average) ? ` On this marketplace every request can cost a different amount, so only moves of ${PRICE_MOVE_PCT}% or more in a model’s 4-hour average are recorded.` : ''}</SourceLine>
+    </>)}
+    <ProbeModal upstream={upstream} open={testing} onClose={() => setTesting(false)} onDone={message => setNotice(message)} onNotice={setNotice} />
+
+    <ProviderForm open={editing} upstream={upstream} onClose={() => setEditing(false)} onSaved={saved => {
+      setEditing(false);
+      // A browser sign-in that is still to be made (new, or dropped because the address changed): offer Connect straight away.
+      if (live && needsConnect(saved)) { setNotice('Saved. Connect the sign-in next.'); setConnecting(true); }
+      else setNotice(failed ? 'Saved. Sync now to try the new sign-in.' : 'Saved.');
+    }} />
+    <ConnectModal upstream={connecting ? upstream : undefined} onClose={() => setConnecting(false)} onConnected={(_, account) => setNotice(`Connected${account ? ` as ${account}` : ''}. Its groups and prices are being read now.`)} />
+    <SetupModal preset={setup} onClose={() => setSetup(undefined)} onNotice={setNotice} />
+    <Toast notice={notice} notify={setNotice} onClose={clear} />
+  </div>;
+}
+
+/**
+ * Under Last sync: how long it took (or when it ran), and with background
+ * work on when the next one comes, or why the server leaves it out.
+ */
+function lastSyncHelper(upstream: Upstream): string {
+  const took = upstream.lastSync.durationMs && upstream.lastSync.durationMs >= 100 ? `Took ${(upstream.lastSync.durationMs / 1000).toFixed(1)} s` : upstream.lastSync.at ? dateTime(upstream.lastSync.at) : '—';
+  const next = nextSyncText(upstream);
+  if (next === undefined) return took;
+  return upstream.nextSyncAt === null ? next : `${took} · ${next}`;
+}
+
+function BackLink() {
+  return <Link to="/admin/providers/list" className="pd-back"><ArrowLeft size={14} /> Providers</Link>;
+}
+
+/**
+ * Prices in USD, or (listed) in the panel's own unit: raw units × shown units per raw unit.
+ * `listed` is given when the prices are what the logs charge instead: each cell then says the listed price on hover.
+ */
+function PriceCells({ prices, listed, empty, currency = 'USD', scale = 1 }: { prices: PriceComponents | null; listed?: PriceComponents | null; empty?: string; currency?: Currency; scale?: number }) {
+  const show = (value: number | undefined) => amount(value === undefined ? undefined : value * scale, currency);
+  const title = (component: keyof PriceComponents) => listed ? (listed[component] === undefined ? 'Not on the price list' : `Listed at ${show(listed[component])}`) : !prices ? empty : undefined;
+  // No cost known (a charged price whose input or output the logs cannot show yet): the list stays on hover.
+  if (!prices) return <>{(['input', 'output', 'cacheRead', 'cacheWrite'] as const).map(component => <td key={component} className="align-right pd-muted" title={title(component)}>—</td>)}</>;
+  if (prices.perRequest !== undefined) return <td colSpan={4} className="align-right mono" title={title('perRequest')}>{show(prices.perRequest)} <span className="pd-muted">per call</span></td>;
+  return <>
+    <td className="align-right mono" title={title('input')}>{show(prices.input)}</td>
+    <td className="align-right mono" title={title('output')}>{show(prices.output)}</td>
+    <td className="align-right mono" title={title('cacheRead')}>{show(prices.cacheRead)}</td>
+    <td className="align-right mono" title={title('cacheWrite')}>{show(prices.cacheWrite)}</td>
+  </>;
+}
+
+type Layout = 'groups' | 'models';
+type Show = 'all' | 'missing' | 'unconfirmed' | 'changed' | 'uncatalogued';
+
+/** Real cost per 1M at a 3:1 input:output mix (or per call), to rank one model's groups. */
+const rankCost = (price: GroupModelPrice) => price.real ? price.real.perRequest ?? blended(price.real, { input: 3, output: 1 }) : null;
+/** A price still to be found: missing, and not one the panel said it does not serve. */
+const isMissing = (price: GroupModelPrice) => price.source === 'missing' && !price.notServed;
+
+/**
+ * Groups and their prices in one place. By group: each group opens to its
+ * models. By model: every group a model is in, side by side, cheapest marked.
+ * “In your groups” answers whether a price is any good for you: the margin
+ * each of your groups would make on it, and whether it serves that group now.
+ */
+function PricesSection({ data, initialLayout, onNotice, onSetup }: { data: UpstreamDetail; initialLayout: Layout; onNotice: Notify; onSetup(group: string): void }) {
+  const changes = useChanges(data.upstream.id);
+  const margins = useMargins();
+  const [layout, setLayout] = useState<Layout>(initialLayout);
+  const [view, setView] = useState<PriceView>('real');
+  const [search, setSearch] = useState('');
+  const [show, setShow] = useState<Show>('all');
+  const [open, setOpen] = useState<Set<string>>(() => new Set(data.groups.filter(group => group.modelCount).slice(0, 1).map(group => group.name)));
+  const [derivation, setDerivation] = useState<GroupModelPrice>();
+  const [paid, setPaid] = useState<GroupModelPrice>();
+  const [compare, setCompare] = useState<GroupModelPrice>();
+  const [choosing, setChoosing] = useState<{ group: MarginGroup; row: MarginRow }>();
+  // Set-ups off: Use in my groups still opens the dialog to show the preview; its Set up stays off there.
+  const setupOff = useChangeOff('setup', [data.upstream.platform]);
+  const unit = data.upstream.funding.unit;
+  const multipliers = new Map(data.groups.map(group => [group.name, group.multiplier]));
+  // Raw panel amounts in the view shown, and in the panel's own unit (official prices are the panel's).
+  const showListed = shower(unit, data.upstream.funding.unitsPerRawUnit);
+  const showPrice = view === 'real' ? shower('USD', data.upstream.usdPerRawUnit) : showListed;
+  const lastChange = (group: string) => changes.data?.find(change => change.group === group && change.change.kind === 'multiplier');
+  const priceChange = (group: string, model: string) => changes.data?.find(change => change.group === group && change.model === model);
+  const term = search.trim().toLowerCase();
+  const filtering = Boolean(term) || show !== 'all';
+  const matches = (price: GroupModelPrice) => (!term || price.model.toLowerCase().includes(term))
+    && (show === 'all' || (show === 'missing' && isMissing(price)) || (show === 'unconfirmed' && Boolean(price.listedOnly)) || (show === 'changed' && Boolean(priceChange(price.group, price.model))) || (show === 'uncatalogued' && !price.catalogModelId));
+  const visible = data.prices.filter(matches);
+  const counts = { missing: data.prices.filter(isMissing).length, unconfirmed: data.prices.filter(price => price.listedOnly).length, changed: data.prices.filter(price => priceChange(price.group, price.model)).length, uncatalogued: data.prices.filter(price => !price.catalogModelId).length };
+  const toggle = (name: string) => setOpen(current => { const next = new Set(current); if (next.has(name)) next.delete(name); else next.add(name); return next; });
+  const allOpen = data.groups.filter(group => group.modelCount).every(group => open.has(group.name));
+  if (!data.groups.length) return <EmptyState title="No groups yet" description="Sync the provider to read its groups and prices." />;
+
+  /** Each of your groups that sells this model: the margin this price would give it, and whether it is served from here now. */
+  const yours = (price: GroupModelPrice) => (margins.data?.groups ?? []).flatMap(group => group.rows
+    .filter(row => price.catalogModelId ? row.catalogModelId === price.catalogModelId : modelKey(row.model) === modelKey(price.model))
+    .map(row => ({
+      id: group.group.id, name: group.group.name,
+      margin: row.options.find(option => option.upstreamId === price.upstreamId && option.group === price.group)?.marginPct ?? null,
+      serving: row.sources.some(source => source.upstreamId === price.upstreamId && source.group === price.group && source.share > 0),
+    })));
+  /** Whether any of your groups sells a model this provider group offers: only then can it be set up. */
+  const usable = (name: string) => (margins.data?.groups ?? []).some(group => group.rows.some(row => row.options.some(option => option.upstreamId === data.upstream.id && option.group === name)));
+  const yoursCell = (price: GroupModelPrice) => {
+    const list = yours(price);
+    return <td className="pd-yours">{list.length === 0 ? <span className="pd-muted">{margins.isLoading ? '…' : 'Not sold'}</span> : list.map(item => <span key={item.id} className={`pd-yours-chip pd-tone-${marginTone(item.margin)}${item.serving ? ' serving' : ''}`}
+      title={item.serving ? `Serves your ${item.name} group now. Margin ${percent(item.margin)}.` : `Your ${item.name} group would make ${percent(item.margin)} on this price.`}>
+      {item.serving && <Route size={11} aria-label="Serving now" />}{item.name}<b>{percent(item.margin)}</b>
+    </span>)}</td>;
+  };
+
+  const modelCell = (price: GroupModelPrice) => {
+    const moved = priceChange(price.group, price.model);
+    // The price's own move (one key), else the largest of its keys' moves, named.
+    const shown = shownMove(price);
+    const move = shown?.move;
+    return <td>
+      <div className="pd-model"><span className={`pd-vendor-dot pd-vendor-${price.vendor}`} /><span className="mono">{price.model}</span></div>
+      {move ? <small className={`pd-block pd-was ${movePct(move).pct > 0 ? 'up' : 'down'}`} title={`${shown.key ? `${keyName(shown.key)}: ` : ''}${moveTitle(move, showPrice)}`}>{moveLabel(move)}{shown.key ? ` · ${keyName(shown.key)}` : ''}</small>
+      : moved && <small className={`pd-block pd-was ${moved.changePct > 0 ? 'up' : 'down'}`} title={moved.note}>{moved.changePct > 0 ? 'Raised' : 'Cut'} {percent(moved.changePct)} on {dateTime(moved.at)}{moved.silent ? ' (silently)' : ''}</small>}
+      {!price.catalogModelId && <small className="pd-block"><Badge tone="warning">Not in catalog</Badge></small>}
+    </td>;
+  };
+  const priceCells = (price: GroupModelPrice) => <>
+    {/* The price really used: what the logs charge when they disagree with the list, which shows on hover. */}
+    {view === 'real'
+      ? <PriceCells prices={price.real} listed={price.charged && !price.seller ? realCost(price.listed, data.upstream.usdPerRawUnit) : undefined} empty={price.listedOnly ? `${NO_REQUESTS_YET}: the price list here is a placeholder` : undefined} />
+      : <PriceCells prices={price.charged?.prices ?? price.listed} listed={price.charged && !price.seller ? price.listed : undefined} currency={unit} scale={data.upstream.funding.unitsPerRawUnit} />}
+    {yoursCell(price)}
+    <td onClick={event => event.stopPropagation()}><SourceBadge price={price} upstreamName={data.upstream.name} onOpen={() => setDerivation(price)} /></td>
+  </>;
+  /** Whether a price gets a second line: what sellers charged (never beside “No requests yet”), or how many keys paid it. */
+  const hasPaid = (price: GroupModelPrice) => (Boolean(price.seller) && !unpaid(price)) || (price.byKey?.length ?? 0) >= 2;
+  /** The second line, under the four price columns; `lead` empty cells before them. A click opens the same details as the row. */
+  const paidRow = (price: GroupModelPrice, lead: number) => hasPaid(price) && <tr className="pd-paid-row pd-clickable" onClick={() => setCompare(price)}>
+    {Array.from({ length: lead }, (_, index) => <td key={index} />)}
+    <td colSpan={4}><PaidLine price={price} groupMultiplier={multipliers.get(price.group)} showListed={showListed} onOpen={() => setPaid(price)} /></td>
+    <td /><td />
+  </tr>;
+  const priceHead = <><th className="align-right">Input</th><th className="align-right">Output</th><th className="align-right">Cache read</th><th className="align-right">Cache write</th><th title="Your groups that sell this model, with the margin this price gives them. A route mark means it serves that group now.">In your groups</th><th>Price from</th></>;
+
+  // By model: one block per model, its groups cheapest first.
+  const byModel = [...new Set(visible.map(price => price.model))].sort((left, right) => left.localeCompare(right)).map(model => {
+    const rows = visible.filter(price => price.model === model).sort((left, right) => (rankCost(left) ?? Infinity) - (rankCost(right) ?? Infinity));
+    const priced = rows.filter(price => rankCost(price) !== null);
+    return { model, rows, cheapest: priced.length > 1 ? priced[0] : undefined };
+  });
+
+  return <>
+    <Card className="pd-toolbar-card">
+      <Toolbar end={<Segmented label="Prices shown" value={view} onChange={setView} options={[{ id: 'real', label: 'Real cost (USD)' }, { id: 'listed', label: `Listed (${symbol(unit)})` }]} />}>
+        <Segmented label="Layout" value={layout} onChange={setLayout} options={[{ id: 'groups', label: 'By group' }, { id: 'models', label: 'By model' }]} />
+        <label className="search-field pd-search"><Search size={15} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search models" aria-label="Search models" /></label>
+        <select className="compact-select" value={show} onChange={event => setShow(event.target.value as Show)} aria-label="Show">
+          <option value="all">All prices ({data.prices.length})</option>
+          <option value="missing" disabled={!counts.missing}>Missing price ({counts.missing})</option>
+          <option value="unconfirmed" disabled={!counts.unconfirmed}>{LISTED_ONLY} ({counts.unconfirmed})</option>
+          <option value="changed" disabled={!counts.changed}>Price changed ({counts.changed})</option>
+          <option value="uncatalogued" disabled={!counts.uncatalogued}>Not in catalog ({counts.uncatalogued})</option>
+        </select>
+        {layout === 'groups' && !filtering && <Button variant="ghost" onClick={() => setOpen(allOpen ? new Set() : new Set(data.groups.filter(group => group.modelCount).map(group => group.name)))}>{allOpen ? <ChevronsDownUp size={15} /> : <ChevronsUpDown size={15} />} {allOpen ? 'Collapse all' : 'Expand all'}</Button>}
+      </Toolbar>
+    </Card>
+    <p className="pd-hint pd-table-hint">{view === 'real'
+      ? `Per 1M tokens, what you really pay: the panel’s price × ${usd(data.upstream.usdPerUnit)} per ${symbol(unit)}1 of balance (your top-ups).`
+      : `Per 1M tokens, the panel’s own prices, group multiplier included, in ${unit === 'CNY' ? '¥' : '$'}.`}{data.prices.some(price => price.seller) ? ' On this marketplace every request can cost a different amount, so a price is the average of what your requests paid in the last 4 hours, and “paid ×” is the sellers’ multiplier of the official price: click it for each channel.' : data.prices.some(price => price.charged) ? ` Where its logs charge ${CHARGED_MISMATCH_PCT}% or more away from its price list, the price shown is what the logs charge: the average of the last 4 hours of requests.` : ''} Click a model for its price history and the full sum against your own price.</p>
+
+    {!visible.length ? <EmptyState title="No models match" description="Change the search or the Show filter." />
+    : layout === 'models' ? <Card className="table-card"><div className="data-table-wrap"><table className="data-table pd-by-model">
+      <thead><tr><th>Model</th><th>Group</th>{priceHead}</tr></thead>
+      {byModel.map(block => <tbody key={block.model} className="pd-model-block">{block.rows.map((price, index) => <Fragment key={`${price.group}/${price.model}`}>
+        <tr className={`pd-clickable${hasPaid(price) ? ' pd-has-paid' : ''}`} onClick={() => setCompare(price)} title="Price history and details">
+          {index === 0 ? modelCell(price) : <td className="pd-model-repeat" aria-label={price.model} />}
+          <td><span className="pd-group">{price.group}</span> <span className="pd-muted">{multiplier(multipliers.get(price.group))}</span>{block.cheapest === price && <> <Badge tone="success">Cheapest</Badge></>}</td>
+          {priceCells(price)}
+        </tr>
+        {paidRow(price, 2)}
+      </Fragment>)}</tbody>)}
+    </table></div></Card>
+    : <div className="pd-group-list">{data.groups.map(group => {
+      const models = visible.filter(price => price.group === group.name);
+      if (filtering && !models.length) return null;
+      const expanded = models.length > 0 && (filtering || open.has(group.name));
+      const change = lastChange(group.name);
+      const total = data.prices.filter(price => price.group === group.name);
+      return <Card key={group.name} className={`pd-group-row${expanded ? ' open' : ''}`}>
+        <div className="pd-group-top">
+        <button className="pd-group-summary" onClick={() => toggle(group.name)} disabled={!models.length || filtering} aria-expanded={expanded}>
+          <ChevronRight className="pd-chevron" size={16} />
+          <span className="pd-group">{group.name}</span>
+          <span className="pd-group-mult" title="This group’s multiplier">{multiplier(group.multiplier)}</span>
+          {change && change.change.kind === 'multiplier' && <small className={`pd-was ${change.changePct > 0 ? 'up' : 'down'}`} title={change.note}>was {multiplier(change.change.from)} until {dateTime(change.at)}</small>}
+          <span className="pd-group-desc">{group.description || <span className="pd-muted">—</span>}</span>
+          {group.source === 'api' ? <Badge>From panel</Badge> : <Badge tone="info">From logs</Badge>}
+          <span className="pd-muted pd-group-count">{filtering ? `${models.length} of ${total.length} match` : `${total.length} model${total.length === 1 ? '' : 's'}`}{!filtering && total.some(isMissing) ? ` · ${total.filter(isMissing).length} missing` : ''}</span>
+        </button>
+        {usable(group.name) && <button className="button button-secondary pd-button-sm pd-group-use" onClick={() => onSetup(group.name)} title={setupOff ? `See what it would do. ${setupOff}` : `Buy from ${group.name} for one of your groups: the key, the account and the routing are set up for you`}><PlugZap size={13} /> Use in my groups</button>}
+        </div>
+        {expanded && <div className="data-table-wrap"><table className="data-table pd-group-models">
+          <thead><tr><th>Model</th>{priceHead}</tr></thead>
+          <tbody>{models.map(price => <Fragment key={price.model}>
+            <tr className={`pd-clickable${hasPaid(price) ? ' pd-has-paid' : ''}`} onClick={() => setCompare(price)} title="Price history and details">{modelCell(price)}{priceCells(price)}</tr>
+            {paidRow(price, 1)}
+          </Fragment>)}</tbody>
+        </table></div>}
+      </Card>;
+    })}</div>}
+    <PaidModal price={paid} upstreamName={data.upstream.name} groupMultiplier={paid ? multipliers.get(paid.group) : null} show={showPrice} showListed={showListed} real={view === 'real'} onClose={() => setPaid(undefined)} />
+    <DerivationModal price={derivation} upstreamName={data.upstream.name} onClose={() => setDerivation(undefined)} currency={unit} scale={data.upstream.funding.unitsPerRawUnit} />
+    <PriceCompareModal price={compare} data={data} onClose={() => setCompare(undefined)} onChoose={(group, row) => { setCompare(undefined); setChoosing({ group, row }); }} />
+    <ModelRoutingModal group={choosing?.group} row={choosing?.row} onClose={() => setChoosing(undefined)} onNotice={onNotice} />
+  </>;
+}
+
+/** What the last sync read: the requests it saw, then the panel pages it asks for. */
+function SyncTab({ data }: { data: UpstreamDetail }) {
+  const [derivedOnly, setDerivedOnly] = useState(false);
+  const { live } = useDashboardMode();
+  const logs = useLogs(data.upstream.id, { derivedOnly });
+  return <div className="pd-stack">
+    <Card className="table-card">
+      <div className="pd-card-head"><div><h2>Usage logs</h2><p>The most recent requests the sync read from this panel{logs.data ? `: ${logs.data.total} rows` : ''}. Prices the panel does not list are worked out from these.</p></div>
+        <label className="pd-check"><input type="checkbox" checked={derivedOnly} onChange={event => setDerivedOnly(event.target.checked)} /> Only logs used to work out a price</label></div>
+      {logs.isLoading ? <LoadingState shape="table" /> : logs.isError ? <ErrorState error={logs.error} retry={() => void logs.refetch()} /> : !logs.data!.items.length ? <EmptyState title="No logs" description="No consumption logs were read in the last sync." /> : <div className="data-table-wrap"><table className="data-table">
+        <thead><tr><th>Time</th><th>Group</th><th>Model</th><th className="align-right">Input</th><th className="align-right">Output</th><th className="align-right">Cache read</th><th className="align-right">Cache write</th><th className="align-right">Charged</th><th className="align-right">Real cost</th><th>Used for</th></tr></thead>
+        <tbody>{logs.data!.items.map(log => <tr key={log.id}>
+          <td>{dateTime(log.at)}</td>
+          <td><span className="pd-group">{log.group}</span>{log.channel && <small className="pd-muted pd-block mono" title="The seller channel that served it">{channelName({ id: log.channel.id ?? null, name: log.channel.name ?? null })}</small>}</td>
+          <td className="mono">{log.model}{log.key && (log.key.id || log.key.name) && <small className="pd-muted pd-block" title="The key it used on this panel">{keyName({ key: log.key.id ?? log.key.name!, name: log.key.name ?? null })}</small>}</td>
+          <td className="align-right mono">{count(log.inputTokens)}</td><td className="align-right mono">{count(log.outputTokens)}</td>
+          <td className="align-right mono">{count(log.cacheReadTokens)}</td><td className="align-right mono">{count(log.cacheWriteTokens)}</td>
+          <td className="align-right mono">{amount(log.chargedQuotaUsd * data.upstream.funding.unitsPerRawUnit, data.upstream.funding.unit)}{log.marketplace?.multiplier !== undefined && <small className="pd-muted pd-block" title={log.marketplace.officialInput !== undefined ? `The seller’s multiplier of the official input price, ${amount(log.marketplace.officialInput * data.upstream.funding.unitsPerRawUnit, data.upstream.funding.unit)} per 1M` : 'The seller’s multiplier of the official price'}>seller {multiplier(log.marketplace.multiplier)}</small>}</td>
+          <td className="align-right mono">{usd(log.chargedQuotaUsd * data.upstream.usdPerRawUnit)}</td>
+          <td>{log.usedFor ? <Badge tone="info">Price of {log.model}</Badge> : <span className="pd-muted">—</span>}</td>
+        </tr>)}</tbody>
+      </table></div>}
+    </Card>
+    <Card className="pd-endpoints">
+      <div className="pd-card-head flush"><div><h2>What a sync reads from this {platformLabels[data.upstream.platform]} panel</h2><p>Read-only requests, signed in as your account. Nothing on the panel is changed.</p></div></div>
+      <ul>{data.endpoints.map(endpoint => <li key={`${endpoint.path} ${endpoint.note}`}><code>GET {endpoint.path}</code><span>{endpoint.note}</span></li>)}</ul>
+      {!live && <p className="pd-hint">In this demo the replies come from sample data shaped exactly like a real {platformLabels[data.upstream.platform]} panel’s, and go through the same code that will read a live one.</p>}
+    </Card>
+  </div>;
+}

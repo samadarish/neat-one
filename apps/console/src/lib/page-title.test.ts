@@ -29,6 +29,7 @@ describe('tab title', () => {
     ['/support', 'Support'], ['/admin/support', 'Support'], ['/admin/support/welcome', 'Welcome messages'],
     ['/admin/playground', 'Model settings'], ['/admin/playground/chats', 'Playground chats'], ['/admin/website', 'Website settings'],
     ['/admin/metrics', 'Metrics'], ['/analytics', 'Analytics'], ['/sign-in', 'Sign in'], ['/sign-up', 'Create account'],
+    ['/admin/providers', 'Providers'], ['/admin/providers/compare', 'Providers'], ['/admin/providers/acme-1a2b3c', 'Providers'],
   ])('names %s as %s', (path, name) => { expect(pageNameFor(path)).toBe(name); });
 
   it('gives unknown paths no name and does not confuse paths that share a prefix', () => {

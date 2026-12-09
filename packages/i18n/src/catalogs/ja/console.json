@@ -874,6 +874,7 @@
   "Provider display status for {0} has no endpoint.": "{0} のプロバイダーの表示状態は、エンドポイントはありません。",
   "Provider display status is invalid: {0}": "プロバイダーのディスプレイ状態は無効です: {0}",
   "Provider has no public model: {0}": "プロバイダーは公共モデルを持っていない: {0}",
+  "Providers": "プロバイダー",
   "Public pricing": "公共価格",
   "Public website": "公共サイト",
   "Python, Node.js, and cURL": "Python, Node.jsそして、 cURL",

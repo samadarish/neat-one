@@ -874,6 +874,7 @@
   "Provider display status for {0} has no endpoint.": "{0}의 공급자 표시 상태는 끝점이 없습니다.",
   "Provider display status is invalid: {0}": "공급자의 표시 상태는 불효합니다: {0}",
   "Provider has no public model: {0}": "공급자는 공공 모델이 없습니다: {0}",
+  "Providers": "공급자",
   "Public pricing": "공공 가격",
   "Public website": "공공 웹사이트",
   "Python, Node.js, and cURL": "Python, Node.js 및 cURL",

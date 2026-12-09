@@ -153,3 +153,81 @@ public-site account menu. Then enable and test one write gate at a time.
 For rollback, check out the previous committed release, restore its immutable
 `PORTAL_IMAGE_TAG`, rebuild, and run `docker compose ... up -d` again. Do not
 delete the Redis volume during a routine rollback.
+
+## Provider dashboard (admin only)
+
+The console has an admin-only **Providers** page at `/admin/providers` for the
+upstream providers kineticRouter buys from: their prices, the real cost of
+their balance, the margin on each group and model, health, and errors. See
+[the provider dashboard notes](../docs/providers.md).
+
+It is off by default. While `UPSTREAMS_ENABLED=false`, the sidebar entry is
+hidden and every route under `/portal/v1/admin/upstreams` answers 404.
+
+To try it in demo mode, which shows sample data only and contacts no provider,
+set these in `deploy/.env`:
+
+```sh
+UPSTREAMS_ENABLED=true
+UPSTREAMS_MODE=demo
+```
+
+Then run the `up -d` command from step 3 again, so the BFF is recreated with
+the new values. Sign in as an active administrator and open **Providers**. The
+page says it is showing sample data. Changes made there are only simulated, in
+the BFF's memory, and are gone after a restart.
+
+Real data (`UPSTREAMS_MODE=live`) reads the real providers and your Sub2API.
+With `ENABLE_UPSTREAM_WRITES=false` (the default) it changes nothing: the
+server refuses every change with 403 `UPSTREAM_WRITES_OFF`. It needs
+`UPSTREAMS_ENCRYPTION_KEY` (`openssl rand -base64 48`, different from
+`SESSION_ENCRYPTION_KEY`, and backed up), or the BFF refuses to start, and a
+PostgreSQL database (`UPSTREAMS_DATABASE_URL`, else the support, Playground or
+analytics database). Turn ops monitoring on and accept the compliance notice on
+your Sub2API first. The full list is in
+[the provider dashboard notes](../docs/providers.md#before-turning-live-mode-on).
+
+Real changes need both `UPSTREAMS_MODE=live` and `ENABLE_UPSTREAM_WRITES=true`.
+Turn them on only for the trials in
+[the provider dashboard notes](../docs/providers.md#trials), with these set
+(all optional, all commented out in `deploy/.env.example`):
+
+- `UPSTREAMS_WRITE_ALLOW`: a typed allow-list, `group:<id>,account:<id>,provider:<id>`.
+  A change may touch nothing else. A bare id stops the BFF from starting.
+- `UPSTREAMS_WRITE_KINDS`: the kinds sent (`accounts_route`, `model_routing`,
+  `setup`, `price_test`); unset means all four.
+- `UPSTREAMS_WRITE_PLATFORMS`: the panel types set-ups and tests may change
+  (`sub2api`, `newapi`, `oneapi`); unset means all three.
+
+Undo and Clean up are never refused by the kinds or panel types. Demo mode
+never sends a change anywhere, whatever the writes switch says.
+
+### Optional: let the dashboard run by itself
+
+In live mode the dashboard can do its routine work without anyone having the
+page open. Both switches are off by default and commented out in
+`deploy/.env.example`:
+
+- `UPSTREAMS_BACKGROUND=true`: providers sync every 30 minutes (2 at a time),
+  each provider's addresses get a free quick test every 6 hours, and old data
+  is cleared out every 6 hours. It never makes a change, a paid test or a key,
+  and never signs in to a panel whose login was refused. It is ignored in demo
+  mode and while the dashboard is off.
+- `SUB2API_ADMIN_API_KEY=adm_sc_...`: with the switch above, your Sub2API's
+  traffic and errors are read every minute. Without it, they are read only
+  while an admin has the dashboard open.
+
+To make the key, create a **scoped, read-only admin key** in your Sub2API's
+admin settings (it starts with `adm_sc_`). It must be able to read requests
+(`admin/usage`) and the ops error lists (`admin/ops/*`), and that key's admin
+must have accepted the compliance notice, or Sub2API answers 423. The dashboard
+uses it only for those three reads, never for a change, and never logs it. The
+BFF refuses to start with a key that does not start with `adm_sc_`, unless
+`SUB2API_ADMIN_API_KEY_FULL_ACCESS=true`.
+
+Only one BFF does the background work at a time (a PostgreSQL lock), so a
+rolling deploy or a second BFF on the same database does not run it twice. It
+uses one extra database connection. `/readyz` does not depend on it. The
+Providers page says whether it is on, and **Needs attention** says when it
+stops or when reading your Sub2API fails. More in
+[the provider dashboard notes](../docs/providers.md#background-work).

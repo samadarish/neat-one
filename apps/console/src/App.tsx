@@ -26,11 +26,15 @@ const MetricsPage = lazy(() => import('./pages/MetricsPage').then(module => ({ d
 const WebsiteSettingsPage = lazy(() => import('./pages/WebsiteSettingsPage').then(module => ({ default: module.WebsiteSettingsPage })));
 const SupportPage = lazy(() => import('./pages/SupportPage').then(module => ({ default: module.SupportPage })));
 const SupportWelcomePage = lazy(() => import('./pages/SupportWelcomePage').then(module => ({ default: module.SupportWelcomePage })));
+const ProvidersLayout = lazy(() => import('./providers/pages/ProvidersLayout').then(module => ({ default: module.ProvidersLayout })));
+const ProvidersPage = lazy(() => import('./providers/pages/ProvidersPage').then(module => ({ default: module.ProvidersPage })));
+const ProviderDetailPage = lazy(() => import('./providers/pages/ProviderDetailPage').then(module => ({ default: module.ProviderDetailPage })));
 
 export function App() {
   const auth = useAuth();
   const location = useLocation();
   const { text } = useTranslations();
+  const isAdmin = auth.user?.role === 'admin' && auth.user.status === 'active';
   // Each tab says which page it holds, in the reader's language.
   useEffect(() => { const name = pageNameFor(location.pathname); setPageTitle(name ? text(name) : ''); }, [location.pathname, text]);
   if (auth.loading) return <div className="app-loading"><span className="brand-mark app-loading-mark" /><LoadingState label="Opening your console" /></div>;
@@ -56,6 +60,19 @@ export function App() {
       <Route path="/profile" element={<ProfilePage />} />
       <Route path="/analytics" element={auth.user?.role === 'admin' && auth.user.status === 'active' ? <AnalyticsPage /> : <ErrorState error={new Error('Administrator access is required.')} />} />
       <Route path="/admin/metrics" element={auth.user?.role === 'admin' && auth.user.status === 'active' ? <MetricsPage /> : <ErrorState error={new Error('Administrator access is required.')} />} />
+      <Route path="/admin/providers" element={isAdmin ? <ProvidersLayout /> : <ErrorState error={new Error('Administrator access is required.')} />}>
+        <Route index element={<ProvidersPage view="overview" />} />
+        <Route path="overview" element={<Navigate to="/admin/providers" replace />} />
+        <Route path="list" element={<ProvidersPage view="list" />} />
+        <Route path="compare" element={<ProvidersPage view="compare" />} />
+        <Route path="changes" element={<ProvidersPage view="changes" />} />
+        <Route path="margins" element={<ProvidersPage view="margins" />} />
+        <Route path="accounts" element={<ProvidersPage view="accounts" />} />
+        <Route path="log" element={<ProvidersPage view="log" />} />
+        <Route path="health" element={<ProvidersPage view="health" />} />
+        <Route path="errors" element={<ProvidersPage view="errors" />} />
+        <Route path=":id" element={<ProviderDetailPage />} />
+      </Route>
     </Route>
     <Route path="/" element={<Navigate to={auth.authenticated ? '/dashboard' : '/sign-in'} replace />} />
     <Route path="*" element={<Navigate to={auth.authenticated ? '/dashboard' : '/sign-in'} replace />} />

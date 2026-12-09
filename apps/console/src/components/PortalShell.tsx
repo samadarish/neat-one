@@ -3,7 +3,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   Activity, BookOpen, ChevronDown, ChevronRight, CircleGauge, CreditCard, ExternalLink, Gift,
   KeyRound, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, PanelsTopLeft,
-  Settings, Sun, UserRound, X, ChartNoAxesCombined, MessageSquare, Globe,
+  Settings, Sun, UserRound, X, ChartNoAxesCombined, MessageSquare, Globe, Network,
 } from 'lucide-react';
 import { Brand } from './Brand';
 import { ErrorState, LoadingState } from './Ui';
@@ -27,6 +27,7 @@ const nav = [
   { to: '/profile', label: 'Profile', icon: UserRound },
   { to: '/analytics', label: 'Analytics', icon: ChartNoAxesCombined },
   { to: '/admin/metrics', label: 'Metrics', icon: CircleGauge },
+  { to: '/admin/providers', label: 'Providers', icon: Network },
   { to: '/admin/playground', label: 'Model settings', icon: Settings },
   { to: '/admin/playground/chats', label: 'Playground chats', icon: MessageSquare },
   { to: '/admin/website', label: 'Website settings', icon: Globe },
@@ -40,7 +41,7 @@ export function PortalShell() {
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string>();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarPreference);
-  const { user, capabilities, logout, playgroundEnabled } = useAuth();
+  const { user, capabilities, logout, playgroundEnabled, upstreamsEnabled } = useAuth();
   const { highlight: highlightPlayground } = usePlaygroundIntroduction();
   const { theme, toggle } = useTheme();
   const support = useSupport();
@@ -108,6 +109,7 @@ export function PortalShell() {
   const accountEmail = user?.email && user.email !== accountName ? user.email : undefined;
   const visibleNav = nav.filter((item) => {
     if (item.to === '/playground') return playgroundEnabled;
+    if (item.to === '/admin/providers') return upstreamsEnabled && user?.role === 'admin' && user.status === 'active';
     if (item.to === '/analytics' || item.to.startsWith('/admin/')) return user?.role === 'admin' && user.status === 'active';
     if (item.to === '/status') return capabilities?.channelMonitor !== false;
     if (item.to === '/redeem') return user?.runMode !== 'simple';
@@ -195,7 +197,7 @@ export function PortalShell() {
           </div>}
         </div>
       </header>
-      <main className={`content${location.pathname === '/playground' ? ' content-playground' : ''}`} key={location.pathname}>
+      <main className={`content${location.pathname === '/playground' ? ' content-playground' : ''}`} key={contentKey(location.pathname)}>
         <RouteBoundary>
           <Suspense fallback={<div className="route-loading"><LoadingState label="Loading page" /></div>}>
             <Outlet />
@@ -206,11 +208,19 @@ export function PortalShell() {
   </div>;
 }
 
-export class RouteBoundary extends Component<{ children: ReactNode }, { error?: Error }> {
-  state: { error?: Error } = {};
+type RouteBoundaryProps = { children: ReactNode; resetKey?: string };
+type RouteBoundaryState = { error?: Error; resetKey?: string };
+
+export class RouteBoundary extends Component<RouteBoundaryProps, RouteBoundaryState> {
+  state: RouteBoundaryState = {};
 
   static getDerivedStateFromError(error: unknown) {
     return { error: error instanceof Error ? error : new Error('The page could not be loaded.') };
+  }
+
+  // A new resetKey clears the error without remounting children that work, so their state survives.
+  static getDerivedStateFromProps(props: RouteBoundaryProps, state: RouteBoundaryState) {
+    return props.resetKey === state.resetKey ? null : { error: undefined, resetKey: props.resetKey };
   }
 
   render() {
@@ -219,6 +229,14 @@ export class RouteBoundary extends Component<{ children: ReactNode }, { error?: 
     }
     return this.props.children;
   }
+}
+
+// The provider dashboard's sections share one key, so moving between them keeps its toasts and open dialogs.
+// A provider's own page (/admin/providers/:id) keeps its own key, like every other path.
+const providerSections = new Set(['overview', 'list', 'compare', 'changes', 'margins', 'accounts', 'log', 'health', 'errors']);
+function contentKey(pathname: string) {
+  const match = /^\/admin\/providers(?:\/([^/]+))?\/?$/.exec(pathname);
+  return match && (!match[1] || providerSections.has(match[1])) ? '/admin/providers' : pathname;
 }
 
 function readSidebarPreference() {
