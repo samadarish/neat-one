@@ -1,6 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query';
-import { platformLabels, type AccountKeyInput, type AppliedChange, type ApplyChangeInput, type ChangeKind, type ChangePlan, type ChangeRequest, type CompareView, type ConnectionTest, type DashboardSettings, type ErrorReport, type HealthReport, type HealthWindow, type LogPage, type MarginReport, type OwnBackground, type OwnPlatform, type Platform, type PriceChange, type PriceHistory, type ProbeApplyInput, type ProbePlan, type ProbePlanInput, type ProbeResult, type ProbeRunPlan, type ProviderVerdict, type RouteTestResult, type RoutingInput, type Runway, type SpeedTestPlanInput, type UndoPlan, type Upstream, type UpstreamDetail, type UpstreamInput, type UpstreamsMeta, type UpstreamsSummary, type WriteKind, type WriteTrial } from '@kineticrouter/portal-contract/upstreams';
+import { platformLabels, type AccountKeyInput, type AppliedChange, type ApplyChangeInput, type ChangeKind, type ChangePlan, type ChangeRequest, type CompareView, type ConnectionTest, type DashboardSettings, type ErrorReport, type HealthReport, type HealthWindow, type LogPage, type MarginReport, type ModelTestPlanInput, type ModelTestResult, type OwnBackground, type OwnPlatform, type Platform, type PriceChange, type PriceHistory, type ProbeApplyInput, type ProbePlan, type ProbePlanInput, type ProbeResult, type ProbeRunPlan, type ProviderVerdict, type RouteTestResult, type RoutingInput, type Runway, type SpeedTestPlanInput, type SyncAllResult, type TestFormatInput, type UndoPlan, type Upstream, type UpstreamDetail, type UpstreamInput, type UpstreamsMeta, type UpstreamsSummary, type WriteKind, type WriteTrial } from '@kineticrouter/portal-contract/upstreams';
 import { jsonBody, portalApi, queryString } from '../../lib/api';
 import { needsConnect } from './connect';
 import { trialRefusal, type TrialTargets } from './trial';
@@ -160,8 +160,8 @@ const kindOffText: Record<WriteKind, string> = {
 };
 export const kindOffReason = (kind: WriteKind) => kindOffText[kind];
 export const platformOffReason = (platform: Platform) => `Changes on ${platformLabels[platform]} panels are not switched on on this server.`;
-/** The write kind a change counts as: a model speed test is a price test. */
-export const writeKindOf = (kind: ChangeKind): WriteKind => kind === 'speed_test' ? 'price_test' : kind;
+/** The write kind a change counts as: a model speed test is a price test; deleting paused accounts is a change of who serves a model. */
+export const writeKindOf = (kind: ChangeKind): WriteKind => kind === 'speed_test' ? 'price_test' : kind === 'remove_accounts' ? 'model_routing' : kind;
 
 /** "a, b and c". */
 export const listText = (items: string[]) => items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
@@ -417,6 +417,24 @@ export function useProbePlan(id: string, enabled: boolean) {
 }
 
 /**
+ * How test requests go to a Sub2API group type the dashboard does not know
+ * (TestFormat): your choice, or `api: null` to let the provider's logs or the
+ * model's name pick again. Kept by the dashboard only. The server answers the
+ * list of what can be tested, which replaces the one on screen; runs worked
+ * out before are worked out again.
+ */
+export function useSetTestFormat(id: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: TestFormatInput) => portalApi<ProbePlan>(`${base}/${encodeURIComponent(id)}/test-format`, { method: 'PUT', ...jsonBody(input) }),
+    onSuccess: plan => {
+      client.setQueryData(upstreamKeys.probePlan(id), plan);
+      void refreshReads(client, [[...upstreamKeys.all, 'probe-run-plan', id], [...upstreamKeys.all, 'speed-test-plan', id]]);
+    },
+  });
+}
+
+/**
  * A run of price tests worked out before it is sent: its requests, what it may
  * spend, today's budgets and the hash Send carries. Follows the choices on
  * screen, keeping the last run visible while the next one loads.
@@ -434,6 +452,15 @@ export function useSpeedTestPlan(id: string, input: SpeedTestPlanInput | null) {
   return useQuery({
     queryKey: [...upstreamKeys.all, 'speed-test-plan', id, input],
     queryFn: ({ signal }) => portalApi<ProbeRunPlan>(`${base}/${encodeURIComponent(id)}/routes/test/plan`, { method: 'POST', ...jsonBody(input), signal }),
+    enabled: input !== null, placeholderData: keepPreviousData, retry: false, gcTime: 0,
+  });
+}
+
+/** A quick test of one model worked out before it is sent, the same way. Its request count comes from Settings. */
+export function useModelTestPlan(id: string, input: ModelTestPlanInput | null) {
+  return useQuery({
+    queryKey: [...upstreamKeys.all, 'model-test-plan', id, input],
+    queryFn: ({ signal }) => portalApi<ProbeRunPlan>(`${base}/${encodeURIComponent(id)}/model-test/plan`, { method: 'POST', ...jsonBody(input), signal }),
     enabled: input !== null, placeholderData: keepPreviousData, retry: false, gcTime: 0,
   });
 }
@@ -463,9 +490,14 @@ export const changesApi = {
       throw error;
     }
   },
+  /** The next run of a price test that sends everything ticked, worked out the same way as the one shown (useProbeRunPlan). */
+  probePlan: (id: string, input: ProbePlanInput) => portalApi<ProbeRunPlan>(`${base}/${encodeURIComponent(id)}/probe/plan`, { method: 'POST', ...jsonBody(input) }),
   probe: (id: string, input: ProbeApplyInput) => portalApi<ProbeResult>(`${base}/${encodeURIComponent(id)}/probe`, { method: 'POST', ...jsonBody(input) }, TEST_WAIT_MS),
   speedTest: (id: string, input: SpeedTestPlanInput & { planHash: string; clientToken: string }) =>
     portalApi<Upstream & { changeId?: string }>(`${base}/${encodeURIComponent(id)}/routes/test`, { method: 'POST', ...jsonBody({ mode: 'model', ...input }) }, TEST_WAIT_MS),
+  /** A quick test of one model in one group: its figures, kept as the model's newest quick test. */
+  modelTest: (id: string, input: ModelTestPlanInput & { planHash: string; clientToken: string }) =>
+    portalApi<ModelTestResult>(`${base}/${encodeURIComponent(id)}/model-test`, { method: 'POST', ...jsonBody(input) }, TEST_WAIT_MS),
   /** What a provider still has that this dashboard made, read fresh (keys and accounts removed by hand become removed). */
   madeCheck: (id: string) => portalApi<unknown>(`${base}/${encodeURIComponent(id)}/made/check`, { method: 'POST' }, 60_000),
 };
@@ -546,6 +578,26 @@ export function useTestConnection() {
 export function useSyncUpstream() {
   const refresh = useRefresh();
   return useMutation({ mutationFn: (id: string) => portalApi<UpstreamDetail>(`${base}/${encodeURIComponent(id)}/sync`, { method: 'POST' }, 60_000), onSettled: (_data, _error, id) => refresh(touchedBy.sync(id)) });
+}
+
+/** Sync all: starts a sync of every provider that can be synced. The list then shows each one syncing and follows it until it ends. */
+export function useSyncAll() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () => portalApi<SyncAllResult>(`${base}/sync-all`, { method: 'POST' }),
+    onSettled: () => client.invalidateQueries({ queryKey: upstreamKeys.list }),
+  });
+}
+
+/** What Sync all says when it starts: how many it syncs, and the ones left out with why (the first three named). */
+export function syncAllText(result: SyncAllResult): string {
+  const parts = [result.started ? `Syncing ${result.started} provider${result.started === 1 ? '' : 's'}, two at a time.` : 'No provider was synced.'];
+  if (result.already) parts.push(`${result.already} ${result.already === 1 ? 'was' : 'were'} syncing already.`);
+  if (result.skipped.length) {
+    const named = result.skipped.slice(0, 3).map(item => `${item.name}: ${item.why}`).join('; ');
+    parts.push(`Left out: ${named}${result.skipped.length > 3 ? `; and ${result.skipped.length - 3} more` : ''}.`);
+  }
+  return parts.join(' ');
 }
 
 /** Removing a provider reloads everything: it leaves every report. */

@@ -9,6 +9,7 @@ import { sessionOf, withSession, withoutSession } from './http-transport.js';
 import { addressProblem } from './safe-fetch.js';
 import { credentialsUnreadable } from './secrets.js';
 import type { AuthSummary, StoredAuth, UpstreamRecord } from './store.js';
+import { checkChromeSignIn } from './relay.js';
 import { TransportError, type UpstreamTransport } from './transport.js';
 
 /**
@@ -35,6 +36,7 @@ export const tokenHint = (token: string) => token.length >= 16 ? `…${token.sli
 export function authSummary(auth: StoredAuth): AuthSummary {
   if (auth.method === 'password') return { method: 'password', login: auth.login };
   if (auth.method === 'browser_session') return { method: 'browser_session', account: auth.account, connectedAt: null, state: 'connected', reason: null };
+  if (auth.method === 'browser_relay') return { method: 'browser_session', account: auth.account, connectedAt: null, state: 'connected', reason: null, keptIn: 'chrome' };
   return { method: 'access_token', userId: auth.userId, tokenHint: tokenHint(auth.accessToken) };
 }
 
@@ -51,14 +53,21 @@ export function secretGiven(input: UpstreamInput['auth']): boolean {
  * origin. Otherwise whatever was stored (a password) is dropped, and the
  * provider waits for Connect: the view says why.
  */
-export function browserSessionForm(record: UpstreamRecord | undefined, input: Pick<UpstreamInput, 'platform' | 'baseUrl'>): { summary: AuthSummary; credentials: 'keep' | 'drop' } {
+export function browserSessionForm(record: UpstreamRecord | undefined, input: Pick<UpstreamInput, 'platform' | 'baseUrl' | 'auth'>): { summary: AuthSummary; credentials: 'keep' | 'drop' } {
   if (input.platform !== 'sub2api') throw new UpstreamsError(400, 'AUTH_METHOD_UNSUPPORTED', NOT_SUB2API_CONNECT);
+  // Kept in Chrome (relay.ts) or handed to the server: switching between the two needs Connect again.
+  const chrome = input.auth.method === 'browser_session' && input.auth.keptIn === 'chrome';
+  const kept = (summary: AuthSummary): AuthSummary => chrome ? { ...summary, keptIn: 'chrome' } as AuthSummary : summary;
   if (record?.auth.method === 'browser_session') {
+    if ((record.auth.keptIn === 'chrome') !== chrome) return { summary: kept(needsConnect(chrome ? KEEP_IN_CHROME : NOT_CONNECTED, record.auth.account, null)), credentials: 'drop' };
     if (originOf(input.baseUrl) === originOf(record.baseUrl)) return { summary: record.auth, credentials: 'keep' };
-    return { summary: needsConnect(ADDRESS_CHANGED, record.auth.account, record.auth.connectedAt), credentials: 'drop' };
+    return { summary: kept(needsConnect(ADDRESS_CHANGED, record.auth.account, record.auth.connectedAt)), credentials: 'drop' };
   }
-  return { summary: needsConnect(NOT_CONNECTED, knownAccount(record)), credentials: 'drop' };
+  return { summary: kept(needsConnect(chrome ? KEEP_IN_CHROME : NOT_CONNECTED, knownAccount(record))), credentials: 'drop' };
 }
+
+/** Why a provider whose sign-in is to be kept in Chrome is not connected yet. */
+export const KEEP_IN_CHROME = 'Sign in on the panel in Chrome and pair it with the kineticRouter Connect extension: the sign-in stays in Chrome, and the panel is read through it while Chrome is open.';
 
 function openSealed(context: UpstreamContext, record: UpstreamRecord, sealed: string | undefined): StoredAuth {
   if (!sealed) throw credentialsUnreadable();
@@ -98,7 +107,7 @@ export async function reusableAuth(context: UpstreamContext, record: UpstreamRec
 export function resolveAuth(input: UpstreamInput['auth'], platform: Platform, existing?: StoredAuth): StoredAuth {
   if (input.method === 'browser_session') {
     if (platform !== 'sub2api') throw new UpstreamsError(400, 'AUTH_METHOD_UNSUPPORTED', NOT_SUB2API_CONNECT);
-    if (existing?.method === 'browser_session') return existing;
+    if (existing?.method === (input.keptIn === 'chrome' ? 'browser_relay' : 'browser_session')) return existing;
     throw new UpstreamsError(409, 'CONNECT_REQUIRED', NOT_CONNECTED);
   }
   if (platform === 'sub2api' && input.method === 'access_token') throw new UpstreamsError(400, 'AUTH_METHOD_UNSUPPORTED', 'Sub2API has no user access tokens. Sign in with the email and password, or connect from the browser.');
@@ -150,10 +159,19 @@ export function checkProviderInput(context: Pick<UpstreamContext, 'demo'>, input
 async function testBrowserSession(context: UpstreamContext, input: UpstreamInput, existing: UpstreamRecord | undefined): Promise<ConnectionTest> {
   if (input.platform !== 'sub2api') throw new UpstreamsError(400, 'AUTH_METHOD_UNSUPPORTED', NOT_SUB2API_CONNECT);
   if (context.demo) return { ok: false, message: 'Connect works in live mode only: demo mode signs in to no panel.' };
-  if (existing?.auth.method !== 'browser_session' || originOf(existing.baseUrl) !== originOf(input.baseUrl)) {
+  const chrome = input.auth.method === 'browser_session' && input.auth.keptIn === 'chrome';
+  if (existing?.auth.method !== 'browser_session' || (existing.auth.keptIn === 'chrome') !== chrome || originOf(existing.baseUrl) !== originOf(input.baseUrl)) {
     return { ok: false, message: 'Save the provider with this sign-in first, then press Connect and sign in to the panel in Chrome or Brave.' };
   }
   if (existing.auth.state !== 'connected') return { ok: false, message: existing.auth.reason ?? NOT_CONNECTED };
+  if (chrome) {
+    try {
+      const account = await checkChromeSignIn(context, existing);
+      return { ok: true, message: 'The panel accepts the sign-in kept in your Chrome.', account };
+    } catch (error) {
+      return { ok: false, message: error instanceof TransportError || error instanceof UpstreamsError ? error.message : 'The panel answered, but its reply could not be read.' };
+    }
+  }
   try {
     const account = await context.sessions.check(existing);
     return { ok: true, message: 'The panel accepts the sign-in handed over from the browser.', account };

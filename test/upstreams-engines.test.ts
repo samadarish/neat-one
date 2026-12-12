@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Funding, UsageLog } from '@kineticrouter/portal-contract/upstreams';
-import { blended, guessVendor, matchCatalogModel, modelKey, marginPct, realCost, revenuePerCredit, usdPerRawUnit, usdPerUnit, checkAgainstLogs, deriveFromLogs, newApiGroups, newApiLogs, newApiPricing, oneApiAdapter, parseOneApiContent, sub2apiGroups, sub2apiPlaza, sub2apiUsage } from '@kineticrouter/upstream-client';
+import { blended, guessVendor, matchCatalogModel, modelKey, marginPct, realCost, revenuePerCredit, usdPerRawUnit, usdPerUnit, checkAgainstLogs, deriveFromLogs, newApiGroups, newApiLogs, newApiPricing, oneApiAdapter, parseOneApiContent, sub2apiAdapter, sub2apiGroups, sub2apiPlaza, sub2apiUsage } from '@kineticrouter/upstream-client';
 import { accountServes, canSchedule, modelCoverage, normalizeOwn, ownAccountOf, ownEndpoints, ownGroupOf, ownStatusOf, routingFromSub2Api, routingRuleFor, routingRuleOf, servesModel, supportsModelRouting, type OwnGroupRaw } from '@kineticrouter/upstream-client';
 import { demoSeeds, payloadsFor } from '../apps/bff/src/upstreams/fixtures/demo';
 
@@ -63,6 +63,93 @@ describe('Sub2API', () => {
 
   it('leaves every price to the logs when the model plaza is off', () => {
     expect(sub2apiPlaza({ code: 404, message: 'model plaza is disabled' }, groups).listed).toEqual([]);
+  });
+
+  it('keeps each group’s own type and its Claude Code only switch, and leaves out what the panel does not say', () => {
+    const typed = sub2apiGroups({ code: 0, data: [
+      { id: 1, name: 'claude', platform: 'anthropic', rate_multiplier: 1, claude_code_only: false },
+      { id: 2, name: 'Gemini【反重力】', platform: 'antigravity', rate_multiplier: 1 },
+      { id: 3, name: 'Grok-Heavy', platform: 'Grok', rate_multiplier: 1 },
+      { id: 4, name: 'cc', platform: 'anthropic', rate_multiplier: 1, claude_code_only: true },
+      { id: 5, name: 'old', rate_multiplier: 1 },
+      { id: 6, name: 'blank', platform: '', rate_multiplier: 1 },
+      { id: 7, name: 'odd', platform: 'not a type!', rate_multiplier: 1 },
+    ] });
+    expect(typed.map(group => [group.name, group.apiType, group.claudeCodeOnly])).toEqual([
+      ['claude', 'anthropic', undefined], ['Gemini【反重力】', 'antigravity', undefined], ['Grok-Heavy', 'grok', undefined], ['cc', 'anthropic', true],
+      ['old', undefined, undefined], ['blank', undefined, undefined], ['odd', undefined, undefined],
+    ]);
+    // Left out, not undefined: snapshots of panels that do not send them stay as they were.
+    expect(typed.find(group => group.name === 'old')).not.toHaveProperty('apiType');
+    expect(typed.find(group => group.name === 'claude')).not.toHaveProperty('claudeCodeOnly');
+    // normalize keeps them next to the own name, without the id.
+    const normalized = sub2apiAdapter.normalize({ groups: { code: 0, data: [{ id: 2, name: 'Gemini', platform: 'gemini', rate_multiplier: 1 }] }, groupNames: { code: 0, data: [{ id: 2, name: 'Gemini 官方' }] } }, 'p');
+    expect(normalized.groups).toEqual([{ name: 'Gemini', description: '', multiplier: 1, source: 'api', apiType: 'gemini', ownName: 'Gemini 官方' }]);
+  });
+
+  it('reads the models each group serves from the channel list, when the provider shows it, for what the model plaza leaves out (9 Dec 2026)', () => {
+    const groups = [
+      { id: 7, name: 'grok heavy', platform: 'grok', rate_multiplier: 1 },
+      { id: 8, name: 'mixed', platform: 'composite', rate_multiplier: 1 },
+      { id: 9, name: 'listed', platform: 'anthropic', rate_multiplier: 1 },
+    ];
+    const plaza = { code: 0, data: { groups: [{ name: 'listed', models: [{ name: 'claude-haiku-5', pricing: { billing_mode: 'token', input_price: 1e-6, output_price: 5e-6, intervals: [] } }] }] } };
+    const channels = { code: 0, data: [
+      { name: 'Grok', platforms: [{ platform: 'grok', groups: [{ id: 7, name: 'grok heavy' }, { id: 99, name: 'not yours' }], supported_models: [{ name: 'grok-4.7', platform: 'grok', pricing: { billing_mode: 'token' } }, { name: 'grok-imagine-video', platform: 'grok', pricing: { billing_mode: 'video' } }] }] },
+      { name: 'Mixed', platforms: [{ platform: 'kimi', groups: [{ id: 8, name: 'mixed' }], supported_models: [{ name: 'kimi-k3', pricing: { billing_mode: 'token' } }] }] },
+      // A model the plaza lists already: the plaza's price stands.
+      { name: 'Claude', platforms: [{ platform: 'anthropic', groups: [{ id: 9, name: 'listed' }], supported_models: [{ name: 'claude-haiku-5' }, { name: 'claude-opus-5' }] }] },
+    ] };
+    const normalized = sub2apiAdapter.normalize({ groups: { code: 0, data: groups }, plaza, channels }, 'p');
+    expect(normalized.listed.map(item => item.model)).toEqual(['claude-haiku-5']);
+    expect(normalized.unpricedModels).toEqual([
+      { group: 'grok heavy', model: 'grok-4.7' },
+      { group: 'grok heavy', model: 'grok-imagine-video', billingMode: 'video' },
+      { group: 'mixed', model: 'kimi-k3', apiType: 'kimi' },
+      { group: 'listed', model: 'claude-opus-5' },
+    ]);
+    // Off (an empty list), missing, or an older panel's 404: nothing more.
+    for (const off of [{ code: 0, data: [] }, undefined, { code: 404, message: 'not found' }]) {
+      expect(sub2apiAdapter.normalize({ groups: { code: 0, data: groups }, plaza, ...(off ? { channels: off } : {}) }, 'p').unpricedModels).toEqual([]);
+    }
+    expect(sub2apiAdapter.endpoints.find(endpoint => endpoint.key === 'channels')).toMatchObject({ path: '/api/v1/channels/available', optional: true });
+  });
+
+  it('keeps a model’s own type in a mixed group and how a model is billed when not per token', () => {
+    const typed = sub2apiGroups({ code: 0, data: [{ id: 1, name: 'mixed', platform: 'composite', rate_multiplier: 1 }, { id: 2, name: 'video', platform: 'grok', rate_multiplier: 1 }] });
+    const token = (input: number, output: number) => ({ billing_mode: 'token', input_price: input / 1e6, output_price: output / 1e6, intervals: [] });
+    const { listed, unpricedModels } = sub2apiPlaza({ code: 0, data: { groups: [
+      { name: 'mixed', platform: 'composite', models: [
+        { name: 'kimi-k3', platform: 'kimi', pricing: token(1, 4) },
+        { name: 'claude-haiku-5', platform: 'antigravity', pricing: { ...token(1, 5), intervals: [{ min_tokens: 200_000 }] } },
+        { name: 'mystery-1', platform: 'composite', pricing: token(1, 1) },
+      ] },
+      { name: 'video', platform: 'grok', models: [
+        { name: 'grok-4.5', platform: 'grok', pricing: token(3, 15) },
+        { name: 'grok-imagine-video', platform: 'grok', pricing: { billing_mode: 'video', input_price: null, output_price: null } },
+        { name: 'grok-imagine-image', platform: 'grok', pricing: { billing_mode: 'image' } },
+      ] },
+    ] } }, typed);
+    expect(listed).toEqual([
+      { group: 'mixed', model: 'kimi-k3', billing: 'token', listed: { input: 1, output: 4 }, apiType: 'kimi' },
+      { group: 'mixed', model: 'mystery-1', billing: 'token', listed: { input: 1, output: 1 } },
+      { group: 'video', model: 'grok-4.5', billing: 'token', listed: { input: 3, output: 15 } },
+    ]);
+    expect(unpricedModels).toEqual([
+      { group: 'mixed', model: 'claude-haiku-5', apiType: 'antigravity' },
+      { group: 'video', model: 'grok-imagine-video', billingMode: 'video' },
+      { group: 'video', model: 'grok-imagine-image', billingMode: 'image' },
+    ]);
+  });
+
+  it('keeps how each usage row was billed when not per token (review, 9 Dec 2026)', () => {
+    const row = (id: number, billing: Record<string, unknown>) => ({ id, group_id: 2, model: 'grok-imagine-video', created_at: '2026-12-09T10:00:00Z', input_tokens: 0, output_tokens: 0, total_cost: 0.5, actual_cost: 0.5, rate_multiplier: 1, ...billing });
+    const logs = sub2apiUsage({ code: 0, data: { items: [
+      row(1, { billing_mode: 'video' }), row(2, { billing_mode: 'IMAGE' }), row(3, { billing_mode: 'per_request' }),
+      row(4, { billing_mode: 'token' }), row(5, {}), row(6, { billing_mode: '<b>odd</b>' }),
+    ] } }, 'u', [{ id: '2', name: 'video', description: '', multiplier: 1, source: 'api' }]);
+    expect(logs.map(item => item.billingMode)).toEqual(['video', 'image', 'per_request', undefined, undefined, undefined]);
+    expect(logs[3]).not.toHaveProperty('billingMode');
   });
 
   it('works out an exact price from the per-component costs in usage logs', () => {

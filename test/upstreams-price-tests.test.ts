@@ -1,21 +1,30 @@
 import { describe, expect, it } from 'vitest';
 import {
-  DEFAULT_SPEND_LIMITS, probePlanInputSchema, routeTestInputSchema, spendLimitsOf, type ProbePlanInput, type ProbeResult, type SpeedTestPlanInput, type UsageLog,
+  CACHE_PROMPT_TOKENS, DEFAULT_QUICK_TEST_REQUESTS, DEFAULT_SPEND_LIMITS, MAX_REQUESTS_PER_MODEL, modelTestApplyInputSchema, probePlanInputSchema, settingsInputSchema, type ChangeStep, type ModelTestResult, routeTestInputSchema, spendLimitsOf, testFormatInputSchema, type GroupModelPrice, type ProbePlanInput, type ProbeResult, type SpeedTestPlanInput, type UsageLog,
 } from '@kineticrouter/portal-contract/upstreams';
-import { newApiLogs } from '@kineticrouter/upstream-client';
+import { newApiLogs, sub2apiUsage } from '@kineticrouter/upstream-client';
+import type { Sub2ApiFixture } from '../apps/bff/src/upstreams/fixtures/builders';
 import { FakePanels } from '../apps/bff/src/upstreams/fixtures/fake-panels';
 import { FixtureRouteProber } from '../apps/bff/src/upstreams/fixtures/routes';
 import { FixtureIconFetcher } from '../apps/bff/src/upstreams/fixtures/sites';
 import {
   AllowList, isRef, newChangeId, type HandlerRegistry, type KeyBox, type Op, type OpHandler, type OpOutcome, type PanelWire, type RunContext, type StepRecord,
 } from '../apps/bff/src/upstreams/ops';
-import { billedTokens, marketplaceNotes, measuredSpend, planProbeRun, readStream, TestRuns, type TestCandidate, type TestKey, type TestRun, type TestRunContext } from '../apps/bff/src/upstreams/probe-live';
+import {
+  billedTokens, cacheTokensOf, hasFirstToken, marketplaceNotes, measuredSpend, planModelTest, planProbeRun, QUICK_OUTPUT_TOKENS, readStream, showsParts, testBody, TestRuns,
+  type ModelTestRunInput, type TestCandidate, type TestKey, type TestRun, type TestRunContext,
+} from '../apps/bff/src/upstreams/probe-live';
+import { isNotServedReply } from '../apps/bff/src/upstreams/not-served';
 import { createKeyBox } from '../apps/bff/src/upstreams/secrets';
-import { UpstreamService, notSentText, stopReasonOf, type SpeedTestResult } from '../apps/bff/src/upstreams/service';
+import { TEST_SHAPES, UpstreamService, autoTestRequests, balanceNote, logsShowFactors, notSentText, stopReasonOf, type SpeedTestResult } from '../apps/bff/src/upstreams/service';
+import { apiOfEndpoint, formatHintsOf, looksLikeMediaModel, testApiOf, testFactsOf } from '../apps/bff/src/upstreams/test-api';
 import { billedNotes, createChangeService, type ChangeScope } from '../apps/bff/src/upstreams/changes';
 import { createExecutor, type RunWires } from '../apps/bff/src/upstreams/executor';
+import { DAILY_FIND_ADMIN, dailyFindScope, findModelsDaily } from '../apps/bff/src/upstreams/daily-find';
+import { UpstreamsError } from '../apps/bff/src/upstreams/errors';
+import { FIND_MODELS_EVERY_MS, jitter } from '../apps/bff/src/upstreams/schedule';
 import type { OwnService } from '../apps/bff/src/upstreams/own';
-import { MemoryUpstreamStore } from '../apps/bff/src/upstreams/store';
+import { MemoryUpstreamStore, type TestFormatChoice } from '../apps/bff/src/upstreams/store';
 import { runSync, splitTestRows } from '../apps/bff/src/upstreams/sync';
 import { FixtureTransport } from '../apps/bff/src/upstreams/transport';
 
@@ -32,10 +41,10 @@ import { FixtureTransport } from '../apps/bff/src/upstreams/transport';
 
 const START = Date.UTC(2026, 10, 29, 12);
 
-async function seeded(options: { firstByteMs?: (url: string) => number } = {}) {
+async function seeded(options: { firstByteMs?: (url: string) => number; tokensPerSec?: number } = {}) {
   const clock = { now: START };
   const transport = new FixtureTransport(() => 0);
-  const panels = new FakePanels({ demo: transport.panels, now: () => clock.now, wait: async ms => { clock.now += ms; }, ...(options.firstByteMs ? { firstByteMs: options.firstByteMs } : {}) });
+  const panels = new FakePanels({ demo: transport.panels, now: () => clock.now, wait: async ms => { clock.now += ms; }, ...(options.firstByteMs ? { firstByteMs: options.firstByteMs } : {}), ...(options.tokensPerSec ? { tokensPerSec: options.tokensPerSec } : {}) });
   const service = new UpstreamService(new MemoryUpstreamStore(), transport, new FixtureIconFetcher(() => 0), new FixtureRouteProber(0), { panels, now: () => clock.now });
   await service.seed(START);
   const keys = createKeyBox({ mode: 'demo' });
@@ -100,15 +109,15 @@ async function execute(w: World, changeId: string, ops: Op[], options: RunOption
 }
 
 /** A test run as changes.ts runs it: plan, reserve the cap, begin, send, finish, settle. */
-async function test(w: World, kind: 'price_test' | 'speed_test', upstreamId: string, input: ProbePlanInput | SpeedTestPlanInput, options: RunOptions = {}) {
+async function test(w: World, kind: 'price_test' | 'speed_test', upstreamId: string, input: ProbePlanInput | SpeedTestPlanInput | ModelTestRunInput, options: RunOptions = {}) {
   const hooks = w.service.testHooks();
   const built = hooks.plan(kind, await hooks.context(upstreamId, w.clock.now), input);
   expect(built.plan.blocked).toBeNull();
   const changeId = newChangeId();
   const limits = spendLimitsOf(await w.service.store.readSettings());
-  const first = built.ops.flatMap(op => op.kind === 'provider.sendTests' ? op.requests : [])[0]!;
+  const first = built.ops.flatMap(op => op.kind === 'provider.sendTests' ? op.requests : [])[0];
   const at = new Date(w.clock.now).toISOString();
-  const reservation = await w.service.store.reserveSpend({ changeId, upstreamId, day: at.slice(0, 10), wantUsd: Math.min(input.maxSpendUsd, limits.perTestUsd), minUsd: first.estimateUsd, perProviderDayUsd: limits.perProviderDayUsd, globalDayUsd: limits.globalDayUsd, at });
+  const reservation = await w.service.store.reserveSpend({ changeId, upstreamId, day: at.slice(0, 10), wantUsd: Math.min(input.maxSpendUsd, limits.perTestUsd), minUsd: first?.estimateUsd ?? 0.001, perProviderDayUsd: limits.perProviderDayUsd, globalDayUsd: limits.globalDayUsd, at });
   if (!reservation.ok) throw new Error('budget');
   await hooks.begin({ kind, upstreamId, changeId, built, capUsd: reservation.capUsd });
   const steps = await execute(w, changeId, built.ops, options);
@@ -130,12 +139,22 @@ describe('price test limits', () => {
     expect(routeTestInputSchema.safeParse({}).success).toBe(true);
   });
 
-  it('offers every missing price, and one listed price per group to check', async () => {
+  it('offers every model: each missing price, one listed price per group to check, and every other one to test again (9 Dec 2026)', async () => {
     const { service } = await seeded();
     const orbit = await service.probePlan('orbit-gate');
-    expect(orbit.candidates.filter(item => item.reason === 'missing').map(item => item.model).sort()).toEqual(['glm-5.3-flash', 'minimax-m3']);
-    expect(orbit.candidates.every(item => item.requests === 4)).toBe(true);
-    expect((await service.probePlan('lumen-api')).candidates.filter(item => item.reason === 'spot_check').map(item => item.group).sort()).toEqual(['default', 'svip', 'vip']);
+    const missing = orbit.candidates.filter(item => item.reason === 'missing');
+    expect(missing.map(item => item.model).sort()).toEqual(['glm-5.3-flash', 'minimax-m3']);
+    expect(missing.every(item => item.requests === 4)).toBe(true);
+    const lumen = await service.probePlan('lumen-api');
+    expect(lumen.candidates.filter(item => item.reason === 'spot_check').map(item => item.group).sort()).toEqual(['default', 'svip', 'vip']);
+    // Every price of every group is offered once; the ones known already take one request each.
+    for (const id of ['orbit-gate', 'lumen-api', 'harbor-relay']) {
+      const { prices } = await service.detail(id);
+      const { candidates } = await service.probePlan(id);
+      expect(candidates.map(item => `${item.group}/${item.model}`).sort()).toEqual(prices.map(price => `${price.group}/${price.model}`).sort());
+      expect(candidates.filter(item => item.reason === 'known').every(item => item.requests === 1)).toBe(true);
+    }
+    expect(lumen.candidates.some(item => item.reason === 'known')).toBe(true);
   });
 
   it('caps a run at the limit cut to today’s budgets, and blocks one the budget cannot start', async () => {
@@ -265,7 +284,8 @@ describe('price tests on the sample panels', () => {
       ok: true, message: 'Charged +10% against the listed price, so costs now use what it charges',
       listed: { input: 0.8, output: 4 }, charged: { input: 0.88, output: 4.4 },
     });
-    expect((await w.service.probePlan('harbor-relay')).candidates.some(item => item.group === 'default' && item.model === 'claude-haiku-5')).toBe(false);
+    // No longer a missing price or a check: offered only to test again.
+    expect((await w.service.probePlan('harbor-relay')).candidates.filter(item => item.group === 'default' && item.model === 'claude-haiku-5').map(item => item.reason)).toEqual(['known']);
   });
 
   it('matches rows without X-Client-Request-ID by model, time and tokens', async () => {
@@ -529,6 +549,32 @@ describe('a test trial mode refuses (maticai, 7 Dec 2026)', () => {
     expect(sentTo(w, '/v1/chat/completions')).toHaveLength(0);
     const [change] = await w.service.store.listChanges();
     expect(change!.steps.find(step => step.position === 0)).toMatchObject({ state: 'failed', notSent: true, message: 'Trial mode: Orbit Gate (provider:orbit-gate) isn’t on the trial list (UPSTREAMS_WRITE_ALLOW), so nothing was sent.' });
+  });
+
+  it('shows a running test’s steps as they go, and how many requests its sending step has started (the dialog’s progress bar)', async () => {
+    // Each keyed request first looks at the change as the dialog would (by its click token), then goes on.
+    const seen: Array<{ states: Array<string | undefined>; progress: ChangeStep['progress'] }> = [];
+    let look: (() => Promise<void>) | undefined;
+    const { w, changes, scope } = await trialWorld({
+      writeAllow: [],
+      wire: wire => ({ upstreamId: wire.upstreamId, platform: wire.platform, request: (...args) => wire.request(...args), withKey: async input => { await look?.(); return wire.withKey(input); } }),
+    });
+    const input = { items: [{ group: 'vip', model: 'minimax-m3' }], maxSpendUsd: 0.5, requestsPerModel: 3 };
+    const plan = await changes.testPlan(scope, 'price_test', 'orbit-gate', input);
+    look = async () => {
+      const [view] = await changes.log({ client: 'probe-click-progress-01', adminId: '1' });
+      const sending = view?.steps.find(step => step.state === 'sent');
+      seen.push({ states: view?.steps.map(step => step.state) ?? [], progress: sending?.progress });
+    };
+    await changes.test(scope, 'price_test', 'orbit-gate', { ...input, planHash: plan.hash!, clientToken: 'probe-click-progress-01' });
+    const sends = seen.filter(item => item.progress);
+    expect(sends.map(item => item.progress)).toEqual([{ sent: 1, total: 3 }, { sent: 2, total: 3 }, { sent: 3, total: 3 }]);
+    // The key was made and checked before the requests; the log read and the delete come after.
+    expect(sends[0]!.states.slice(0, 3)).toEqual(['done', 'done', 'sent']);
+    expect(sends[0]!.states.slice(3).every(state => state === 'planned')).toBe(true);
+    // Finished: no live figure is kept.
+    const [after] = await changes.log({ client: 'probe-click-progress-01', adminId: '1' });
+    expect(after!.steps.every(step => step.progress === undefined)).toBe(true);
   });
 
   it('a model speed test says the same for each address', async () => {
@@ -1113,5 +1159,896 @@ describe('a test whose panel billed far more tokens than the request had (a6api,
     expect(billed).toMatchObject({ group: 'default', model: 'claude-sonnet-5-5' });
     expect(billed.note).toMatch(/^The panel billed [\d,]+(?: to [\d,]+)? input tokens for 9 requests of about 20, and 40 output tokens where 9 requests allowed 1\. The replies did not stop at the length limit\.$/);
     expect(billedNotes(result)).toEqual([{ group: 'default', model: 'claude-sonnet-5-5', note: billed.note }]);
+  });
+});
+
+describe('which API a Sub2API test request uses: the provider group’s own type (9 Dec 2026)', () => {
+  const TYPESAFE = 'TypeSafe / Jev groups answer only their own format, so they can’t be tested this way.';
+  const CLAUDE_CODE = 'This group takes only Claude Code, so a test request would be refused, or charged in another group at its price.';
+  const UNKNOWN = 'The panel hasn’t said what type this group is, so only Claude and OpenAI models are tested in it. A sync reads the type when the panel gives it.';
+  // The service asks for a format where nothing picks one (TestFormat, 10 Dec 2026).
+  const UNKNOWN_ASK = 'The panel hasn’t said what type this group is (a sync reads it when the panel gives it). Choose its format in Test prices to test it.';
+  const QWEN_ASK = 'The panel says this group’s type is “qwen”, which the dashboard doesn’t know. Choose its format in Test prices to test it.';
+
+  /** Harbor Relay as a newer Sub2API panel lists it (like apikl): a group of each kind, read by a sync. */
+  async function typed(options: { firstByteMs?: (url: string) => number } = {}) {
+    const w = await seeded(options);
+    const kind = w.service.demo!.kindFor('harbor-relay', 'sub2api');
+    if (kind.platform !== 'sub2api') throw new Error('Harbor Relay is a Sub2API sample panel');
+    const groups: Sub2ApiFixture['groups'] = [
+      { id: 11, name: 'Grok-Heavy', description: 'Grok models in an OpenAI group.', platform: 'openai', rate: 1 },
+      { id: 12, name: 'Gemini【官方直连】', description: 'Gemini.', platform: 'gemini', rate: 0.8 },
+      { id: 13, name: 'Gemini【反重力】', description: 'Antigravity.', platform: 'antigravity', rate: 0.5 },
+      { id: 14, name: 'Deepseek【优质】', description: 'DeepSeek.', platform: 'deepseek', rate: 1 },
+      { id: 15, name: 'jev', description: 'TypeSafe.', platform: 'typesafe', rate: 1 },
+      { id: 16, name: 'claude-code', description: 'Claude Code only.', platform: 'anthropic', rate: 0.5, claudeCodeOnly: true },
+      { id: 17, name: '视频【多模型】', description: 'Video.', platform: 'grok', rate: 1 },
+      { id: 18, name: 'mixed', description: 'A mixed group.', platform: 'composite', rate: 1 },
+      { id: 19, name: 'future', description: 'A type this dashboard does not know yet.', platform: 'qwen', rate: 1 },
+    ];
+    const plaza: NonNullable<Sub2ApiFixture['plaza']> = [
+      // claude-haiku-5 has context tiers here, so its price is missing: a model whose name says Claude, in an OpenAI group.
+      { groupId: 11, models: [{ name: 'grok-4.5', base: { input: 3, output: 15 } }, { name: 'claude-haiku-5', base: { input: 0.8, output: 4 }, tiered: true }] },
+      { groupId: 12, models: [{ name: 'gemini-3.1-pro-high', base: { input: 2, output: 12 } }] },
+      { groupId: 13, models: [{ name: 'gemini-3.8-flash', base: { input: 0.5, output: 3 } }] },
+      { groupId: 14, models: [{ name: 'deepseek-v4', base: { input: 0.3, output: 1.2 } }] },
+      { groupId: 15, models: [{ name: 'systemone-1', base: { input: 1, output: 1 } }] },
+      { groupId: 16, models: [{ name: 'claude-sonnet-5-5', base: { input: 3, output: 15 } }] },
+      { groupId: 17, models: [{ name: 'grok-imagine-video', base: { input: 1, output: 1 }, billing: 'video' }, { name: 'grok-4.5', base: { input: 3, output: 15 } }] },
+      { groupId: 18, models: [{ name: 'kimi-k3', base: { input: 0.6, output: 2.5 }, platform: 'kimi' }, { name: 'mystery-1', base: { input: 1, output: 1 } }, { name: 'raccoon-1', base: { input: 1, output: 1 }, platform: 'raccoon' }] },
+      { groupId: 19, models: [{ name: 'qwen-4', base: { input: 0.4, output: 1.6 } }, { name: 'gpt-6-astra', base: { input: 1.25, output: 10 } }] },
+    ];
+    w.service.demo!.register('harbor-relay', { ...kind, fixture: { ...kind.fixture, groups: [...kind.fixture.groups, ...groups], plaza: [...kind.fixture.plaza ?? [], ...plaza] } });
+    await runSync(w.service, new FixtureTransport(() => 0, w.service.demo!), 'harbor-relay', w.clock.now);
+    return w;
+  }
+
+  /** How each listed model would be tested, as `group / model`: its API, or why not. */
+  async function apis(w: World): Promise<Record<string, string>> {
+    const context = await w.service.testContext('harbor-relay', w.clock.now);
+    return Object.fromEntries(context.models.map(model => [`${model.group} / ${model.model}`, model.api ?? model.why ?? '']));
+  }
+
+  it('maps every Sub2API group type; New API and One API stay on chat completions', () => {
+    const of = (apiType: string | undefined, model = 'some-model') => testApiOf({ platform: 'sub2api', model, billing: 'token', group: apiType ? { apiType } : {} });
+    for (const type of ['anthropic', 'gemini', 'antigravity']) expect(of(type)).toEqual({ api: 'messages' });
+    for (const type of ['openai', 'grok', 'kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go', 'command_code', 'cline', 'ollama_cloud']) expect(of(type)).toEqual({ api: 'chat_completions' });
+    // The type decides, whatever the model's name says.
+    expect(of('anthropic', 'gpt-6-astra')).toEqual({ api: 'messages' });
+    expect(of('openai', 'claude-haiku-5')).toEqual({ api: 'chat_completions' });
+    expect(of('typesafe', 'claude-haiku-5')).toEqual({ api: null, why: TYPESAFE });
+    // A type this list does not know: the model's name, else the type named.
+    expect(of('qwen', 'claude-haiku-5')).toEqual({ api: 'messages' });
+    expect(of('qwen', 'qwen-4')).toEqual({ api: null, why: 'The panel says this group’s type is “qwen”, which the dashboard can’t test yet.' });
+    expect(of('constructor', 'qwen-4')).toEqual({ api: null, why: 'The panel says this group’s type is “constructor”, which the dashboard can’t test yet.' });
+    // No type (an older panel, or a snapshot from before): the model's name, as before.
+    expect(of(undefined, 'claude-haiku-5')).toEqual({ api: 'messages' });
+    expect(of(undefined, 'gpt-6-astra')).toEqual({ api: 'chat_completions' });
+    expect(of(undefined, 'gemini-3.1-pro-high')).toEqual({ api: null, why: UNKNOWN });
+    expect(testApiOf({ platform: 'sub2api', model: 'claude-haiku-5', billing: 'token' })).toEqual({ api: 'messages' });
+    // A mixed group: the model's own type from the price list.
+    const mixed = { apiType: 'composite' };
+    expect(testApiOf({ platform: 'sub2api', model: 'kimi-k3', billing: 'token', group: mixed, facts: { apiTypes: ['kimi'] } })).toEqual({ api: 'chat_completions' });
+    expect(testApiOf({ platform: 'sub2api', model: 'gemini-3.8-flash', billing: 'token', group: mixed, facts: { apiTypes: ['antigravity'] } })).toEqual({ api: 'messages' });
+    expect(testApiOf({ platform: 'sub2api', model: 'mystery-1', billing: 'token', group: mixed }).why).toBe('This is a mixed group, and the panel’s price list doesn’t say which type mystery-1 is, so it can’t be tested yet.');
+    expect(testApiOf({ platform: 'sub2api', model: 'mystery-1', billing: 'token', group: mixed, facts: { apiTypes: ['qwen'] } }).why).toBe('The panel says mystery-1 is a “qwen” model, a type the dashboard can’t test yet.');
+    // Refused whatever the type: Claude Code only groups, and models billed per image, video or call.
+    expect(testApiOf({ platform: 'sub2api', model: 'claude-sonnet-5-5', billing: 'token', group: { apiType: 'anthropic', claudeCodeOnly: true } })).toEqual({ api: null, why: CLAUDE_CODE });
+    expect(testApiOf({ platform: 'sub2api', model: 'grok-imagine-video', billing: 'token', group: { apiType: 'grok' }, facts: { billingMode: 'video' } }).why).toBe('The panel bills this model per video, not per token, so it is not tested this way.');
+    expect(testApiOf({ platform: 'sub2api', model: 'seedream-5', billing: 'token', group: { apiType: 'openai' }, facts: { billingMode: 'image' } }).why).toBe('The panel bills this model per image, not per token, so it is not tested this way.');
+    expect(testApiOf({ platform: 'sub2api', model: 'x', billing: 'per_request', group: { apiType: 'openai' } }).api).toBeNull();
+    // Other panels: chat completions, whatever the model; per-call models are refused as before.
+    expect(testApiOf({ platform: 'newapi', model: 'gemini-3.1-pro-high', billing: 'token' })).toEqual({ api: 'chat_completions' });
+    expect(testApiOf({ platform: 'oneapi', model: 'claude-haiku-5', billing: 'token', group: { apiType: 'anthropic' } })).toEqual({ api: 'chat_completions' });
+    expect(testApiOf({ platform: 'newapi', model: 'x', billing: 'per_request' })).toEqual({ api: null, why: 'Per-call models (images and the like) are not tested this way yet.' });
+    // A refusal for the wrong format is not "not served there" (that would hide the model for 7 days).
+    expect(isNotServedReply(403, 'HTTP 403: This group does not allow /v1/messages dispatch')).toBe(false);
+    expect(isNotServedReply(404, 'HTTP 404: TypeSafe models are only available through POST /v1/systemone')).toBe(false);
+  });
+
+  it('keeps each group’s type from the sync, and picks each model’s API by it', async () => {
+    const w = await typed();
+    const groups = (await w.service.detail('harbor-relay')).groups;
+    expect(Object.fromEntries(groups.map(group => [group.name, group.apiType]))).toEqual({
+      default: 'anthropic', 'claude-pro': 'anthropic', codex: 'openai', 'Grok-Heavy': 'openai', 'Gemini【官方直连】': 'gemini', 'Gemini【反重力】': 'antigravity',
+      'Deepseek【优质】': 'deepseek', jev: 'typesafe', 'claude-code': 'anthropic', '视频【多模型】': 'grok', mixed: 'composite', future: 'qwen',
+    });
+    expect(groups.filter(group => group.claudeCodeOnly).map(group => group.name)).toEqual(['claude-code']);
+    expect(await apis(w)).toMatchObject({
+      'default / claude-haiku-5': 'messages',
+      'codex / gpt-6-astra': 'chat_completions',
+      'Grok-Heavy / grok-4.5': 'chat_completions',
+      'Grok-Heavy / claude-haiku-5': 'chat_completions',
+      'Gemini【官方直连】 / gemini-3.1-pro-high': 'messages',
+      'Gemini【反重力】 / gemini-3.8-flash': 'messages',
+      'Deepseek【优质】 / deepseek-v4': 'chat_completions',
+      'jev / systemone-1': TYPESAFE,
+      'claude-code / claude-sonnet-5-5': CLAUDE_CODE,
+      '视频【多模型】 / grok-imagine-video': 'The panel bills this model per video, not per token, so it is not tested this way.',
+      '视频【多模型】 / grok-4.5': 'chat_completions',
+      'mixed / kimi-k3': 'chat_completions',
+      'mixed / mystery-1': 'This is a mixed group, and the panel’s price list doesn’t say which type mystery-1 is, so it can’t be tested yet.',
+      'future / qwen-4': QWEN_ASK,
+      'future / gpt-6-astra': 'chat_completions',
+    });
+  });
+
+  it('greys out what cannot be tested when Test prices opens, and checks a group with a model it can test', async () => {
+    const w = await typed();
+    const candidates = (await w.service.probePlan('harbor-relay')).candidates;
+    // Missing prices and checks; every other model is offered to test again (`known`), each with the same reason when it cannot be.
+    const of = (group: string) => candidates.filter(candidate => candidate.group === group && candidate.reason !== 'known').map(candidate => [candidate.model, candidate.reason, candidate.skip]);
+    const again = (group: string) => candidates.filter(candidate => candidate.group === group && candidate.reason === 'known').map(candidate => [candidate.model, candidate.skip]);
+    expect(again('future')).toEqual([['qwen-4', QWEN_ASK]]);
+    expect(of('jev')).toEqual([['systemone-1', 'spot_check', TYPESAFE]]);
+    expect(of('claude-code')).toEqual([['claude-sonnet-5-5', 'spot_check', CLAUDE_CODE]]);
+    expect(of('视频【多模型】')).toEqual([['grok-imagine-video', 'missing', 'The panel bills this model per video, not per token, so it is not tested this way.'], ['grok-4.5', 'spot_check', undefined]]);
+    // The cheapest model it can test, not the cheapest one.
+    expect(of('future')).toEqual([['gpt-6-astra', 'spot_check', undefined]]);
+    expect(of('Grok-Heavy')).toEqual([['claude-haiku-5', 'missing', undefined], ['grok-4.5', 'spot_check', undefined]]);
+  });
+
+  it('sends a Grok model in an OpenAI group to chat completions and a Gemini group’s model to /v1/messages, and finds every row', async () => {
+    const w = await typed();
+    const items = [{ group: 'Grok-Heavy', model: 'grok-4.5' }, { group: 'Grok-Heavy', model: 'claude-haiku-5' }, { group: 'Gemini【官方直连】', model: 'gemini-3.1-pro-high' }];
+    const { built, result, steps } = await test(w, 'price_test', 'harbor-relay', { items, maxSpendUsd: 0.5 });
+    expect(built.plan.steps.map(step => step.call).filter(call => call.startsWith('POST /v1/'))).toEqual(['POST /v1/chat/completions', 'POST /v1/messages']);
+    const chat = sentTo(w, '/v1/chat/completions');
+    expect(chat.map(request => (request.body as { model: string }).model)).toEqual(['grok-4.5', 'claude-haiku-5', 'claude-haiku-5']);
+    expect(chat[0]!.body).toMatchObject({ max_tokens: 60, stream: true, stream_options: { include_usage: true } });
+    expect(chat[0]!.headers).not.toHaveProperty('anthropic-version');
+    const messages = sentTo(w, '/v1/messages');
+    expect(messages.map(request => (request.body as { model: string }).model)).toEqual(['gemini-3.1-pro-high']);
+    expect(messages[0]!.headers['anthropic-version']).toBe('2023-06-01');
+    expect(messages[0]!.body).toMatchObject({ max_tokens: 60, stream: true });
+    // Every request kept its test tag, and every row was found by its request id.
+    expect([...chat, ...messages].every(request => /^Test /.test((request.body as { messages: Array<{ content: string }> }).messages[0]!.content))).toBe(true);
+    expect(steps.find(step => step.op.kind === 'provider.readTestLogs')!.note).toBe('Read back 4 of 4 log rows.');
+    const reply = (result as unknown as ProbeResult).items;
+    expect(reply.map(item => [item.group, item.model, item.ok])).toEqual(items.map(item => [item.group, item.model, true]));
+    expect(reply.find(item => item.model === 'gemini-3.1-pro-high')).toMatchObject({ message: 'Charged as listed' });
+    expect((await w.service.store.readLogs('harbor-relay', 'test')).map(row => `${row.group} / ${row.model}`).sort()).toEqual(['Gemini【官方直连】 / gemini-3.1-pro-high', 'Grok-Heavy / claude-haiku-5', 'Grok-Heavy / claude-haiku-5', 'Grok-Heavy / grok-4.5']);
+  });
+
+  it('times a model speed test in a DeepSeek group through chat completions', async () => {
+    const latency: Record<string, number> = { 'api.harbor-relay.example': 420, 'cf.harbor-relay.example': 180, 'hk.harbor-relay.example': 260 };
+    const w = await typed({ firstByteMs: url => latency[new URL(url).hostname] ?? 999 });
+    const { result } = await test(w, 'speed_test', 'harbor-relay', { group: 'Deepseek【优质】', model: 'deepseek-v4', maxSpendUsd: 0.5 });
+    expect(sentTo(w, '/v1/messages')).toEqual([]);
+    const chat = sentTo(w, '/v1/chat/completions');
+    expect(chat).toHaveLength(9);
+    expect(chat.every(request => (request.body as { max_tokens: number; stream: boolean }).max_tokens === 1 && (request.body as { stream: boolean }).stream)).toBe(true);
+    const upstream = result as unknown as SpeedTestResult;
+    expect(upstream.route).toMatchObject({ mode: 'model', fastest: 'https://cf.harbor-relay.example' });
+    expect(upstream.routes.every(route => route.test?.ok === 3)).toBe(true);
+  });
+
+  it('names the type when it cannot be tested, in a price test’s skipped list and a speed test’s plan, and sends nothing', async () => {
+    const w = await typed();
+    const hooks = w.service.testHooks();
+    const context = await hooks.context('harbor-relay', w.clock.now);
+    const item = { group: 'jev', model: 'systemone-1' };
+    const built = hooks.plan('price_test', context, { items: [item], maxSpendUsd: 0.5 });
+    expect(built.ops).toEqual([]);
+    expect(built.plan.skipped).toEqual([{ ...item, reason: TYPESAFE }]);
+    expect(built.plan.blocked).toBe(`Nothing chosen can be tested this way: systemone-1 in jev (${TYPESAFE.replace(/\.$/, '')}).`);
+    expect(hooks.plan('speed_test', context, { ...item, maxSpendUsd: 0.5 }).plan.blocked).toBe(TYPESAFE);
+    expect(hooks.plan('speed_test', context, { group: 'claude-code', model: 'claude-sonnet-5-5', maxSpendUsd: 0.5 }).plan.blocked).toBe(CLAUDE_CODE);
+    expect(hooks.plan('speed_test', context, { group: 'future', model: 'qwen-4', maxSpendUsd: 0.5 }).plan.blocked).toBe(QWEN_ASK);
+  });
+
+  it('picks the format of a group type it does not know: your choice, else the panel’s logs, else the model’s name, else asks (10 Dec 2026)', () => {
+    expect(apiOfEndpoint('/v1/messages')).toBe('messages');
+    expect(apiOfEndpoint('/v1/chat/completions/')).toBe('chat_completions');
+    expect(apiOfEndpoint('/v1/messages?beta=true')).toBe('messages');
+    expect(apiOfEndpoint('/v1/responses')).toBeUndefined();
+    expect(apiOfEndpoint(undefined)).toBeUndefined();
+    // Sub2API usage rows keep the path each request came in through (inbound_endpoint), as a plain path.
+    const rows = sub2apiUsage({ data: { items: [
+      { id: 1, created_at: '2026-12-10T01:00:00Z', group: { name: 'g' }, model: 'm', actual_cost: 0.01, inbound_endpoint: '/v1/messages?beta=true' },
+      { id: 2, created_at: '2026-12-10T01:00:00Z', group: { name: 'g' }, model: 'm', actual_cost: 0.01, inbound_endpoint: 'not a path <b>' },
+      { id: 3, created_at: '2026-12-10T01:00:00Z', group: { name: 'g' }, model: 'm', actual_cost: 0.01 },
+    ] } }, 'p');
+    expect(rows.map(row => row.endpoint)).toEqual(['/v1/messages', undefined, undefined]);
+    expect(rows.every((row, index) => index === 0 || !('endpoint' in row))).toBe(true);
+
+    const groups = [{ name: 'Domestic', apiType: 'raccoon' }, { name: 'Claude-Regular', apiType: 'raccoon' }, { name: 'Official', apiType: 'cn_pool' }, { name: 'old' }];
+    const log = (group: string, endpoint: string | undefined, at: string, charged = 0.01): UsageLog => ({
+      id: `${group}:${at}`, upstreamId: 'p', at, group, model: 'm', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, chargedQuotaUsd: charged, ...(endpoint ? { endpoint } : {}),
+    });
+    const logs = [
+      log('Claude-Regular', '/v1/messages', '2026-12-10T01:00:00Z'), log('Claude-Regular', '/v1/chat/completions', '2026-12-10T00:00:00Z'),
+      // Not billed (it failed), and the Responses API: neither says which of the two formats the group takes.
+      log('Official', '/v1/chat/completions', '2026-12-10T02:00:00Z', 0), log('Official', '/v1/responses', '2026-12-10T03:00:00Z'),
+    ];
+    const hints = formatHintsOf({ groups, logs, choices: [] });
+    // The newest billed request of another group of the same type.
+    expect(hints('Domestic')).toEqual({ scope: { type: 'raccoon' }, seen: { api: 'messages', group: 'Claude-Regular', at: '2026-12-10T01:00:00Z' } });
+    expect(hints('Official')).toEqual({ scope: { type: 'cn_pool' } });
+    expect(hints('old')).toEqual({ scope: { group: 'old' } });
+    const of = (group: string, model: string, choices: TestFormatChoice[] = []) =>
+      testApiOf({ platform: 'sub2api', model, billing: 'token', group: groups.find(item => item.name === group), format: formatHintsOf({ groups, logs, choices })(group) });
+    expect(of('Domestic', 'deepseek-flash')).toEqual({ api: 'messages', format: { type: 'raccoon', api: 'messages', picked: 'logs', seenIn: 'Claude-Regular' } });
+    expect(of('Official', 'glm-5.3')).toEqual({ api: null, why: 'The panel says this group’s type is “cn_pool”, which the dashboard doesn’t know. Choose its format in Test prices to test it.', format: { type: 'cn_pool', api: null, picked: null } });
+    expect(of('Official', 'gpt-6-astra')).toEqual({ api: 'chat_completions', format: { type: 'cn_pool', api: 'chat_completions', picked: 'name' } });
+    expect(of('old', 'glm-5.3')).toEqual({ api: null, why: UNKNOWN_ASK, format: { group: 'old', api: null, picked: null } });
+    // Your choice wins over the logs and the name, for every group of its type (or its one group), and nothing else.
+    const yours: TestFormatChoice[] = [{ type: 'raccoon', api: 'chat_completions', at: '2026-12-10T04:00:00Z' }, { group: 'old', api: 'messages', at: '2026-12-10T04:00:00Z' }];
+    expect(of('Domestic', 'claude-opus-5-5', yours)).toEqual({ api: 'chat_completions', format: { type: 'raccoon', api: 'chat_completions', picked: 'yours' } });
+    expect(of('Claude-Regular', 'claude-opus-5-5', yours).api).toBe('chat_completions');
+    expect(of('Official', 'glm-5.3', yours).api).toBeNull();
+    expect(of('old', 'glm-5.3', yours)).toEqual({ api: 'messages', format: { group: 'old', api: 'messages', picked: 'yours' } });
+    // A mixed group: a model listed under a type the dashboard does not know goes by that type's format (aicoder's "Premium domestic model", whose models are "cn_pool").
+    const withMixed = [...groups, { name: 'Premium', apiType: 'composite' }];
+    const mixedLogs = [...logs, log('Official', '/v1/messages', '2026-12-10T05:00:00Z')];
+    const mixed = (model: string, types: string[], choices: TestFormatChoice[] = [], rows = logs) => testApiOf({
+      platform: 'sub2api', model, billing: 'token', group: { apiType: 'composite' }, facts: { apiTypes: types }, format: formatHintsOf({ groups: withMixed, logs: rows, choices })('Premium', { name: model, types }),
+    });
+    expect(mixed('deepseek-flash', ['cn_pool'])).toEqual({ api: null, why: 'The panel says deepseek-flash is a “cn_pool” model, a type the dashboard doesn’t know. Choose its format in Test prices to test it.', format: { type: 'cn_pool', api: null, picked: null } });
+    expect(mixed('deepseek-flash', ['cn_pool'], [{ type: 'cn_pool', api: 'messages', at: '2026-12-10T04:00:00Z' }])).toEqual({ api: 'messages', format: { type: 'cn_pool', api: 'messages', picked: 'yours' } });
+    expect(mixed('deepseek-flash', ['cn_pool'], [], mixedLogs)).toEqual({ api: 'messages', format: { type: 'cn_pool', api: 'messages', picked: 'logs', seenIn: 'Official' } });
+    // Its own requests in the mixed group count; another model's there do not (the group mixes types).
+    const premiumRow = { ...log('Premium', '/v1/chat/completions', '2026-12-10T06:00:00Z'), model: 'deepseek-flash' };
+    expect(mixed('deepseek-flash', ['cn_pool'], [], [...mixedLogs, premiumRow]).format).toEqual({ type: 'cn_pool', api: 'chat_completions', picked: 'logs', seenIn: 'Premium' });
+    expect(mixed('glm-5.3', ['cn_pool'], [], [{ ...premiumRow, model: 'other' }]).api).toBeNull();
+    // A known type, or no type, in a mixed group: as before.
+    expect(mixed('kimi-k3', ['kimi'], [{ type: 'kimi', api: 'messages', at: '2026-12-10T04:00:00Z' }])).toEqual({ api: 'chat_completions' });
+    expect(mixed('mystery-1', []).why).toBe('This is a mixed group, and the panel’s price list doesn’t say which type mystery-1 is, so it can’t be tested yet.');
+    // A type the dashboard knows, a mixed group and the refusals stay as they are, whatever was chosen.
+    const chosen = { scope: { type: 'x' }, chosen: 'messages' as const };
+    expect(testApiOf({ platform: 'sub2api', model: 'claude-haiku-5', billing: 'token', group: { apiType: 'openai' }, format: chosen })).toEqual({ api: 'chat_completions' });
+    expect(testApiOf({ platform: 'sub2api', model: 'systemone-1', billing: 'token', group: { apiType: 'typesafe' }, format: chosen })).toEqual({ api: null, why: TYPESAFE });
+    expect(testApiOf({ platform: 'sub2api', model: 'kimi-k3', billing: 'token', group: { apiType: 'composite' }, facts: { apiTypes: ['kimi'] }, format: chosen })).toEqual({ api: 'chat_completions' });
+    expect(testApiOf({ platform: 'sub2api', model: 'seedream-5', billing: 'token', group: { apiType: 'raccoon' }, facts: { billingMode: 'image' }, format: chosen }).api).toBeNull();
+    expect(testApiOf({ platform: 'newapi', model: 'glm-5.3', billing: 'token', format: chosen })).toEqual({ api: 'chat_completions' });
+    // The body of PUT …/test-format: a type or a group, never both or neither.
+    expect(testFormatInputSchema.safeParse({ type: 'raccoon', api: 'messages' }).success).toBe(true);
+    expect(testFormatInputSchema.safeParse({ group: 'old', api: null }).success).toBe(true);
+    expect(testFormatInputSchema.safeParse({ type: 'raccoon', group: 'old', api: 'messages' }).success).toBe(false);
+    expect(testFormatInputSchema.safeParse({ api: 'messages' }).success).toBe(false);
+    expect(testFormatInputSchema.safeParse({ type: 'raccoon', api: 'responses' }).success).toBe(false);
+  });
+
+  it('learns a group type’s format from a test’s own log rows, and keeps your choice for every group of that type (10 Dec 2026)', async () => {
+    const w = await typed();
+    const formats = async () => Object.fromEntries((await w.service.probePlan('harbor-relay')).candidates.filter(candidate => candidate.group === 'future').map(candidate => [candidate.model, [candidate.format, candidate.skip ?? null]]));
+    // gpt-6-astra goes by its name; qwen-4 waits for a choice.
+    expect(await formats()).toEqual({
+      'gpt-6-astra': [{ type: 'qwen', api: 'chat_completions', picked: 'name' }, null],
+      'qwen-4': [{ type: 'qwen', api: null, picked: null }, QWEN_ASK],
+    });
+    // A test of gpt-6-astra comes back in the panel's logs through /v1/chat/completions: the group's type takes that format, so qwen-4 can be tested too.
+    await test(w, 'price_test', 'harbor-relay', { items: [{ group: 'future', model: 'gpt-6-astra' }], maxSpendUsd: 0.5 });
+    expect(await formats()).toEqual({
+      'gpt-6-astra': [{ type: 'qwen', api: 'chat_completions', picked: 'logs', seenIn: 'future' }, null],
+      'qwen-4': [{ type: 'qwen', api: 'chat_completions', picked: 'logs', seenIn: 'future' }, null],
+    });
+    // Your choice wins, is kept with the provider, and the next test goes that way.
+    const plan = await w.service.setTestFormat('harbor-relay', { type: 'qwen', api: 'messages' });
+    expect(plan.candidates.find(candidate => candidate.model === 'qwen-4' && candidate.group === 'future')?.format).toEqual({ type: 'qwen', api: 'messages', picked: 'yours' });
+    expect((await w.service.store.getProvider('harbor-relay'))!.testFormats).toEqual([{ type: 'qwen', api: 'messages', at: new Date(w.clock.now).toISOString() }]);
+    w.clock.now += 60_000;
+    await test(w, 'price_test', 'harbor-relay', { items: [{ group: 'future', model: 'qwen-4' }], maxSpendUsd: 0.5 });
+    expect(sentTo(w, '/v1/messages').map(request => (request.body as { model: string }).model)).toEqual(['qwen-4']);
+    // Automatic forgets it: the logs pick again (the newest request in the group now came in through /v1/messages).
+    await w.service.setTestFormat('harbor-relay', { type: 'qwen', api: null });
+    expect((await w.service.store.getProvider('harbor-relay'))!.testFormats).toBeUndefined();
+    expect((await formats())['qwen-4']![0]).toEqual({ type: 'qwen', api: 'messages', picked: 'logs', seenIn: 'future' });
+    // A type or a group the provider does not list is refused, and so is a panel that is not Sub2API.
+    await expect(w.service.setTestFormat('harbor-relay', { type: 'nowhere', api: 'messages' })).rejects.toMatchObject({ status: 400, code: 'TEST_FORMAT_UNKNOWN' });
+    // A type only a mixed group's price list gives a model is a type too: choosing it lets that model be tested.
+    const mixedFormat = async () => (await w.service.probePlan('harbor-relay')).candidates.find(candidate => candidate.group === 'mixed' && candidate.model === 'raccoon-1')!;
+    expect(await mixedFormat()).toMatchObject({ skip: 'The panel says raccoon-1 is a “raccoon” model, a type the dashboard doesn’t know. Choose its format in Test prices to test it.', format: { type: 'raccoon', api: null, picked: null } });
+    await w.service.setTestFormat('harbor-relay', { type: 'raccoon', api: 'chat_completions' });
+    const after = await mixedFormat();
+    expect([after.skip, after.format]).toEqual([undefined, { type: 'raccoon', api: 'chat_completions', picked: 'yours' }]);
+    await expect(w.service.setTestFormat('harbor-relay', { group: 'nowhere', api: 'messages' })).rejects.toMatchObject({ status: 400, code: 'TEST_FORMAT_UNKNOWN' });
+    const newApi = (await w.service.list()).find(item => item.platform === 'newapi')!;
+    await expect(w.service.setTestFormat(newApi.id, { type: 'qwen', api: 'messages' })).rejects.toMatchObject({ status: 400, code: 'TEST_FORMAT_NOT_SUB2API' });
+  });
+
+  it('goes by the model’s name for a snapshot synced before group types were read, until the next sync reads them', async () => {
+    const w = await typed();
+    const snapshot = (await w.service.store.readSnapshot('harbor-relay'))!;
+    await w.service.store.saveSnapshot('harbor-relay', { ...snapshot, sync: { ...snapshot.sync, groups: snapshot.sync.groups.map(({ apiType: _type, claudeCodeOnly: _only, ...group }) => group) } });
+    expect(await apis(w)).toMatchObject({
+      'default / claude-haiku-5': 'messages', 'codex / gpt-6-astra': 'chat_completions',
+      'Grok-Heavy / claude-haiku-5': 'messages', 'Grok-Heavy / grok-4.5': UNKNOWN_ASK, 'Gemini【官方直连】 / gemini-3.1-pro-high': UNKNOWN_ASK,
+    });
+    // Sent by its name to /v1/messages, the OpenAI group refuses it: a wrong format fails loudly, and is not taken for "not served".
+    const { result } = await test(w, 'price_test', 'harbor-relay', { items: [{ group: 'Grok-Heavy', model: 'claude-haiku-5' }], maxSpendUsd: 0.5 });
+    expect((result as unknown as ProbeResult).items[0]).toMatchObject({ ok: false, message: 'The panel answered: HTTP 403: This group does not allow /v1/messages dispatch' });
+    expect((await w.service.store.getProvider('harbor-relay'))!.notServed ?? []).toEqual([]);
+    // The next sync reads the types again.
+    await runSync(w.service, new FixtureTransport(() => 0, w.service.demo!), 'harbor-relay', w.clock.now);
+    expect(await apis(w)).toMatchObject({ 'Grok-Heavy / claude-haiku-5': 'chat_completions', 'Gemini【官方直连】 / gemini-3.1-pro-high': 'messages' });
+  });
+});
+
+describe('image and video models, and a model a mixed group lists more than once (review, 9 Dec 2026)', () => {
+  const VIDEO = 'The panel bills this model per video, not per token, so it is not tested this way.';
+  const IMAGE = 'The panel bills this model per image, not per token, so it is not tested this way.';
+  const TOKENLESS = 'The panel’s logs bill this model without counting any tokens (per image, video or call), so it is not tested this way.';
+  const MEDIA = 'Its name says it is an image or video model, which panels bill per image or video, not per token, so it is not tested this way.';
+  const MIXED_TYPESAFE = (model: string) => `In this mixed group the panel lists ${model} only as a TypeSafe / Jev model, which answers only its own format, so it can’t be tested this way.`;
+
+  /** Harbor Relay with extra groups, logs and price list entries, read by a sync. */
+  async function harbor(extra: Pick<Sub2ApiFixture, 'groups' | 'logs'> & { plaza: Sub2ApiFixture['plaza'] }) {
+    const w = await seeded();
+    const kind = w.service.demo!.kindFor('harbor-relay', 'sub2api');
+    if (kind.platform !== 'sub2api') throw new Error('Harbor Relay is a Sub2API sample panel');
+    const plaza = extra.plaza === null ? null : [...kind.fixture.plaza ?? [], ...extra.plaza];
+    w.service.demo!.register('harbor-relay', { ...kind, fixture: { ...kind.fixture, groups: [...kind.fixture.groups, ...extra.groups], logs: [...kind.fixture.logs, ...extra.logs], plaza } });
+    await runSync(w.service, new FixtureTransport(() => 0, w.service.demo!), 'harbor-relay', w.clock.now);
+    return w;
+  }
+
+  /** How each model would be tested, as `group / model`: its API, or why not. */
+  async function apis(w: World): Promise<Record<string, string>> {
+    const context = await w.service.testContext('harbor-relay', w.clock.now);
+    return Object.fromEntries(context.models.map(model => [`${model.group} / ${model.model}`, model.api ?? model.why ?? '']));
+  }
+
+  const perCall = (groupId: number, model: string, usd: number, mode?: 'image' | 'video'): Sub2ApiFixture['logs'][number] =>
+    ({ groupId, model, count: 3, shape: 'image', base: { input: 0, output: 0 }, perCall: { usd, ...(mode ? { mode } : {}) } });
+
+  it('refuses a model the logs bill per image, video or without tokens when the price list is off, in the speed test and Test prices, and sends nothing', async () => {
+    const w = await harbor({
+      groups: [
+        { id: 21, name: 'Grok-Video', description: 'Grok, video included.', platform: 'grok', rate: 1 },
+        { id: 22, name: 'Images', description: 'Image models in an OpenAI group.', platform: 'openai', rate: 1 },
+      ],
+      logs: [
+        perCall(21, 'grok-imagine-video', 0.5, 'video'),
+        { groupId: 21, model: 'grok-4.5', count: 3, shape: 'chat', base: { input: 3, output: 15 } },
+        // Names that say nothing: only the logs tell, by their billing mode, or (an older panel) by billing no tokens.
+        perCall(22, 'aurora-2', 0.04, 'image'),
+        perCall(22, 'canvas-x', 0.04),
+      ],
+      plaza: null,
+    });
+    expect(await apis(w)).toMatchObject({
+      'Grok-Video / grok-imagine-video': VIDEO, 'Grok-Video / grok-4.5': 'chat_completions', 'Images / aurora-2': IMAGE, 'Images / canvas-x': TOKENLESS,
+    });
+    // Its price comes from the logs, so the speed test's list offers it (SpeedTestModal lists every price that is not missing).
+    expect((await w.service.detail('harbor-relay')).prices.find(price => price.group === 'Grok-Video' && price.model === 'grok-imagine-video')?.source).toBe('usage_logs');
+    const hooks = w.service.testHooks();
+    const context = await hooks.context('harbor-relay', w.clock.now);
+    for (const [group, model, why] of [['Grok-Video', 'grok-imagine-video', VIDEO], ['Images', 'aurora-2', IMAGE], ['Images', 'canvas-x', TOKENLESS]] as const) {
+      const speed = hooks.plan('speed_test', context, { group, model, maxSpendUsd: 0.5 });
+      expect(speed.plan.blocked).toBe(why);
+      expect(speed.ops).toEqual([]);
+      const price = hooks.plan('price_test', context, { items: [{ group, model }], maxSpendUsd: 0.5 });
+      expect(price.ops).toEqual([]);
+      expect(price.plan.blocked).toMatch(/^Nothing chosen can be tested this way: /);
+    }
+    // Test prices greys out any of them it lists.
+    const listed = (await w.service.probePlan('harbor-relay')).candidates.filter(candidate => ['Grok-Video', 'Images'].includes(candidate.group) && candidate.model !== 'grok-4.5');
+    expect(listed.every(candidate => candidate.skip)).toBe(true);
+    // A chat model in the same group is still tested, through chat completions.
+    const grok = hooks.plan('speed_test', context, { group: 'Grok-Video', model: 'grok-4.5', maxSpendUsd: 0.5 });
+    expect(grok.plan.blocked).toBeNull();
+    const requests = grok.ops.flatMap(op => op.kind === 'provider.sendTests' ? op.requests : []);
+    expect(requests.length).toBeGreaterThan(0);
+    expect(requests.every(request => request.api === 'chat_completions')).toBe(true);
+    expect(w.panels.requests.filter(request => request.path.startsWith('/v1/'))).toEqual([]);
+  });
+
+  it('refuses a model whose name marks it as an image or video model when nothing else says how it is billed', async () => {
+    const w = await harbor({
+      groups: [{ id: 23, name: 'Media', description: 'Grok, with models the price list gives no price for.', platform: 'grok', rate: 1 }],
+      logs: [],
+      // Listed with no billing mode (a channel's model mapping with no price): `pricing: null` reads as a model with no price.
+      plaza: [{ groupId: 23, models: [{ name: 'grok-imagine-video', base: { input: 1, output: 1 }, tiered: true }, { name: 'gemini-3-pro-image', base: { input: 1, output: 1 }, tiered: true }, { name: 'grok-4.5', base: { input: 3, output: 15 } }] }],
+    });
+    expect(await apis(w)).toMatchObject({ 'Media / grok-imagine-video': MEDIA, 'Media / gemini-3-pro-image': MEDIA, 'Media / grok-4.5': 'chat_completions' });
+    const candidates = (await w.service.probePlan('harbor-relay')).candidates.filter(candidate => candidate.group === 'Media');
+    expect(candidates.filter(candidate => candidate.reason === 'missing').map(candidate => [candidate.model, candidate.skip]).sort()).toEqual([['gemini-3-pro-image', MEDIA], ['grok-imagine-video', MEDIA]]);
+    const hooks = w.service.testHooks();
+    expect(hooks.plan('speed_test', await hooks.context('harbor-relay', w.clock.now), { group: 'Media', model: 'grok-imagine-video', maxSpendUsd: 0.5 }).plan.blocked).toBe(MEDIA);
+
+    for (const model of ['grok-imagine-video', 'doubao-seedance-1-0-pro', 'seedream-4-0', 'kling-v2-1', 'veo3', 'veo-3.0-generate-preview', 'sora-2', 'imagen-4.0-generate-001', 'gpt-image-1', 'gemini-2.5-flash-image-preview', 'dall-e-3', 'black-forest-labs/flux-kontext-pro', 'MiniMax-Hailuo-02', 'wan2.2-t2v-plus', 'nano-banana', 'qwen-image']) {
+      expect([model, looksLikeMediaModel(model)]).toEqual([model, true]);
+    }
+    for (const model of ['grok-4.5', 'gpt-4o', 'gpt-6-astra', 'gemini-3.1-pro-high', 'llama-3.2-90b-vision', 'qwen-vl-max', 'claude-sonnet-5-5', 'deepseek-v4', 'kimi-k3', 'glm-4.6', 'MiniMax-M2']) {
+      expect([model, looksLikeMediaModel(model)]).toEqual([model, false]);
+    }
+    // Only Sub2API panels are checked by name; other panels are as before.
+    expect(testApiOf({ platform: 'newapi', model: 'gpt-image-1', billing: 'token' })).toEqual({ api: 'chat_completions' });
+  });
+
+  it('collects every type a mixed group lists a model under, and picks the API they share or chat completions', async () => {
+    const mixed = { apiType: 'composite' };
+    const of = (model: string, apiTypes: string[]) => testApiOf({ platform: 'sub2api', model, billing: 'token', group: mixed, facts: { apiTypes } });
+    expect(of('claude-sonnet-5-5', ['anthropic', 'typesafe'])).toEqual({ api: 'chat_completions' });
+    expect(of('gemini-3.8-flash', ['gemini', 'antigravity'])).toEqual({ api: 'messages' });
+    expect(of('gemini-3.8-flash', ['gemini', 'openai'])).toEqual({ api: 'chat_completions' });
+    expect(of('kimi-k3', ['kimi', 'deepseek'])).toEqual({ api: 'chat_completions' });
+    expect(of('mystery-1', ['anthropic', 'qwen'])).toEqual({ api: 'chat_completions' });
+    expect(of('systemone-1', ['typesafe'])).toEqual({ api: null, why: MIXED_TYPESAFE('systemone-1') });
+    expect(of('claude-haiku-5', ['typesafe', 'qwen'])).toEqual({ api: 'messages' });
+    expect(of('mystery-1', ['typesafe', 'qwen']).why).toBe('The panel says mystery-1 is a “TypeSafe / Jev” and “qwen” model, a type the dashboard can’t test yet.');
+
+    // The facts as the sync gives them: every listing kept, the billing mode from the list or the logs, and billed rows with no tokens.
+    const row = (group: string, model: string, tokens: number, usd: number, billingMode?: string): UsageLog => ({
+      id: `${group}:${model}:${tokens}:${usd}`, upstreamId: 'p', at: '2026-12-09T10:00:00Z', group, model, inputTokens: tokens, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, chargedQuotaUsd: usd, ...(billingMode ? { billingMode } : {}),
+    });
+    const facts = testFactsOf({
+      listed: [
+        { group: 'mixed', model: 'claude-sonnet-5-5', billing: 'token', listed: { input: 3, output: 15 }, apiType: 'anthropic' },
+        { group: 'mixed', model: 'claude-sonnet-5-5', billing: 'token', listed: { input: 3, output: 15 }, apiType: 'typesafe' },
+        { group: 'mixed', model: 'claude-sonnet-5-5', billing: 'token', listed: { input: 3, output: 15 }, apiType: 'anthropic' },
+        { group: 'pro', model: 'gpt-6-astra', billing: 'token', listed: { input: 1, output: 4 } },
+      ],
+      unpricedModels: [{ group: 'video', model: 'grok-imagine-video', billingMode: 'video' }],
+      logs: [
+        row('images', 'aurora-2', 0, 0.04, 'image'), row('images', 'canvas-x', 0, 0.04), row('images', 'canvas-x', 0, 0.04),
+        row('pro', 'gpt-6-astra', 1200, 0.01), row('pro', 'gpt-6-astra', 0, 0), row('pro', 'half', 0, 0.04), row('pro', 'half', 300, 0.01),
+      ],
+    });
+    expect(facts('mixed', 'claude-sonnet-5-5')).toEqual({ apiTypes: ['anthropic', 'typesafe'] });
+    expect(facts('video', 'grok-imagine-video')).toEqual({ billingMode: 'video' });
+    expect(facts('images', 'aurora-2')).toEqual({ billingMode: 'image', tokenless: true });
+    expect(facts('images', 'canvas-x')).toEqual({ tokenless: true });
+    // Billed rows with tokens, a failed row billed nothing, or a model not seen: nothing to say.
+    expect(facts('pro', 'gpt-6-astra')).toBeUndefined();
+    expect(facts('pro', 'half')).toBeUndefined();
+    expect(facts('pro', 'unseen')).toBeUndefined();
+    expect(testFactsOf(undefined)('pro', 'gpt-6-astra')).toBeUndefined();
+  });
+
+  it('sends a mixed group’s model listed under Anthropic and TypeSafe to chat completions, and refuses one listed only as TypeSafe', async () => {
+    const same = { input: 3, output: 15 };
+    const w = await harbor({
+      groups: [{ id: 24, name: 'mixed-2', description: 'A mixed group.', platform: 'composite', rate: 1 }],
+      logs: [],
+      plaza: [{ groupId: 24, models: [
+        // Context tiers leave its price missing, so Test prices offers it.
+        { name: 'claude-sonnet-5-5', base: same, platform: 'anthropic', tiered: true }, { name: 'claude-sonnet-5-5', base: same, platform: 'typesafe', tiered: true },
+        { name: 'gemini-3.8-flash', base: { input: 0.5, output: 3 }, platform: 'gemini' }, { name: 'gemini-3.8-flash', base: { input: 0.5, output: 3 }, platform: 'antigravity' },
+        { name: 'systemone-1', base: { input: 1, output: 1 }, platform: 'typesafe' },
+      ] }],
+    });
+    expect(await apis(w)).toMatchObject({
+      'mixed-2 / claude-sonnet-5-5': 'chat_completions', 'mixed-2 / gemini-3.8-flash': 'messages', 'mixed-2 / systemone-1': MIXED_TYPESAFE('systemone-1'),
+    });
+    const { built } = await test(w, 'price_test', 'harbor-relay', { items: [{ group: 'mixed-2', model: 'claude-sonnet-5-5' }], maxSpendUsd: 0.5 });
+    expect(built.plan.steps.map(step => step.call).filter(call => call.startsWith('POST /v1/'))).toEqual(['POST /v1/chat/completions']);
+    expect(sentTo(w, '/v1/messages')).toEqual([]);
+    expect(sentTo(w, '/v1/chat/completions').map(request => (request.body as { model: string }).model)).toEqual(['claude-sonnet-5-5', 'claude-sonnet-5-5']);
+  });
+});
+
+describe('finding the models of a Sub2API group the panel lists none in (9 Dec 2026)', () => {
+  /** Harbor Relay as a Sub2API panel with two groups its model plaza leaves out: one whose accounts name two models, one whose name none. */
+  async function unlisted() {
+    const w = await seeded();
+    const kind = w.service.demo!.kindFor('harbor-relay', 'sub2api');
+    if (kind.platform !== 'sub2api') throw new Error('Harbor Relay is a Sub2API sample panel');
+    const groups: Sub2ApiFixture['groups'] = [
+      { id: 21, name: 'grok heavy', description: 'Not in the model plaza.', platform: 'grok', rate: 1, models: ['grok-4.7', 'grok-4.7-build-fast'] },
+      { id: 22, name: 'Gemini Ultra', description: 'Not in it either.', platform: 'gemini', rate: 1, models: [] },
+    ];
+    w.service.demo!.register('harbor-relay', { ...kind, fixture: { ...kind.fixture, groups: [...kind.fixture.groups, ...groups] } });
+    await runSync(w.service, new FixtureTransport(() => 0, w.service.demo!), 'harbor-relay', w.clock.now);
+    return { w, kind, groups };
+  }
+
+  it('offers them, and finds their models with a key that sends no request and costs nothing', async () => {
+    const { w } = await unlisted();
+    const before = await w.service.probePlan('harbor-relay');
+    expect(before.findable?.filter(group => ['grok heavy', 'Gemini Ultra'].includes(group.group))).toEqual([{ group: 'grok heavy', empty: true }, { group: 'Gemini Ultra', empty: true }]);
+    // Groups the model plaza lists are not offered.
+    const listed = new Set((await w.service.detail('harbor-relay')).prices.filter(price => price.source === 'pricing_api').map(price => price.group));
+    expect(before.findable?.some(group => listed.has(group.group))).toBe(false);
+    expect((await w.service.detail('harbor-relay')).prices.some(price => price.group === 'grok heavy')).toBe(false);
+    const { built, result, steps, spentUsd } = await test(w, 'price_test', 'harbor-relay', { items: [], find: ['grok heavy', 'Gemini Ultra'], maxSpendUsd: 0.5 });
+    expect(built.plan.find).toEqual(['grok heavy', 'Gemini Ultra']);
+    expect(built.plan.steps.filter(step => step.text === 'Ask the panel which models this group serves').map(step => step.call)).toEqual(['GET /v1/models', 'GET /v1/models']);
+    // Nothing to read in the logs: no request was sent.
+    expect(built.ops.some(op => op.kind === 'provider.readTestLogs')).toBe(false);
+    expect(steps.every(step => step.state === 'done')).toBe(true);
+    expect(sentTo(w, '/v1/models')).toHaveLength(2);
+    expect(sentTo(w, '/v1/messages')).toHaveLength(0);
+    expect(sentTo(w, '/v1/chat/completions')).toHaveLength(0);
+    expect(spentUsd).toBe(0);
+    // Each key had a spending cap above 0 (0 would be unlimited), and was deleted again.
+    const creates = sentTo(w, '/api/v1/keys').filter(request => request.method === 'POST');
+    expect(creates).toHaveLength(2);
+    expect(creates.every(request => Number((request.body as { quota?: number }).quota) > 0)).toBe(true);
+    const probe = result as unknown as ProbeResult;
+    expect(probe.leftover).toEqual([]);
+    expect(probe.found).toEqual([
+      { group: 'grok heavy', ok: true, models: ['grok-4.7', 'grok-4.7-build-fast'], message: 'Found 2 models' },
+      { group: 'Gemini Ultra', ok: false, models: [], message: 'The panel named no model for this group.' },
+    ]);
+    // They are the group's models now: missing prices everywhere, offered for a test.
+    const prices = (await w.service.detail('harbor-relay')).prices.filter(price => price.group === 'grok heavy');
+    expect(prices.map(price => [price.model, price.source])).toEqual([['grok-4.7', 'missing'], ['grok-4.7-build-fast', 'missing']]);
+    const after = await w.service.probePlan('harbor-relay');
+    expect(after.candidates.filter(item => item.group === 'grok heavy').map(item => [item.model, item.reason])).toEqual([['grok-4.7', 'missing'], ['grok-4.7-build-fast', 'missing']]);
+    expect(after.findable?.find(group => group.group === 'grok heavy')).toMatchObject({ empty: false, found: { count: 2 } });
+    expect(after.findable?.find(group => group.group === 'Gemini Ultra')).toEqual({ group: 'Gemini Ultra', empty: true });
+  });
+
+  it('finds first, then tests within the same run limits; the models of a group it finds wait for the next run', async () => {
+    const { w } = await unlisted();
+    const context = await w.service.testContext('harbor-relay', w.clock.now);
+    const testable = context.candidates.filter(item => item.api).slice(0, 4);
+    const built = planProbeRun(context, { items: [{ group: 'grok heavy', model: 'grok-4.7' }, ...testable.map(({ group, model }) => ({ group, model }))], find: ['grok heavy', 'Gemini Ultra', 'nope'], maxSpendUsd: 0.5 });
+    expect(built.plan.find).toEqual(['grok heavy', 'Gemini Ultra']);
+    expect(built.plan.warnings).toContain('nope is not a group whose models can be found on Harbor Relay.');
+    // Two groups to find leave one group for tests.
+    expect(new Set(built.plan.items.map(item => item.group)).size).toBeLessThanOrEqual(1);
+    expect(built.plan.items.some(item => item.group === 'grok heavy')).toBe(false);
+    expect(built.ops[0]).toMatchObject({ kind: 'provider.createKey', providerGroup: 'grok heavy' });
+    // An ask is a GET, hashed as one.
+    const ask = built.ops.find(op => op.kind === 'provider.sendTests' && op.mode === 'models');
+    expect(ask).toMatchObject({ requests: [] });
+    expect(probePlanInputSchema.safeParse({ items: [], find: ['grok heavy'], maxSpendUsd: 0.5 }).success).toBe(true);
+    // Nothing chosen at all is blocked, with words.
+    expect(planProbeRun(context, { items: [], maxSpendUsd: 0.5 }).plan.blocked).toBe('Choose at least one model to test.');
+  });
+
+  it('keeps a group name that ends with a space as the panel gives it, so that group is asked and tested like any other (panshiapi, 9 Dec 2026)', async () => {
+    const w = await seeded();
+    const kind = w.service.demo!.kindFor('harbor-relay', 'sub2api');
+    if (kind.platform !== 'sub2api') throw new Error('Harbor Relay is a Sub2API sample panel');
+    const spaced = '官逆 0注入 现签 可蒸馏 ';
+    w.service.demo!.register('harbor-relay', { ...kind, fixture: { ...kind.fixture, groups: [...kind.fixture.groups, { id: 23, name: spaced, description: 'Ends with a space.', platform: 'anthropic', rate: 0.8, models: ['claude-sonnet-5-5'] }] } });
+    await runSync(w.service, new FixtureTransport(() => 0, w.service.demo!), 'harbor-relay', w.clock.now);
+    // The request rules keep the space; a blank name is still refused.
+    const input = probePlanInputSchema.parse({ items: [{ group: spaced, model: 'claude-sonnet-5-5' }], find: [spaced], maxSpendUsd: 0.5 });
+    expect([input.items[0]!.group, input.find![0]]).toEqual([spaced, spaced]);
+    expect(probePlanInputSchema.safeParse({ items: [], find: ['  '], maxSpendUsd: 0.5 }).success).toBe(false);
+    const { built, result } = await test(w, 'price_test', 'harbor-relay', probePlanInputSchema.parse({ items: [], find: [spaced], maxSpendUsd: 0.5 }));
+    expect(built.plan.warnings.filter(warning => warning.includes('not a group'))).toEqual([]);
+    expect(built.plan.find).toEqual([spaced]);
+    expect((result as unknown as ProbeResult).found).toEqual([{ group: spaced, ok: true, models: ['claude-sonnet-5-5'], message: 'Found 1 model' }]);
+    // Its model is then offered and planned in that group, not skipped.
+    const context = await w.service.testContext('harbor-relay', w.clock.now);
+    const plan = planProbeRun(context, probePlanInputSchema.parse({ items: [{ group: spaced, model: 'claude-sonnet-5-5' }], maxSpendUsd: 0.5 })).plan;
+    expect([plan.items.map(item => item.group), plan.skipped]).toEqual([[spaced], []]);
+  });
+
+  it('uses the panel’s own list once a sync reads one for the group, and keeps what was found while asks fail', async () => {
+    const { w, kind, groups } = await unlisted();
+    await test(w, 'price_test', 'harbor-relay', { items: [], find: ['grok heavy'], maxSpendUsd: 0.5 });
+    expect((await w.service.detail('harbor-relay')).prices.filter(price => price.group === 'grok heavy').map(price => price.model)).toEqual(['grok-4.7', 'grok-4.7-build-fast']);
+    // The provider adds the group to its model plaza with one model: that list counts, the found ones no longer.
+    const fixture = kind.fixture;
+    w.service.demo!.register('harbor-relay', { ...kind, fixture: { ...fixture, groups: [...fixture.groups, ...groups], plaza: [...fixture.plaza ?? [], { groupId: 21, models: [{ name: 'grok-4.7', base: { input: 3, output: 15 } }] }] } });
+    await runSync(w.service, new FixtureTransport(() => 0, w.service.demo!), 'harbor-relay', w.clock.now);
+    expect((await w.service.detail('harbor-relay')).prices.filter(price => price.group === 'grok heavy').map(price => [price.model, price.source])).toEqual([['grok-4.7', 'pricing_api']]);
+    expect((await w.service.probePlan('harbor-relay')).findable?.some(group => group.group === 'grok heavy')).toBe(false);
+  });
+});
+
+describe('the daily model discovery (9 Dec 2026)', () => {
+  /** Harbor Relay as a Sub2API panel with ten groups its model plaza leaves out, and the real change service and executor over it. */
+  async function daily() {
+    const w = await seeded();
+    const kind = w.service.demo!.kindFor('harbor-relay', 'sub2api');
+    if (kind.platform !== 'sub2api') throw new Error('Harbor Relay is a Sub2API sample panel');
+    const groups: Sub2ApiFixture['groups'] = Array.from({ length: 10 }, (_, index) => ({ id: 40 + index, name: `hidden-${index}`, description: 'Not in the model plaza.', platform: 'anthropic', rate: 1, models: [`claude-hidden-${index}`] }));
+    w.service.demo!.register('harbor-relay', { ...kind, fixture: { ...kind.fixture, groups: [...kind.fixture.groups, ...groups] } });
+    await runSync(w.service, new FixtureTransport(() => 0, w.service.demo!), 'harbor-relay', w.clock.now);
+    const store = w.service.store as MemoryUpstreamStore;
+    const executor = createExecutor({ store, handlers: w.handlers as unknown as HandlerRegistry, keys: w.keys as KeyBox, now: () => w.clock.now, wait: async ms => { w.clock.now += ms; } });
+    const changes = createChangeService({ store, executor, settings: { mode: 'live', writes: true, writeAllow: [] }, providers: () => store.listProviders(), now: () => w.clock.now, tests: w.service.testHooks() });
+    const scope = dailyFindScope({ markStale: () => undefined } as unknown as OwnService, id => w.service.panelWire(id));
+    return { w, store, changes, scope };
+  }
+
+  it('asks every group it can, 8 a run, each run a logged change by "Daily model discovery" that pays nothing and deletes its keys', async () => {
+    const { w, store, changes, scope } = await daily();
+    const askable = ((await w.service.probePlan('harbor-relay')).findable ?? []).filter(group => !group.skip).map(group => group.group);
+    expect(askable.length).toBeGreaterThanOrEqual(10);
+    const started = w.clock.now;
+    expect(await findModelsDaily({ service: w.service, changes, scope, now: () => w.clock.now }, 'harbor-relay')).toBe('ok');
+    const runs = (await store.listChanges()).filter(change => change.title === 'Model discovery on Harbor Relay');
+    expect(runs).toHaveLength(Math.ceil(askable.length / 8));
+    for (const run of runs) {
+      expect(run).toMatchObject({ adminId: DAILY_FIND_ADMIN.adminId, adminName: 'Daily model discovery', final: 'Nothing to undo: it only asked the panel which models its groups serve.' });
+      expect(run.detail).toMatch(/^Asked \d+ groups? which models (it serves|they serve) · no paid request\.$/);
+    }
+    // No paid request, every key deleted, nothing booked against today's budget.
+    expect(sentTo(w, '/v1/messages')).toHaveLength(0);
+    expect(sentTo(w, '/v1/chat/completions')).toHaveLength(0);
+    expect(sentTo(w, '/v1/models').length).toBe(askable.length);
+    // One temporary key a group, every one deleted (a Sub2API panel keeps a deleted key, marked so).
+    const made = w.panels.keysOf('harbor-relay').filter(key => key.name.startsWith('kr-pt-'));
+    expect(made).toHaveLength(askable.length);
+    expect(made.every(key => key.deleted)).toBe(true);
+    expect(runs.every(run => run.steps.every(step => step.state === 'done'))).toBe(true);
+    expect(await bookedAt(w, 'harbor-relay')).toBe(0);
+    // Kept on the provider; the found models are its missing prices; the next search is due a day later.
+    const record = await store.getProvider('harbor-relay');
+    expect(record!.dailyFind).toMatchObject({ at: new Date(started).toISOString(), ok: true, groups: askable.length });
+    expect(record!.dailyFind!.found).toBeGreaterThanOrEqual(10);
+    const prices = (await w.service.detail('harbor-relay')).prices.filter(price => price.group.startsWith('hidden-'));
+    expect(prices.map(price => [price.model, price.source])).toEqual(Array.from({ length: 10 }, (_, index) => [`claude-hidden-${index}`, 'missing']));
+    expect((await w.service.probePlan('harbor-relay')).daily).toEqual({ last: record!.dailyFind, nextAt: new Date(started + FIND_MODELS_EVERY_MS + jitter('harbor-relay')).toISOString() });
+  });
+
+  it('keeps why it stopped, in the dashboard’s own words, so it is tried again later', async () => {
+    const { w, store, changes, scope } = await daily();
+    const busy = { testPlan: changes.testPlan, test: async () => { throw new UpstreamsError(409, 'CHANGE_RUNNING', 'Admin is applying a change. Try again when it finishes.'); } };
+    expect(await findModelsDaily({ service: w.service, changes: busy, scope, now: () => w.clock.now }, 'harbor-relay')).toBe('failed');
+    expect((await store.getProvider('harbor-relay'))!.dailyFind).toMatchObject({ ok: false, groups: 0, found: 0, message: 'Admin is applying a change. Try again when it finishes.' });
+    const odd = { testPlan: changes.testPlan, test: async () => { throw new Error('socket hang up at 10.0.0.7'); } };
+    expect(await findModelsDaily({ service: w.service, changes: odd, scope, now: () => w.clock.now }, 'harbor-relay')).toBe('failed');
+    expect((await store.getProvider('harbor-relay'))!.dailyFind!.message).toBe('It stopped on an unexpected error.');
+    // A provider with nothing to ask: kept as done, with nothing asked.
+    expect(await findModelsDaily({ service: w.service, changes, scope, now: () => w.clock.now }, 'orbit-gate')).toBe('nothing');
+    expect((await store.getProvider('orbit-gate'))!.dailyFind).toMatchObject({ ok: true, groups: 0, found: 0 });
+  });
+
+  it('never writes to your Sub2API', async () => {
+    const { scope } = await daily();
+    await expect(scope.wires().own.request('PUT', '/api/v1/admin/accounts/1', {})).rejects.toMatchObject({ code: 'UPSTREAM_WRITES_OFF' });
+  });
+});
+
+describe('how many requests a test sends each model, and why one was not sent (strova, 9 Dec 2026)', () => {
+  const short = (samples: number, needed: number): Pick<GroupModelPrice, 'billing' | 'derivation'> =>
+    ({ billing: 'token', derivation: { method: 'insufficient', samples, needed, logIds: [], note: '' } });
+
+  it('Automatic sends what the price still needs: more where it is worked out from what each request cost', () => {
+    expect(autoTestRequests({ billing: 'per_request' }, 'newapi', false)).toBe(1);
+    expect(autoTestRequests({ billing: 'token' }, 'oneapi', false)).toBe(4);
+    expect(autoTestRequests({ billing: 'token' }, 'sub2api', false)).toBe(2);
+    // A New API panel whose logs show its pricing factors: an input-heavy and an output-heavy request give both prices.
+    expect(autoTestRequests({ billing: 'token' }, 'newapi', true)).toBe(2);
+    // strova: its logs show no factors, so the price is fitted, which needs two requests more than it has prices.
+    expect(autoTestRequests({ billing: 'token' }, 'newapi', false)).toBe(4);
+    expect(autoTestRequests(short(0, 1), 'newapi', false)).toBe(4);
+    // After strova's first test: "Needs 2 more billed requests" (2 of 4), and kimi-k3's "Needs 3 more" (2 of 5).
+    expect(autoTestRequests(short(2, 4), 'newapi', false)).toBe(2);
+    expect(autoTestRequests(short(2, 5), 'newapi', false)).toBe(3);
+    // Never past MAX_REQUESTS_PER_MODEL, never fewer than two.
+    expect(autoTestRequests(short(1, 12), 'newapi', false)).toBe(MAX_REQUESTS_PER_MODEL);
+    expect(autoTestRequests(short(5, 6), 'newapi', false)).toBe(2);
+    expect(TEST_SHAPES).toHaveLength(MAX_REQUESTS_PER_MODEL);
+  });
+
+  it('a provider’s logs show how each request was priced when they carry exact factors or each part’s cost', () => {
+    const log = (extra: Partial<UsageLog>) => ({ id: 'l', at: '', group: 'g', model: 'm', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, chargedQuotaUsd: 1, ...extra }) as UsageLog;
+    expect(logsShowFactors([])).toBe(false);
+    expect(logsShowFactors([log({})])).toBe(false);
+    expect(logsShowFactors([log({}), log({ ratios: { model: 1, group: 1, completion: 4 } })])).toBe(true);
+    // One API's are rounded: not exact.
+    expect(logsShowFactors([log({ ratios: { model: 1, group: 1, completion: 4 }, ratiosRounded: true })])).toBe(false);
+    expect(logsShowFactors([log({ componentCosts: { input: 0.1, output: 0.2 }, multiplier: 1 })])).toBe(true);
+  });
+
+  it('the owner’s own count sends that many requests of each model, in the same sizes, and is part of the preview’s hash', async () => {
+    const w = await seeded();
+    const context = await w.service.testContext('orbit-gate', w.clock.now);
+    const candidate = context.candidates.find(option => option.api && option.reason === 'known')!;
+    expect(candidate.requests).toBe(1);
+    expect(candidate.allShapes).toHaveLength(MAX_REQUESTS_PER_MODEL);
+    const item = { group: candidate.group, model: candidate.model };
+    const sends = (built: ReturnType<typeof planProbeRun>) => built.ops.flatMap(op => op.kind === 'provider.sendTests' ? op.requests : []);
+    const automatic = planProbeRun(context, { items: [item], maxSpendUsd: 0.5 });
+    const three = planProbeRun(context, probePlanInputSchema.parse({ items: [item], maxSpendUsd: 0.5, requestsPerModel: 3 }));
+    expect(sends(automatic)).toHaveLength(1);
+    expect(sends(three).map(request => [request.inputTokens, request.maxTokens])).toEqual(TEST_SHAPES.slice(0, 3).map(([input, output]) => [input, output]));
+    expect(three.request).toMatchObject({ requestsPerModel: 3 });
+    expect(three.plan.hash).not.toBe(automatic.plan.hash);
+    expect(three.plan.estimateUsd).toBeGreaterThan(automatic.plan.estimateUsd);
+    expect(() => probePlanInputSchema.parse({ items: [item], maxSpendUsd: 0.5, requestsPerModel: MAX_REQUESTS_PER_MODEL + 1 })).toThrow();
+    expect(() => probePlanInputSchema.parse({ items: [item], maxSpendUsd: 0.5, requestsPerModel: 0 })).toThrow();
+  });
+
+  /** A sample provider with two models to test in one provider group (one temporary key). */
+  async function twoInOneGroup(w: World) {
+    for (const provider of await w.service.store.listProviders()) {
+      const candidates = (await w.service.testContext(provider.id, w.clock.now)).candidates.filter(candidate => candidate.api && candidate.reason === 'known');
+      for (const first of candidates) {
+        const second = candidates.find(candidate => candidate !== first && candidate.group === first.group);
+        if (second) return { id: provider.id, name: provider.name, first, second };
+      }
+    }
+    throw new Error('No sample provider with two models in one group.');
+  }
+
+  it('a model left unsent because the run’s time ran out says so, not “the run stopped before it”', async () => {
+    const w = await seeded();
+    const { id, first, second } = await twoInOneGroup(w);
+    // Each reply takes 80 s: the first model's request uses up the 75 s.
+    const slow = (wire: PanelWire): PanelWire => ({ ...wire, withKey: async input => { const reply = await wire.withKey(input); w.clock.now += 80_000; return reply; } });
+    const { result } = await test(w, 'price_test', id, { items: [first, second].map(({ group, model }) => ({ group, model })), maxSpendUsd: 0.5 }, { wire: slow });
+    const items = (result as unknown as ProbeResult).items;
+    expect(items[0]!.requests).toBe(1);
+    expect(items[1]).toMatchObject({ ok: false, requests: 0, message: 'Not sent: this run’s 75 s ran out before it (the models before it answered slowly).' });
+  });
+
+  it('“insufficient balance” from a panel whose balance is not empty says it is the panel’s own refusal; the model after it says why it was not sent', async () => {
+    const w = await seeded();
+    const { id, name, first, second } = await twoInOneGroup(w);
+    w.panels.failNext({ upstreamId: id, method: 'POST', path: /^\/v1\/(chat\/completions|messages)$/, as: 'balance_403', applied: false });
+    const { result } = await test(w, 'price_test', id, { items: [first, second].map(({ group, model }) => ({ group, model })), maxSpendUsd: 0.5 });
+    const items = (result as unknown as ProbeResult).items;
+    const balanceUsd = (await w.service.testContext(id, w.clock.now)).balanceUsd!;
+    expect(balanceUsd).toBeGreaterThan(1);
+    expect(items[0]!.message).toBe(`The panel answered: HTTP 403: Insufficient user balance. Please top up your user balance. Your balance on ${name} still showed about $${balanceUsd.toFixed(2)} after this test, so this is ${name}’s own refusal for this model, not your balance running out.`);
+    expect(items[1]).toMatchObject({ ok: false, requests: 0, message: `Not sent: the panel refused ${first.model} before it in this group (HTTP 403: Insufficient user balance. Please top up your user balance).` });
+  });
+
+  it('the balance note is said only for a balance refusal, with at least $1 left', () => {
+    expect(balanceNote('Insufficient user balance.', 13.2, 'strova')).toBe(' Your balance on strova still showed about $13.20 after this test, so this is strova’s own refusal for this model, not your balance running out.');
+    expect(balanceNote('用户额度不足', 5, 'p')).not.toBe('');
+    expect(balanceNote('Insufficient user balance.', 0.4, 'strova')).toBe('');
+    expect(balanceNote('Insufficient user balance.', null, 'strova')).toBe('');
+    expect(balanceNote('model not found', 13.2, 'strova')).toBe('');
+  });
+});
+
+describe('quick tests of one model', () => {
+  /** Settings with this many requests per quick test. */
+  const quickRequests = async (w: World, count: number) => {
+    const { revision, ...values } = await w.service.store.readSettings();
+    await w.service.store.saveSettings({ ...values, quickTestRequests: count }, revision);
+  };
+  const quick = (group: string, model: string): ModelTestRunInput => ({ group, model, maxSpendUsd: 0.5, test: 'model' });
+
+  it('sends the number of requests Settings gives, each the same long prompt marked for the cache, timed to the first token and the end', async () => {
+    const w = await seeded({ firstByteMs: () => 300, tokensPerSec: 60 });
+    await quickRequests(w, 4);
+    const built = await w.service.planTests('harbor-relay', 'speed_test', quick('default', 'claude-sonnet-5-5'), w.clock.now);
+    expect(built.title).toBe('Quick test of claude-sonnet-5-5 on Harbor Relay');
+    expect(built.plan.blocked).toBeNull();
+    const sends = built.ops.find(op => op.kind === 'provider.sendTests');
+    expect(sends?.kind === 'provider.sendTests' && sends.mode).toBe('model');
+    const requests = sends?.kind === 'provider.sendTests' ? sends.requests : [];
+    expect(requests).toHaveLength(4);
+    expect(requests.every(request => request.cached && request.stream && request.inputTokens === CACHE_PROMPT_TOKENS && request.maxTokens === QUICK_OUTPUT_TOKENS)).toBe(true);
+    // The first writes the cache, so it is estimated above the others.
+    expect(requests[0]!.estimateUsd).toBeGreaterThan(requests[1]!.estimateUsd);
+
+    const { result, steps } = await test(w, 'speed_test', 'harbor-relay', quick('default', 'claude-sonnet-5-5'));
+    expect(steps.map(step => step.state)).toEqual(['done', 'done', 'done', 'done', 'done']);
+    const reply = result as unknown as ModelTestResult;
+    expect(reply.test).toMatchObject({ group: 'default', model: 'claude-sonnet-5-5', api: 'messages', requests: 4, answered: 4, ttftMs: 300, latencyMs: 2_300, tokensPerSec: 60, outputTokens: QUICK_OUTPUT_TOKENS });
+    expect(reply.test.cache.state).toBe('hit');
+    expect(reply.test.cache.hitPct).toBeGreaterThan(99);
+    expect(reply.test.cache.writeTokens).toBeGreaterThan(4_000);
+    // One prompt for all four, marked for the cache.
+    const bodies = sentTo(w, '/v1/messages').map(request => request.body as { messages: Array<{ content: Array<{ text: string; cache_control?: unknown }> }> });
+    expect(new Set(bodies.map(body => body.messages[0]!.content[0]!.text)).size).toBe(1);
+    expect(bodies.every(body => body.messages[0]!.content[0]!.cache_control)).toBe(true);
+    // Kept as the model's newest quick test, which the provider page shows.
+    expect((await w.service.detail('harbor-relay')).modelTests).toEqual([reply.test]);
+    expect(w.panels.keysOf('harbor-relay')[0]!.deleted).toBe(true);
+  });
+
+  it('a newer quick test of the same model replaces the older one; other models keep theirs', async () => {
+    const w = await seeded();
+    await test(w, 'speed_test', 'harbor-relay', quick('default', 'claude-sonnet-5-5'));
+    await test(w, 'speed_test', 'harbor-relay', quick('default', 'claude-opus-5-5'));
+    w.clock.now += 60_000;
+    const { changeId } = await test(w, 'speed_test', 'harbor-relay', quick('default', 'claude-sonnet-5-5'));
+    const kept = (await w.service.detail('harbor-relay')).modelTests ?? [];
+    expect(kept.map(entry => entry.model)).toEqual(['claude-sonnet-5-5', 'claude-opus-5-5']);
+    expect(kept[0]!.changeId).toBe(changeId);
+  });
+
+  it('says the cache missed when the provider serves nothing from it', async () => {
+    const w = await seeded();
+    w.panels.promptCaching('harbor-relay', false);
+    const reply = (await test(w, 'speed_test', 'harbor-relay', quick('default', 'claude-sonnet-5-5'))).result as unknown as ModelTestResult;
+    expect(reply.test.answered).toBe(DEFAULT_QUICK_TEST_REQUESTS);
+    expect(reply.test.cache).toMatchObject({ state: 'miss', hitPct: 0, readTokens: 0 });
+  });
+
+  it('reads an OpenAI-style cache from the reply’s cached tokens (New API)', async () => {
+    const w = await seeded();
+    const reply = (await test(w, 'speed_test', 'lumen-api', quick('default', 'deepseek-v4-pro'))).result as unknown as ModelTestResult;
+    expect(reply.test).toMatchObject({ api: 'chat_completions', answered: 3 });
+    expect(reply.test.cache.state).toBe('hit');
+    expect(reply.test.cache.hitPct).toBeGreaterThan(99);
+    // OpenAI-style caching needs no mark: the body is a plain prompt.
+    const bodies = sentTo(w, '/v1/chat/completions').map(request => request.body as { messages: Array<{ content: unknown }> });
+    expect(bodies.every(body => typeof body.messages[0]!.content === 'string')).toBe(true);
+  });
+
+  it('cannot tell the cache on a panel that shows no cache figures, and keeps none of its rows among the prices', async () => {
+    const w = await seeded();
+    const before = (await w.service.store.readLogs('orbit-gate', 'test')).length;
+    const reply = (await test(w, 'speed_test', 'orbit-gate', quick('vip', 'deepseek-v4-pro'))).result as unknown as ModelTestResult;
+    expect(reply.test.cache.state).toBe('unknown');
+    expect(reply.test.cache.hitPct).toBeNull();
+    expect((await w.service.store.readLogs('orbit-gate', 'test')).length).toBe(before);
+  });
+
+  it('is blocked for a model the group does not offer, and warns that one request cannot test the cache', async () => {
+    const w = await seeded();
+    const context = await w.service.testHooks().context('harbor-relay', w.clock.now);
+    expect(planModelTest(context, quick('default', 'no-such-model')).plan.blocked).toBe('no-such-model is not offered in default on Harbor Relay.');
+    const one = planModelTest({ ...context, quickRequests: 1 }, quick('default', 'claude-sonnet-5-5'));
+    expect(one.plan.blocked).toBeNull();
+    expect(one.plan.warnings.some(warning => warning.startsWith('One request cannot test the cache'))).toBe(true);
+    // At most 10, whatever is stored.
+    expect(planModelTest({ ...context, quickRequests: 40 }, quick('default', 'claude-sonnet-5-5')).ops.flatMap(op => op.kind === 'provider.sendTests' ? op.requests : [])).toHaveLength(10);
+  });
+
+  it('takes its request count from Settings: 1 to 10, kept when an older page saves without it', () => {
+    expect(settingsInputSchema.shape.quickTestRequests.safeParse(0).success).toBe(false);
+    expect(settingsInputSchema.shape.quickTestRequests.safeParse(11).success).toBe(false);
+    expect(settingsInputSchema.shape.quickTestRequests.safeParse(5).success).toBe(true);
+    expect(modelTestApplyInputSchema.safeParse({ group: 'default', model: 'x', maxSpendUsd: 0.5 }).success).toBe(false);
+  });
+});
+
+describe('cache prices in a price test', () => {
+  it('adds a pair sharing one long prompt to a model whose cache price is not known, and finds it from the rows (Sub2API)', async () => {
+    const w = await seeded();
+    const plan = await w.service.probePlan('harbor-relay');
+    expect(plan.candidates.find(candidate => candidate.group === 'codex' && candidate.model === 'gpt-6-luna')?.cacheable).toBe(true);
+    // A model whose cache price is listed already is not offered one.
+    expect(plan.candidates.find(candidate => candidate.group === 'default' && candidate.model === 'claude-sonnet-5-5')?.cacheable).toBeUndefined();
+    const input = { items: [{ group: 'codex', model: 'gpt-6-luna' }], maxSpendUsd: 0.5, requestsPerModel: 2, cache: true };
+    const built = await w.service.planTests('harbor-relay', 'price_test', input, w.clock.now);
+    const sent = built.ops.flatMap(op => op.kind === 'provider.sendTests' ? op.requests : []);
+    expect(sent.map(request => Boolean(request.cached))).toEqual([false, false, true, true]);
+    const { result } = await test(w, 'price_test', 'harbor-relay', input);
+    const item = (result as unknown as ProbeResult).items[0]!;
+    // luna's base cache read is $0.01 per 1M, in a ×0.25 group: what the pair's rows show, in USD.
+    expect(item.cache).toMatch(/^Cache read \$0\.000\d+ per 1M tokens$/);
+    // Without the tick, no pair.
+    const plain = await w.service.planTests('harbor-relay', 'price_test', { ...input, cache: false }, w.clock.now);
+    expect(plain.ops.flatMap(op => op.kind === 'provider.sendTests' ? op.requests : []).some(request => request.cached)).toBe(false);
+  });
+
+  it('offers no pair where the panel’s rows show only a total (One API), and says so', async () => {
+    const w = await seeded();
+    const plan = await w.service.probePlan('orbit-gate');
+    expect(plan.candidates.some(candidate => candidate.cacheable)).toBe(false);
+    const first = plan.candidates.find(candidate => !candidate.skip)!;
+    const built = await w.service.planTests('orbit-gate', 'price_test', { items: [{ group: first.group, model: first.model }], maxSpendUsd: 0.5, cache: true }, w.clock.now);
+    expect(built.plan.warnings.some(warning => warning.startsWith('None of these models has a cache price a test can find'))).toBe(true);
+  });
+});
+
+describe('cache figures and first tokens in replies', () => {
+  it('reads cached tokens from Claude, OpenAI and DeepSeek usage', () => {
+    expect(cacheTokensOf({ input_tokens: 8, cache_read_input_tokens: 4_000, cache_creation_input_tokens: 0 })).toEqual({ read: 4_000, write: 0 });
+    expect(cacheTokensOf({ prompt_tokens: 4_100, prompt_tokens_details: { cached_tokens: 3_968 } })).toEqual({ read: 3_968 });
+    expect(cacheTokensOf({ input_tokens: 4_100, input_tokens_details: { cached_tokens: 1_024 } })).toEqual({ read: 1_024 });
+    expect(cacheTokensOf({ prompt_tokens: 4_100, prompt_cache_hit_tokens: 4_032 })).toEqual({ read: 4_032 });
+    expect(cacheTokensOf({ prompt_tokens: 10 })).toEqual({});
+  });
+
+  it('a stream’s cache figures are read with its tokens', () => {
+    const claude = 'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":8,"cache_read_input_tokens":4500,"cache_creation_input_tokens":0,"output_tokens":1}}}\n\n'
+      + 'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}\n\n'
+      + 'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":120}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n';
+    expect(readStream(claude)).toMatchObject({ input: 8, output: 120, cacheRead: 4_500, cacheWrite: 0, complete: true });
+    const chat = 'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":4508,"completion_tokens":120,"prompt_tokens_details":{"cached_tokens":4480}}}\n\ndata: [DONE]\n\n';
+    expect(readStream(chat)).toMatchObject({ input: 4_508, output: 120, cacheRead: 4_480 });
+  });
+
+  it('finds the first token, not the role chunk or an empty delta', () => {
+    expect(hasFirstToken('data: {"choices":[{"delta":{"role":"assistant","content":""}}]}\n\n')).toBe(false);
+    expect(hasFirstToken('data: {"choices":[{"delta":{"content":"Hi"}}]}')).toBe(true);
+    expect(hasFirstToken('data: {"choices":[{"delta":{"reasoning_content":"Let"}}]}')).toBe(true);
+    expect(hasFirstToken('event: message_start\ndata: {"type":"message_start"}\n\n')).toBe(false);
+    expect(hasFirstToken('event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Hm"}}')).toBe(true);
+  });
+
+  it('marks a cached Claude-format prompt for the cache, and leaves an OpenAI-style one plain', () => {
+    const request = { group: 'default', model: 'm', maxTokens: 120, stream: true, estimateUsd: 0.01, inputTokens: CACHE_PROMPT_TOKENS, cached: true as const };
+    const claude = testBody({ ...request, api: 'messages' }, 'tag') as { messages: Array<{ content: Array<{ type: string; cache_control: unknown }> }> };
+    expect(claude.messages[0]!.content[0]).toMatchObject({ type: 'text', cache_control: { type: 'ephemeral' } });
+    const chat = testBody({ ...request, api: 'chat_completions' }, 'tag') as { messages: Array<{ content: unknown }> };
+    expect(typeof chat.messages[0]!.content).toBe('string');
+  });
+
+  it('keeps a test row among the prices only where it shows each part’s cost', () => {
+    const row = { id: 'r', upstreamId: 'u', at: '', group: 'g', model: 'm', inputTokens: 8, outputTokens: 120, cacheReadTokens: 4_500, cacheWriteTokens: 0, chargedQuotaUsd: 0.01 } as UsageLog;
+    expect(showsParts(row)).toBe(false);
+    expect(showsParts({ ...row, ratios: { group: 1, model: 2 } })).toBe(true);
+    expect(showsParts({ ...row, ratios: { group: 1, model: 2 }, ratiosRounded: true })).toBe(false);
   });
 });

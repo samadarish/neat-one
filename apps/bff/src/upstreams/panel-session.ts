@@ -125,7 +125,7 @@ function failureOf(error: unknown, failure: unknown): PanelSessionError {
 }
 
 /** The account an `auth/me` reply names: its email, else its username, else its user ID. */
-function accountOf(data: unknown): { account: string } {
+export function accountOf(data: unknown): { account: string } {
   const user = record(data);
   const email = text(user.email).trim();
   if (email.includes('@') && email.length <= 254) return { account: email };

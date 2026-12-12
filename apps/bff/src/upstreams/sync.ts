@@ -117,7 +117,8 @@ async function settleTests(context: UpstreamContext, id: string, now: number): P
  * A sign-in handed over from the browser (`browser_session`) is used through
  * the provider's session handle (browser-session.ts), which renews it and
  * marks the provider `needs_connect` when the panel ends it. A provider that
- * needs Connect is not read at all: the sync records why and stops.
+ * needs Connect is not read at all: the sync records why and stops. One kept
+ * in the owner's Chrome is read through it (relay.ts BrowserRelay).
  */
 export async function runSync(context: UpstreamContext, transport: UpstreamTransport, id: string, now: number): Promise<void> {
   const started = performance.now();
@@ -149,7 +150,8 @@ export async function runSync(context: UpstreamContext, transport: UpstreamTrans
         const sealed = await sealAgain(context, id, sign, renewed);
         if (sealed) Object.assign(sign, { sealed, auth: renewed, reseal: false });
       },
-      ...(browser ? { session: context.sessions.handle(record) } : {}),
+      ...(record.auth.method !== 'browser_session' ? {}
+        : record.auth.keptIn === 'chrome' ? { relay: context.relay.panel(context, record) } : { session: context.sessions.handle(record) }),
     }, adapter, now, options);
     const normalized = adapter.normalize(payloads, record.id);
     // The dashboard's own test requests are test rows, not the provider's traffic.

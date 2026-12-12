@@ -1,6 +1,6 @@
-import type { AccountKey, AccountKeyInput, ChangeEffect, ChangePlan, ChangeRequest, ChangeStep, CompareReport, CompareView, DashboardSettings, ErrorReport, HealthReport, HealthWindow, MarginReport, OwnAccount, OwnBackground, OwnPlatform, PriceChange, PriceComponents, ProviderKey, ProviderVerdict, RoutingInput, Runway, UsageLog } from '@kineticrouter/portal-contract/upstreams';
+import type { AccountKey, AccountKeyInput, ChangeEffect, ChangePlan, ChangeRequest, ChangeStep, CompareReport, CompareView, DashboardSettings, ErrorReport, HealthReport, HealthWindow, MarginReport, OwnAccount, OwnBackground, OwnPlatform, Platform, PriceChange, PriceComponents, ProviderKey, ProviderVerdict, RoutingInput, Runway, UsageLog } from '@kineticrouter/portal-contract/upstreams';
 import type { OwnReadNote } from '@kineticrouter/portal-contract/upstreams';
-import { healthReport, errorReport, compareReport, compareView, compareKey, matchCatalogModel, revenuePerCredit, scalePrices, joinKey, marginReport, normalizeOwn, ownEndpoints, ownFailures, ownUsage, type OwnUsage, type OwnSnapshot, matchAccounts, routeGroup, routingFromSub2Api, type ProviderRef, runways, providerVerdicts, hostOf, originOf, trafficOf, BUCKET_MS, bucketStart, matchAccountKeys, withAccountKeys, keyLogGroups, type AccountKeyMatch, type GroupCheck, type GroupEvidence, type KeyCoverage, type KeyEvidence, type OwnAccountRaw, unknownCostOf } from '@kineticrouter/upstream-client';
+import { healthReport, errorReport, compareReport, compareView, compareKey, notInCatalogId, modelKey, matchCatalogModel, revenuePerCredit, scalePrices, joinKey, marginReport, normalizeOwn, ownEndpoints, ownFailures, ownUsage, type OwnUsage, type OwnSnapshot, matchAccounts, routeGroup, routingFromSub2Api, type ProviderRef, runways, providerVerdicts, hostOf, originOf, trafficOf, BUCKET_MS, bucketStart, matchAccountKeys, withAccountKeys, keyLogGroups, type AccountKeyMatch, type GroupCheck, type GroupEvidence, type KeyCoverage, type KeyEvidence, type OwnAccountRaw, unknownCostOf } from '@kineticrouter/upstream-client';
 import { logger } from '../logger.js';
 import { KeyedLock } from './context.js';
 import { ownAccountGroups } from './fixtures/own.js';
@@ -52,7 +52,7 @@ export type ChangeWorld = {
  * dashboard took out of accounts and has not put back, and whether set-ups
  * are switched on (UPSTREAMS_WRITE_KINDS; left out: on).
  */
-export type ChangeExtras = { allow?: AllowList; removed?: Array<{ accountId: string; model: string }>; setupAllowed?: boolean };
+export type ChangeExtras = { allow?: AllowList; removed?: Array<{ accountId: string; model: string }>; setupAllowed?: boolean; panelPlatforms?: Platform[] };
 
 /**
  * A made item of Stage 3 as the account matcher takes what was made here:
@@ -1104,15 +1104,19 @@ export class OwnService {
     return filter.model || filter.upstreamId ? work() : this.report(picture, `compare-view:${groupId ?? ''}`, now, work);
   }
 
-  /** Catalog model ID → the provider groups serving it in one of your groups now (on, or a backup), from its margins. */
+  /**
+   * Compare row ID (a catalog model ID, or the name key of a model not in the
+   * catalog: notInCatalogId) → the provider groups serving it in one of your
+   * groups now (on, or a backup), from its margins.
+   */
   private servingNow(picture: Picture, groupId: string | undefined, now: number): Map<string, Set<string>> {
     const serving = new Map<string, Set<string>>();
     const group = this.marginsAt(picture, now).groups.find(item => item.group.id === groupId);
     for (const row of group?.rows ?? []) {
-      if (!row.catalogModelId) continue;
-      const keys = serving.get(row.catalogModelId) ?? new Set<string>();
+      const id = row.catalogModelId ?? notInCatalogId(row.model);
+      const keys = serving.get(id) ?? new Set<string>();
       for (const source of row.sources) if (source.share > 0 || source.role === 'backup') keys.add(compareKey(source));
-      serving.set(row.catalogModelId, keys);
+      serving.set(id, keys);
     }
     return serving;
   }
@@ -1125,14 +1129,19 @@ export class OwnService {
     const group = own.groups.find(item => item.id === groupId) ?? own.groups[0];
     const perCredit = revenuePerCredit(settings.sell, settings.usdPerCny);
     const revenue = new Map<string, PriceComponents>();
+    // Models it sells that are not in the catalog get rows of their own, by name (9 Dec 2026).
+    const notInCatalog = new Map<string, { name: string; sell: PriceComponents }>();
     for (const price of own.prices.filter(item => item.groupId === group?.id)) {
+      if (price.billing !== 'token') continue;
       const id = matchCatalogModel(price.model, settings.mappings);
-      if (id && price.billing === 'token') revenue.set(id, scalePrices(price.credits, perCredit)!);
+      const sell = scalePrices(price.credits, perCredit)!;
+      if (id) revenue.set(id, sell);
+      else if (!notInCatalog.has(modelKey(price.model))) notInCatalog.set(modelKey(price.model), { name: price.model, sell });
     }
     return {
       ...compareReport({
         upstreams: providers.map(provider => ({ upstream: provider.upstream, prices: provider.prices, multipliers: new Map(provider.groups.map(item => [item.name, item.multiplier])) })),
-        settings, selling: group ? { id: group.id, name: group.name, multiplier: group.multiplier, revenue } : null,
+        settings, selling: group ? { id: group.id, name: group.name, multiplier: group.multiplier, revenue, notInCatalog } : null,
       }),
       readAt,
     };
@@ -1212,6 +1221,7 @@ export class OwnService {
       ...(extras.allow ? { allow: extras.allow } : {}),
       ...(extras.removed ? { removed: extras.removed } : {}),
       ...(extras.setupAllowed === false ? { setupAllowed: false } : {}),
+      ...(extras.panelPlatforms ? { panelPlatforms: extras.panelPlatforms } : {}),
       providers: picture.providers.map(({ upstream, groups }) => ({
         upstreamId: upstream.id, upstreamName: upstream.name, platform: upstream.platform, groups: groups.map(group => group.name),
         address: upstream.route.preferred,

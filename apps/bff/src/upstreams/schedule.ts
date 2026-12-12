@@ -26,6 +26,10 @@ export const ROUTES_EVERY_MS = 6 * 3_600_000;
 export const PAID_ROUTE_RESULT_KEEP_MS = 7 * 86_400_000;
 /** The clean-up (retention) runs this often. */
 export const RETENTION_EVERY_MS = 6 * 3_600_000;
+/** Each Sub2API provider's groups are asked which models they serve this often (UPSTREAMS_FIND_MODELS_DAILY; daily-find.ts). */
+export const FIND_MODELS_EVERY_MS = 24 * 3_600_000;
+/** After a daily model discovery that stopped early or could not start, the next try waits this long. */
+export const FIND_MODELS_RETRY_MS = 3 * 3_600_000;
 /** No heartbeat for this long, and the page says background work has stalled. */
 export const STALLED_AFTER_MS = 5 * 60_000;
 
@@ -84,4 +88,21 @@ export function nextRouteTestDue(record: Pick<UpstreamRecord, 'routeTests'>, url
   if (newest?.mode === 'model' && Number.isFinite(testedAt) && now - testedAt < PAID_ROUTE_RESULT_KEEP_MS) return testedAt + PAID_ROUTE_RESULT_KEEP_MS;
   if (!Number.isFinite(testedAt) || urls.some(url => !tests.some(test => test.url === url))) return now;
   return testedAt + ROUTES_EVERY_MS;
+}
+
+/**
+ * When the next daily model discovery of a provider is due (ms), or null when it
+ * has none: only Sub2API panels can be asked which models a group serves, and
+ * only once a sync has read its groups and while its sign-in works (a failing
+ * last sync waits for a good one). Never searched: now. Otherwise the last
+ * search plus FIND_MODELS_EVERY_MS (FIND_MODELS_RETRY_MS after one that
+ * stopped early) and the provider's jitter. Whether the search runs at all is
+ * the scheduler's (UpstreamsMeta.findModelsDaily, the trial list).
+ */
+export function nextDailyFindDue(record: Pick<UpstreamRecord, 'id' | 'platform' | 'credentialsRejected' | 'auth' | 'lastSync' | 'dailyFind'>, now: number): number | null {
+  if (record.platform !== 'sub2api' || syncSkipReason(record) !== null) return null;
+  if (!record.lastSync.dataFrom || record.lastSync.status === 'error') return null;
+  const last = record.dailyFind ? Date.parse(record.dailyFind.at) : Number.NaN;
+  if (!Number.isFinite(last)) return now;
+  return last + (record.dailyFind!.ok ? FIND_MODELS_EVERY_MS : FIND_MODELS_RETRY_MS) + jitter(record.id);
 }

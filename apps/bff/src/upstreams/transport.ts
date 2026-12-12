@@ -3,6 +3,7 @@ import type { PlatformAdapter } from '@kineticrouter/upstream-client';
 import { payloadsFor } from './fixtures/demo.js';
 import { DemoPanels } from './fixtures/panels.js';
 import type { PanelWire } from './ops.js';
+import type { SafeFetch } from './safe-fetch.js';
 import type { StoredAuth, UpstreamRecord } from './store.js';
 
 /** A failure reaching or signing in to a provider's panel, worded for the dashboard. */
@@ -21,7 +22,17 @@ export type TransportTarget = {
   saveAuth?(auth: StoredAuth): Promise<void>;
   /** A sign-in handed over from the browser (`browser_session`): its tokens come from here, never from `auth`. */
   session?: SessionHandle;
+  /** A sign-in kept in the owner's Chrome (relay.ts): every panel call goes through Chrome, which adds the sign-in itself. */
+  relay?: PanelRelay;
 };
+
+/** How a read reaches a panel whose sign-in is kept in Chrome (relay.ts BrowserRelay.panel). */
+export interface PanelRelay {
+  /** Stands in for the guarded fetch: the call is made by Chrome. */
+  fetch: SafeFetch;
+  /** The panel refused the sign-in kept in Chrome (`code`: its reason): the provider needs Connect again. Returns the error to report. */
+  end(code: string | undefined): Promise<TransportError>;
+}
 
 /**
  * The server's own token pair for a sign-in handed over from the browser
@@ -82,7 +93,7 @@ export class FixtureTransport implements UpstreamTransport {
     const delay = this.latencyMs();
     if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
     if (/(^|\.)(fail|offline)\./.test(new URL(record.baseUrl).hostname)) throw new TransportError('UNREACHABLE', 'The panel did not answer. Check the address and try again.');
-    if (auth.method === 'browser_session') throw new TransportError('UNEXPECTED_REPLY', 'Demo mode signs in to no panel: Connect works in live mode only.');
+    if (auth.method === 'browser_session' || auth.method === 'browser_relay') throw new TransportError('UNEXPECTED_REPLY', 'Demo mode signs in to no panel: Connect works in live mode only.');
     if (record.credentialsRejected) {
       throw new TransportError('AUTH_REJECTED', auth.method === 'password'
         ? 'Sign-in rejected: check the sign-in name and password.'

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Info, Lock } from 'lucide-react';
+import { ExternalLink, Info, Lock } from 'lucide-react';
 import { UpstreamIconById } from './UpstreamIcon';
 import { reportNotes } from '../lib/upstreams';
 import { dateTime, relative } from '../lib/format';
@@ -35,6 +35,26 @@ export function Fact({ label, value, helper, action, title, wide = false }: { la
 }
 
 /** Filters and view options above a table, inside its card. `end` items sit on the right. */
+/** An address as a link that opens in a new tab: http and https only (anything else is shown as text). */
+export function openHref(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try { const parsed = new URL(url); return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : null; } catch { return null; }
+}
+
+/**
+ * A provider's address (panel, website, API address) that opens in a new tab
+ * (asked for on 12 Dec 2026), with a small arrow saying so. The click stays
+ * out of the card or row it sits in; `noopener` keeps the panel's page from
+ * reaching back into the console.
+ */
+export function OpenLink({ url, children }: { url: string | null | undefined; children?: ReactNode }) {
+  const href = openHref(url);
+  if (!href) return <>{children ?? url}</>;
+  return <a className="pd-open-link" href={href} target="_blank" rel="noopener noreferrer" title={`Open ${href} in a new tab`} onClick={event => event.stopPropagation()}>
+    {children ?? url}<ExternalLink size={12} aria-hidden="true" />
+  </a>;
+}
+
 export function Toolbar({ children, end }: { children: ReactNode; end?: ReactNode }) {
   return <div className="pd-toolbar"><div className="pd-toolbar-main">{children}</div>{end && <div className="pd-toolbar-end">{end}</div>}</div>;
 }

@@ -2,9 +2,10 @@ import { hostname } from 'node:os';
 import { logStorageFailure, logger } from '../logger.js';
 import { isKeyRefusal, type BackgroundOutcome, type BackgroundReader } from './background-reader.js';
 import { KEEP_AFTER_EXPIRY_MS } from './connect.js';
+import type { DailyFindOutcome } from './daily-find.js';
 import { UpstreamsError } from './errors.js';
 import { PRICE_CHANGES_KEEP_MS } from './price-history.js';
-import { OWN_EVERY_MS, OWN_REFUSED_RETRY_MS, RETENTION_EVERY_MS, nextRouteTestDue, nextSyncDue } from './schedule.js';
+import { OWN_EVERY_MS, OWN_REFUSED_RETRY_MS, RETENTION_EVERY_MS, nextDailyFindDue, nextRouteTestDue, nextSyncDue } from './schedule.js';
 import type { UpstreamService } from './service.js';
 import { emptyBackgroundStatus, type BackgroundStatus, type RunnerLease, type UpstreamRecord, type UpstreamStore } from './store.js';
 
@@ -18,8 +19,12 @@ import { emptyBackgroundStatus, type BackgroundStatus, type RunnerLease, type Up
  *   Each job has its own flag, so a slow one never holds up another.
  * - Only what is due runs: due times come from what is stored (schedule.ts),
  *   so every BFF agrees and a restart keeps them.
- * - Never: a paid test, a key made, a sign-in tested, a change, a write to
- *   your Sub2API, or a provider lock held across providers.
+ * - Never: a paid test, a sign-in tested, a write to your Sub2API, or a
+ *   provider lock held across providers. One exception makes keys: the daily
+ *   model discovery (daily-find.ts, asked for on 9 Dec 2026), only when it is
+ *   given (`findModels`: background and changes on), one provider at a time,
+ *   each run a logged change whose temporary keys ask `GET /v1/models` and
+ *   are deleted straight after.
  * - Logs carry only allowlisted fields (job, upstreamId, outcome, status,
  *   errorCode, durationMs, counts): never a provider's message, a URL, a
  *   header or an error object. Storage failures go through logStorageFailure.
@@ -38,6 +43,8 @@ export const TICK_EVERY_MS = 60_000;
 export const SYNCS_IN_FLIGHT = 2;
 /** Quick address tests at once. They skip the transport's slots, so this is their only cap. */
 export const ROUTE_TESTS_IN_FLIGHT = 1;
+/** Daily model discoveries at once: each takes the dashboard's one write lock while its runs are sent. */
+export const FINDS_IN_FLIGHT = 1;
 /** `stop()` waits at most this long for jobs in flight. */
 export const STOP_WAIT_MS = 5_000;
 /** The clean-up first runs this long after this BFF became the runner (and not before RETENTION_EVERY_MS after the last one). */
@@ -71,6 +78,11 @@ export type SchedulerDeps = {
   store: UpstreamStore;
   /** The background reader of your Sub2API, given the stop signal. Left out (no admin key): that job is off. */
   reader?: (signal: AbortSignal) => BackgroundReader;
+  /**
+   * The daily model discovery (daily-find.ts): which providers it may search (the trial list), and one search.
+   * Left out (changes off, UPSTREAMS_FIND_MODELS_DAILY off, …): it does not run.
+   */
+  findModels?: { allowed(record: UpstreamRecord): boolean; run(id: string): Promise<DailyFindOutcome> };
   now(): number;
   timers?: SchedulerTimers;
   log?: SchedulerLog;
@@ -83,13 +95,13 @@ export type Scheduler = {
   stop(): Promise<void>;
 };
 
-type Job = 'sync' | 'own' | 'routes' | 'retention' | 'runner';
+type Job = 'sync' | 'own' | 'routes' | 'retention' | 'runner' | 'find';
 type OwnStatus = BackgroundStatus['own'];
-type Counts = { synced: number; failed: number; skipped: number; routesTested: number; pruned: number };
+type Counts = { synced: number; failed: number; skipped: number; routesTested: number; pruned: number; modelSearches: number };
 
 const iso = (time: number) => new Date(time).toISOString();
 const utcDay = (time: number) => iso(time).slice(0, 10);
-const zero = (): Counts => ({ synced: 0, failed: 0, skipped: 0, routesTested: 0, pruned: 0 });
+const zero = (): Counts => ({ synced: 0, failed: 0, skipped: 0, routesTested: 0, pruned: 0, modelSearches: 0 });
 const isNotFound = (error: unknown) => error instanceof UpstreamsError && error.status === 404;
 const isStorage = (error: unknown) => error instanceof UpstreamsError && error.status === 503;
 
@@ -258,6 +270,23 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     },
   });
 
+  // The daily model discovery, one provider at a time, when given.
+  const findModels = deps.findModels;
+  const finds = findModels && createPump({
+    limit: FINDS_IN_FLIGHT, store, now: deps.now, may, track, failed: storage,
+    due: (record, now) => findModels.allowed(record) ? nextDailyFindDue(record, now) : null,
+    run: async id => {
+      const at = deps.now();
+      try {
+        const outcome = await findModels.run(id);
+        if (outcome !== 'nothing') counts.modelSearches++;
+        log.debug({ job: 'find', upstreamId: id, outcome, durationMs: deps.now() - at }, 'Daily model discovery');
+      } catch (error) {
+        jobFailed('find', id, error);
+      }
+    },
+  });
+
   /** Saves part of the status row, only while this BFF is the runner. */
   async function save(patch: Partial<BackgroundStatus>): Promise<void> {
     if (!lease) return;
@@ -368,6 +397,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       if (reader && !ownRunning && now + DUE_SLACK_MS >= ownNextAt) track(ownJob());
       syncs.tick();
       routes.tick();
+      finds?.tick();
       const retentionDue = Math.max(runnerSince + FIRST_RETENTION_AFTER_MS, lastRetentionAt === null ? 0 : lastRetentionAt + RETENTION_EVERY_MS);
       if (!retentionRunning && now + DUE_SLACK_MS >= retentionDue) track(retentionJob());
     } catch (error) {
@@ -387,7 +417,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       every = timers.setInterval(runTick, TICK_EVERY_MS);
       unref(first);
       unref(every);
-      log.info({ job: 'runner', syncs: true, own: Boolean(reader) }, 'Background work started');
+      log.info({ job: 'runner', syncs: true, own: Boolean(reader), ...(findModels ? { findModels: true } : {}) }, 'Background work started');
     },
     stop() {
       stopped ??= (async () => {

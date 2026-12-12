@@ -14,6 +14,7 @@ import { HealthBadge, ms, pct } from './HealthTable';
 import { useChangeFlow } from '../lib/changes';
 import { listText, useChangeOff, useDashboardMode, useHealth, useUpstreams } from '../lib/upstreams';
 import { multiplier, notServedText, usd } from '../lib/format';
+import { SendProgress } from './SendProgress';
 
 const keyOf = (option: Pick<ServeOption, 'upstreamId' | 'group'>) => `${option.upstreamId}\u0000${option.group}`;
 
@@ -48,10 +49,20 @@ export function ModelRoutingModal({ group, row, onClose, onNotice }: { group?: M
   const [followUp, setFollowUp] = useState<FollowUp>();
   const open = Boolean(group && row);
 
-  /** What serves the model today, as a starting point: flip only what should change. */
-  const today = (model: MarginRow) => new Map<string, ProviderRole>(model.sources
-    .filter(source => (source.share > 0 || source.role === 'backup') && model.options.some(option => keyOf(option) === keyOf(source)))
-    .map(source => [keyOf(source), source.role]));
+  /**
+   * What serves the model today, as a starting point: flip only what should
+   * change. While Sub2API decides, that is every provider group where an
+   * account of yours in this group can take the model (`account: 'yes'`),
+   * also one with no requests for it yet: shares count past traffic only, and
+   * starting such a group as Off would make Save take the model out of its
+   * account's list (strova, 9 Dec 2026).
+   */
+  const today = (model: MarginRow) => new Map<string, ProviderRole>([
+    ...model.sources
+      .filter(source => (source.share > 0 || source.role === 'backup') && model.options.some(option => keyOf(option) === keyOf(source)))
+      .map(source => [keyOf(source), source.role] as const),
+    ...(model.routingMode === 'auto' ? model.options.filter(option => option.account === 'yes').map(option => [keyOf(option), 'on'] as const) : []),
+  ]);
 
   const request = useMemo<ChangeRequest | null>(() => {
     if (!group || !row) return null;
@@ -119,7 +130,8 @@ export function ModelRoutingModal({ group, row, onClose, onNotice }: { group?: M
 
   return <Modal open wide title={`${row.model} in ${group.group.name}`} description={`Which providers serve this model in your ${group.group.name} group (${multiplier(group.group.multiplier)}).`} onClose={onClose} dismissDisabled={busy}
     footer={flow.outcome ? <button className="button button-secondary" onClick={onClose}>Close</button> : <>
-      {row.routingMode === 'model' && <button className="button button-secondary pd-footer-start" onClick={() => setMode('auto')} disabled={busy || mode === 'auto'}><RotateCcw size={14} /> Let Sub2API decide</button>}
+      <SendProgress tracking={flow.tracked} />
+      {row.routingMode === 'model' && !busy && <button className="button button-secondary pd-footer-start" onClick={() => setMode('auto')} disabled={busy || mode === 'auto'}><RotateCcw size={14} /> Let Sub2API decide</button>}
       <button className="button button-secondary" onClick={onClose} disabled={busy}>Cancel</button>
       <button className="button button-primary" onClick={flow.apply} disabled={!flow.ready || Boolean(off) || Boolean(untickedAdd)} title={off ?? untickedAdd}>{busy ? 'Saving…' : 'Save'}</button>
     </>}>

@@ -1,7 +1,7 @@
 import { Pencil, PlugZap } from 'lucide-react';
 import type { Upstream } from '@kineticrouter/portal-contract/upstreams';
 import { Fact } from './Layout';
-import { CONNECT_LIVE_ONLY, browserSignInDetail, browserSignInText, connectLabel, connectProblem } from '../lib/connect';
+import { CONNECT_LIVE_ONLY, browserSignInDetail, browserSignInText, chromeState, connectLabel, connectProblem, keptInChrome } from '../lib/connect';
 import { useDashboardMode } from '../lib/upstreams';
 import { dateTime } from '../lib/format';
 
@@ -24,7 +24,13 @@ export function SignInFact({ upstream, onEdit, onConnect }: { upstream: Upstream
       const problem = connectProblem(auth);
       return <Fact label="Sign-in" action={connect} value={<span className="pd-text-danger">{problem.title}</span>} helper={problem.reason} />;
     }
-    return <Fact label="Sign-in" action={connect} value="Browser sign-in" title={auth.connectedAt ? `Connected ${dateTime(auth.connectedAt)}` : undefined}
+    const chrome = chromeState(auth);
+    if (chrome) {
+      return <Fact label="Sign-in" action={connect} value="Kept in Chrome"
+        title={chrome.online ? 'The panel is read through your Chrome while it is open.' : 'Syncs and tests of this provider wait until Chrome checks in again: open Chrome with the kineticRouter Connect extension.'}
+        helper={<>{browserSignInDetail(auth) && <>{browserSignInDetail(auth)} · </>}<span className={chrome.online ? undefined : 'pd-text-warning'}>{chrome.text}</span></>} />;
+    }
+    return <Fact label="Sign-in" action={connect} value={keptInChrome(auth) ? 'Kept in Chrome' : 'Browser sign-in'} title={auth.connectedAt ? `Connected ${dateTime(auth.connectedAt)}` : undefined}
       helper={browserSignInDetail(auth) || 'Connected'} />;
   }
   const edit = <button className="pd-fact-edit" onClick={onEdit}><Pencil size={12} /> Change</button>;
@@ -41,7 +47,8 @@ export function SignInLine({ upstream }: { upstream: Upstream }) {
       return <small className="pd-block pd-clip pd-text-danger" title={problem.reason}>{problem.title}</small>;
     }
     const text = browserSignInText(auth);
-    return <small className="pd-muted pd-block pd-clip" title={text}>{text}</small>;
+    const offline = chromeState(auth)?.online === false;
+    return <small className={`pd-block pd-clip ${offline ? 'pd-text-warning' : 'pd-muted'}`} title={text}>{text}</small>;
   }
   return <small className="pd-muted pd-block pd-clip" title={auth.method === 'password' ? auth.login : undefined}>{auth.method === 'password' ? auth.login : `Token ${auth.tokenHint}`}</small>;
 }

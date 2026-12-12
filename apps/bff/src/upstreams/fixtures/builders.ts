@@ -94,10 +94,26 @@ export function newApiPayloads(fixture: NewApiFixture, now: number, stateAt: (at
 export type Sub2ApiFixture = {
   seed: string;
   balance: number;
-  groups: Array<{ id: number; name: string; description: string; platform: string; rate: number; personal?: number; peak?: { start: string; end: string; multiplier: number } }>;
-  /** Null when the model plaza is switched off (the panel answers 404). */
-  plaza: null | Array<{ groupId: number; models: Array<{ name: string; base: Base; tiered?: boolean }> }>;
-  logs: Array<{ groupId: number; model: string; count: number; shape: TokenShape; cache?: boolean; base: Base }>;
+  /**
+   * `platform`: the group's type (anthropic, openai, gemini, …, composite); `claudeCodeOnly`: it takes only Claude Code clients;
+   * `models`: what `GET /v1/models` with a key in it names (left out: its model plaza entry's models, else none).
+   */
+  groups: Array<{ id: number; name: string; description: string; platform: string; rate: number; personal?: number; peak?: { start: string; end: string; multiplier: number }; claudeCodeOnly?: boolean; models?: string[] }>;
+  /**
+   * Null when the model plaza is switched off (the panel answers 404). A
+   * model's `platform` is its own type in a mixed group (left out: the
+   * group's); `billing`, a model billed per image or video (no token prices).
+   */
+  plaza: null | Array<{ groupId: number; models: Array<{ name: string; base: Base; tiered?: boolean; platform?: string; billing?: 'image' | 'video' }> }>;
+  /**
+   * `perCall`: rows of a model billed per image or video, as Sub2API writes
+   * them: no tokens, every cost part 0, `usd` (before the multiplier) as the
+   * total, and `billing_mode` set to `mode` (left out with no `mode`, as an
+   * older panel's rows).
+   */
+  logs: Array<{ groupId: number; model: string; count: number; shape: TokenShape; cache?: boolean; base: Base; perCall?: { usd: number; mode?: 'image' | 'video' } }>;
+  /** The channel list (`channels/available`), when the provider turned it on: each channel's sections, their groups by id and their models. Left out: not read. */
+  channels?: Array<{ name: string; platform: string; groupIds: number[]; models: Array<{ name: string; platform?: string; billing?: 'token' | 'image' | 'video' | 'per_request' }> }>;
 };
 
 export function sub2apiPayloads(fixture: Sub2ApiFixture, now: number, stateAt: (at: number) => Sub2ApiFixture = () => fixture): Payloads {
@@ -109,17 +125,19 @@ export function sub2apiPayloads(fixture: Sub2ApiFixture, now: number, stateAt: (
     for (const at of times(random, current.count * LOG_DENSITY, now, LOG_DAYS)) {
       const state = stateAt(at), spec = state.logs[index] ?? current;
       const multiplier = effective(state, spec.groupId);
-      const size = tokens(random, spec.shape, spec.cache ?? false);
+      const drawn = tokens(random, spec.shape, spec.cache ?? false);
+      const size = spec.perCall ? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } : drawn;
       const cost = (count: number, price = 0) => Number((count * price / 1_000_000).toFixed(10));
       const input = cost(size.input, spec.base.input), output = cost(size.output, spec.base.output);
       const cacheRead = cost(size.cacheRead, spec.base.cacheRead), cacheWrite = cost(size.cacheWrite, spec.base.cacheWrite);
-      const total = Number((input + output + cacheRead + cacheWrite).toFixed(10));
+      const total = spec.perCall ? spec.perCall.usd : Number((input + output + cacheRead + cacheWrite).toFixed(10));
+      const billingMode = spec.perCall ? spec.perCall.mode : 'token';
       items.push({
         id: id++, user_id: 311, api_key_id: 12, model: spec.model, response_model: spec.model, group_id: spec.groupId,
         input_tokens: size.input, output_tokens: size.output, cache_creation_tokens: size.cacheWrite, cache_read_tokens: size.cacheRead,
         input_cost: input, output_cost: output, cache_creation_cost: cacheWrite, cache_read_cost: cacheRead,
         total_cost: total, actual_cost: Number((total * multiplier).toFixed(10)), rate_multiplier: multiplier,
-        billing_mode: 'token', billing_type: 0, stream: true, duration_ms: Math.round(900 + random() * 30_000), first_token_ms: Math.round(250 + random() * 1500),
+        ...(billingMode ? { billing_mode: billingMode } : {}), billing_type: 0, stream: true, duration_ms: Math.round(900 + random() * 30_000), first_token_ms: Math.round(250 + random() * 1500),
         created_at: new Date(at).toISOString(),
       });
     }
@@ -133,6 +151,7 @@ export function sub2apiPayloads(fixture: Sub2ApiFixture, now: number, stateAt: (
       data: fixture.groups.map(group => ({
         id: group.id, name: group.name, description: group.description, platform: group.platform, rate_multiplier: group.rate, is_exclusive: false, status: 'active', subscription_type: 'standard',
         peak_rate_enabled: Boolean(group.peak), ...(group.peak ? { peak_start: group.peak.start, peak_end: group.peak.end, peak_rate_multiplier: group.peak.multiplier } : {}),
+        claude_code_only: group.claudeCodeOnly ?? false,
       })),
     },
     rates: { code: 0, message: 'success', data: Object.fromEntries(fixture.groups.filter(group => group.personal !== undefined).map(group => [String(group.id), group.personal])) },
@@ -146,8 +165,8 @@ export function sub2apiPayloads(fixture: Sub2ApiFixture, now: number, stateAt: (
             id: group.id, name: group.name, platform: group.platform, subscription_type: 'standard', rate_multiplier: group.rate, user_rate_multiplier: group.personal ?? null,
             peak_rate_enabled: Boolean(group.peak), is_exclusive: false, long_context_pricing_enabled: false,
             models: entry.models.map(model => ({
-              name: model.name, platform: group.platform,
-              pricing: {
+              name: model.name, platform: model.platform ?? group.platform,
+              pricing: model.billing ? { billing_mode: model.billing, input_price: null, output_price: null, cache_write_price: null, cache_read_price: null, per_request_price: null, intervals: [] } : {
                 billing_mode: 'token', input_price: perToken(model.base.input), output_price: perToken(model.base.output),
                 cache_write_price: perToken(model.base.cacheWrite), cache_write_1h_price: null, cache_read_price: perToken(model.base.cacheRead), per_request_price: null,
                 intervals: model.tiered ? [{ min_tokens: 200_000, input_price: perToken(model.base.input * 2), output_price: perToken(model.base.output * 1.5) }] : [],
@@ -159,6 +178,19 @@ export function sub2apiPayloads(fixture: Sub2ApiFixture, now: number, stateAt: (
       },
     },
     usage: { code: 0, message: 'success', data: { items, total: items.length, page: 1, page_size: 500, pages: 1 } },
+    ...(fixture.channels ? {
+      channels: {
+        code: 0, message: 'success',
+        data: fixture.channels.map(channel => ({
+          name: channel.name, description: '',
+          platforms: [{
+            platform: channel.platform,
+            groups: channel.groupIds.map(id => fixture.groups.find(group => group.id === id)!).map(group => ({ id: group.id, name: group.name, platform: group.platform, subscription_type: 'standard', rate_multiplier: group.rate, is_exclusive: false })),
+            supported_models: channel.models.map(model => ({ name: model.name, platform: model.platform ?? channel.platform, pricing: { billing_mode: model.billing ?? 'token', input_price: null, output_price: null, intervals: [] } })),
+          }],
+        })),
+      },
+    } : {}),
   };
 }
 

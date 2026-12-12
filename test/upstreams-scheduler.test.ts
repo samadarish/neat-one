@@ -400,6 +400,51 @@ describe('quick address tests', () => {
   });
 });
 
+describe('the daily model discovery (9 Dec 2026)', () => {
+  it('searches one provider at a time when due, only those it may, and nothing without the switch', async () => {
+    const store = new MemoryUpstreamStore();
+    await store.saveProvider(record('fresh', { lastSync: synced(T) }));
+    await store.saveProvider(record('retry', { lastSync: synced(T), dailyFind: { at: iso(T - 4 * HOUR), ok: false, groups: 0, found: 0, message: 'Busy.' } }));
+    await store.saveProvider(record('done', { lastSync: synced(T), dailyFind: { at: iso(T - 2 * HOUR), ok: true, groups: 2, found: 2 } }));
+    await store.saveProvider(record('new-api', { platform: 'newapi', lastSync: synced(T) }));
+    await store.saveProvider(record('refused', { lastSync: synced(T), credentialsRejected: true }));
+    await store.saveProvider(record('off-trial', { lastSync: synced(T) }));
+    const fake = fakeService(store);
+    const searched: string[] = [];
+    let running = 0, most = 0;
+    const run = vi.fn(async (id: string) => {
+      searched.push(id);
+      running++;
+      most = Math.max(most, running);
+      await new Promise(resolve => setTimeout(resolve, 1_000));
+      running--;
+      await fake.patch(id, () => ({ dailyFind: { at: iso(Date.now()), ok: true, groups: 1, found: 1 } }));
+      return 'ok' as const;
+    });
+    scheduler({ service: fake.service, store, now: Date.now, log: recordingLog().log, findModels: { allowed: item => item.id !== 'off-trial', run } }).start();
+    await pass(FIRST_TICK_MS + 10_000);
+    // In order of due time: the one that stopped early 4 hours ago (due an hour ago), then the one never searched.
+    expect(searched).toEqual(['retry', 'fresh']);
+    expect(most).toBe(1);
+    await pass(23 * HOUR);
+    expect(searched).toEqual(['retry', 'fresh', 'done']);
+    await pass(2 * HOUR);
+    // A day after their searches (in the order of their jitter).
+    expect(searched.slice(0, 3)).toEqual(['retry', 'fresh', 'done']);
+    expect(searched.slice(3).sort()).toEqual(['fresh', 'retry']);
+    for (const id of ['new-api', 'refused', 'off-trial']) expect(searched).not.toContain(id);
+
+    // Without the switch (changes off, UPSTREAMS_FIND_MODELS_DAILY off): no search at all.
+    const other = new MemoryUpstreamStore();
+    await other.saveProvider(record('fresh', { lastSync: synced(Date.now()) }));
+    const plain = fakeService(other);
+    scheduler({ service: plain.service, store: other, now: Date.now, log: recordingLog().log }).start();
+    await pass(FIRST_TICK_MS + 10 * MINUTE);
+    expect(plain.calls.sync.length + plain.calls.routes.length).toBeGreaterThan(0);
+    expect(run).toHaveBeenCalledTimes(5);
+  });
+});
+
 describe('re-entrancy', () => {
   it('skips the read of your Sub2API while a slow one runs, and a slow clean-up does not delay it', async () => {
     const store = new MemoryUpstreamStore();

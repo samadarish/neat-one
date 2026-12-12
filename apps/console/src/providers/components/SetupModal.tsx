@@ -13,6 +13,7 @@ import type { Notify } from './Toast';
 import { useChangeFlow } from '../lib/changes';
 import { useChangeOff, useDashboardMode, useMargins, useUpstreams } from '../lib/upstreams';
 import { multiplier, notServedText, usd } from '../lib/format';
+import { SendProgress } from './SendProgress';
 
 export type SetupPreset = { upstreamId: string; upstreamName: string; group?: string; groupId?: string; models?: string[] };
 
@@ -107,6 +108,7 @@ export function SetupModal({ preset, onClose, onNotice }: { preset?: SetupPreset
 
   return <Modal open wide title={`Use ${preset.upstreamName} in your groups`} description="The dashboard makes a key on the provider, adds an account for it on your Sub2API and puts it in your group. Check the steps, then apply." onClose={onClose} dismissDisabled={busy}
     footer={flow.outcome ? <button className="button button-secondary" onClick={onClose}>Close</button> : <>
+      <SendProgress tracking={flow.tracked} />
       <button className="button button-secondary" onClick={onClose} disabled={busy}>Cancel</button>
       <button className="button button-primary" onClick={flow.apply} disabled={!flow.ready || Boolean(off)} title={off}><PlugZap size={15} /> {busy ? 'Setting up…' : 'Set up'}</button>
     </>}>

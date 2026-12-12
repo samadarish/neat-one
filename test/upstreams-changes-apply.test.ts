@@ -358,3 +358,72 @@ describe('Stage 3 changes: apply, log and undo through the executor', () => {
     await expect(off.gateProviders(['lumen-api'])).rejects.toMatchObject({ code: 'UPSTREAM_WRITE_PLATFORM_OFF' });
   });
 });
+
+describe('deleting accounts that serve nothing, applied', () => {
+  const now = Date.UTC(2026, 10, 30, 18);
+  const SONNET = 'claude-sonnet-5-5';
+  /** Lumen set up in claude-max for Sonnet alone: an account and a key made here. */
+  async function lumenSetUp(options: Parameters<typeof changesWorld>[1] = {}) {
+    const w = await changesWorld(now, options);
+    const groupId = (await w.group('claude-max')).group.id;
+    const setup = await w.apply({ kind: 'setup', upstreamId: 'lumen-api', group: 'svip', groupId, models: [SONNET], start: 'shared' });
+    expect(setup.state).toBe('applied');
+    const made = (await w.platform()).accounts.find(account => account.name.startsWith('lumen-api-svip-claude-max-'))!;
+    expect(made.madeHere).toBeDefined();
+    return { w, groupId, setup, made };
+  }
+
+  it('deletes the account and the key it made when its last model is switched off; undo puts back only the rest', async () => {
+    const { w, groupId, setup, made } = await lumenSetUp();
+    const off: ChangeRequest = { kind: 'model_routing', groupId, model: SONNET, sources: [{ upstreamId: 'harbor-relay', group: 'claude-pro', role: 'on' }] };
+    const preview = await w.changes.plan(w.scope, off);
+    expect(preview.steps.map(step => step.text).slice(-3)).toEqual([`Pause ${made.name}: ${SONNET} is the last model it serves, so it is deleted`, `Delete the account ${made.name}`, `Delete the key ${made.madeHere!.keyName}, made here for ${made.name}`]);
+    expect(preview.warnings.join(' ')).toMatch(/A delete cannot be undone/);
+
+    const change = await w.apply(off);
+    expect(change.state).toBe('applied');
+    expect(w.fake.account(made.id)).toBeUndefined();
+    expect((await w.platform()).accounts.some(account => account.id === made.id)).toBe(false);
+    // Lumen's panel no longer lists the key, so nothing made by the set-up is kept any more.
+    expect((await w.store.listMadeItems()).filter(item => item.changeId === setup.id).map(item => item.state)).toEqual(['removed']);
+    expect(change.upstreamIds).toEqual(expect.arrayContaining(['harbor-relay', 'lumen-api']));
+    expect((await w.row('claude-max', SONNET)).sources.map(source => `${source.upstreamId}:${source.role}`)).toEqual(['harbor-relay:on']);
+
+    // The rest can be undone: the routing goes back; the account stays deleted, and the undo says so.
+    expect(change.undo.possible).toBe(true);
+    const undo = await w.changes.undoPlan(w.scope, change.id);
+    expect(undo.warnings).toEqual(expect.arrayContaining([`${made.name} was deleted, and a delete cannot be undone.`]));
+    expect(undo.steps.map(step => step.call)).toEqual([`PUT /api/v1/admin/groups/${groupId}`]);
+    expect((await w.undo(change.id)).state).toBe('undone');
+    expect(w.fake.account(made.id)).toBeUndefined();
+  });
+
+  it('deletes paused accounts you pick with the keys made for them, as a change that cannot be undone', async () => {
+    const { w, made } = await lumenSetUp();
+    // Paused, as switching off left accounts before 12 Dec 2026.
+    w.fake.editAccount(made.id, { schedulable: false });
+    await w.own.refresh(w.now(), true);
+    const change = await w.apply({ kind: 'remove_accounts', accountIds: [made.id] });
+    expect(change).toMatchObject({
+      kind: 'remove_accounts', state: 'applied', title: `Delete ${made.name}`,
+      undo: { possible: false, reason: expect.stringMatching(/^Deleted accounts and keys cannot be brought back/) }, actions: expect.objectContaining({ undo: false }),
+    });
+    expect(change.steps.map(step => [step.text, step.state])).toEqual([[`Delete the account ${made.name}`, 'done'], [`Delete the key ${made.madeHere!.keyName}, made here for ${made.name}`, 'done']]);
+    expect(w.fake.account(made.id)).toBeUndefined();
+    expect((await w.store.listMadeItems()).every(item => item.state === 'removed')).toBe(true);
+    expect((await w.changes.undoPlan(w.scope, change.id)).blocked?.reason).toMatch(/^Deleted accounts and keys cannot be brought back/);
+    // An account that is on is refused: it may still serve customers.
+    const running = (await w.platform()).accounts.find(account => account.schedulable !== false)!;
+    expect((await w.changes.plan(w.scope, { kind: 'remove_accounts', accountIds: [running.id] })).blocked).toMatch(/is not paused, so it may still serve customers/);
+  });
+
+  it('counts as a change of who serves a model for UPSTREAMS_WRITE_KINDS', async () => {
+    const { w, made } = await lumenSetUp({ settings: { writeKinds: ['setup'] } });
+    w.fake.editAccount(made.id, { schedulable: false });
+    await w.own.refresh(w.now(), true);
+    const request: ChangeRequest = { kind: 'remove_accounts', accountIds: [made.id] };
+    const plan = await w.changes.plan(w.scope, request);
+    await expect(w.changes.apply(w.scope, { request, planHash: plan.hash!, clientToken: w.token() })).rejects.toThrow(/Changes to who serves a model are not switched on/);
+    expect(w.fake.account(made.id)).toBeDefined();
+  });
+});

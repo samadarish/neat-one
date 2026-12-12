@@ -548,7 +548,8 @@ describe('on, backup and off, op by op', () => {
     expect(() => plan(context, { kind: 'model_routing', groupId: '13', model: 'o1', sources: [on('p', 'pg1'), on('q', 'qg', 'backup')] })).toThrow(/Sub2API 0\.2\.26 keeps a backup in Claude groups only/);
     const built = sane(plan(context, { kind: 'model_routing', groupId: '13', model: 'o1', sources: [on('p', 'pg1')] }));
     expect(routingOps(built)).toEqual([]);
-    expect(kinds(built)).toEqual(['own.setSchedulable:false']);
+    // 202 served only o1: it goes (paused first), rather than staying paused for nothing.
+    expect(kinds(built)).toEqual(['own.setSchedulable:false', 'own.deleteAccount']);
     expect(built.warnings.join(' ')).toMatch(/The Model Routing rule o1 in codex is ignored by Sub2API 0\.2\.26: it applies in Claude groups only/);
   });
 
@@ -584,7 +585,7 @@ describe('on, backup and off, op by op', () => {
     expect(plan(world({ accounts, removed: [{ accountId: '104', model: 'm1' }] }), setup).ops[0]).toMatchObject({ kind: 'own.updateAccount', change: 'add' });
   });
 
-  it('writes an empty model list out in full only when ticked, and pauses an account whose last model goes', () => {
+  it('writes an empty model list out in full only when ticked, and deletes an account whose last model goes', () => {
     const accounts: AccountSpec[] = [{ id: '101', groups: ['11'], at: ['p', 'pg1'] }, { id: '102', groups: ['11'], at: ['q', 'qg'] }];
     const request = { kind: 'model_routing', groupId: '11', model: 'm1', sources: [on('q', 'qg')] };
     const asked = plan(world({ accounts }), request);
@@ -597,6 +598,15 @@ describe('on, backup and off, op by op', () => {
     const last = sane(plan(world({ accounts: [{ id: '106', groups: ['11'], at: ['p', 'pg1'], models: ['m1'] }, { id: '102', groups: ['11'], at: ['q', 'qg'] }] }), request));
     expect(last.ops.find(op => op.kind === 'own.setSchedulable')).toMatchObject({ accountId: '106', before: true, after: false, subtractive: true });
     expect(last.ops.some(op => op.kind === 'own.updateAccount')).toBe(false);
+    // Paused first, then deleted (asked for on 12 Dec 2026): an account left serving nothing is not kept.
+    expect(kinds(last)).toEqual(['own.setGroupRouting', 'own.setSchedulable:false', 'own.deleteAccount']);
+    expect(last.ops.at(-1)).toMatchObject({ accountId: '106', accountName: 'a106', identity: { platform: 'anthropic', host: 'p.example', groupIds: ['11'], name: 'a106' }, subtractive: true, keepers: [{ groupId: '11', model: 'm1', accountIds: ['102'] }] });
+    expect(last.steps.slice(1).map(step => step.text)).toEqual(['Pause a106: m1 is the last model it serves, so it is deleted', 'Delete the account a106']);
+    expect(last.warnings).toEqual(expect.arrayContaining([expect.stringMatching(/^A delete cannot be undone\./), 'a106 was made in Sub2API, not here, so its key stays on the provider’s panel.']));
+    expect(last.targets).toContain('account:106');
+    // A list written out in full with nothing left in it: the account is deleted, and the tick says so.
+    const only = plan(world({ groups: [OTHER], accounts: [{ id: '101', groups: ['12'], at: ['p', 'pg1'] }, { id: '102', groups: ['12'], at: ['q', 'qg'] }] }), { ...request, groupId: '12' });
+    expect(only.needsConfirm[0]!.items).toEqual(['a101: no other model, so it is deleted']);
   });
 
   it('refuses Off for a list that serves the model only through a pattern, and for a passthrough account', () => {
@@ -755,5 +765,91 @@ describe('undo and clean-up', () => {
     const steps = ran(removal, removal.ops.length, {});
     expect(modelsRemovedHere([{ state: 'applied', steps }])).toEqual([{ accountId: '101', model: 'm1' }]);
     expect(modelsRemovedHere([{ state: 'undone', steps }])).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------- Deleting accounts that serve nothing (12 Dec 2026)
+
+describe('deleting accounts that serve nothing', () => {
+  /** What the change service hands a plan for an account this dashboard made, with its key on Pine. */
+  const madeHere = (id: string, keyId = 'k-9') => ({
+    account: { id, name: `a${id}`, platform: 'anthropic', baseUrl: 'https://p.example', groupId: '11', upstreamId: 'p', group: 'pg1', keyId, models: ['m1'], createdAt: '2026-12-01T00:00:00.000Z' },
+    key: { id: keyId, upstreamId: 'p', group: 'pg1', name: 'kr-claude-abc', hint: 'sk-…ab12' },
+  });
+  const off = { kind: 'model_routing', groupId: '11', model: 'm1', sources: [on('q', 'qg')] };
+
+  it('deletes the key it made for an account whose last model is switched off, after every rule naming the account is written without it', () => {
+    const context = { ...world({
+      groups: [{ ...CLAUDE, routing: { m1: ['106', '102'], m2: ['106'] }, enabled: true }, { ...OTHER, routing: { m1: ['106'] }, enabled: true }],
+      accounts: [{ id: '106', groups: ['11'], at: ['p', 'pg1'], models: ['m1'], source: 'created', madeHere: true }, { id: '102', groups: ['11'], at: ['q', 'qg'] }],
+    }), made: [madeHere('106')] };
+    const built = sane(plan(context, off));
+    expect(built.blocked).toBeNull();
+    expect(kinds(built)).toEqual(['own.setGroupRouting', 'own.setGroupRouting', 'own.setSchedulable:false', 'own.deleteAccount', 'provider.deleteKey']);
+    // Its own group: the model's rule and the other rule naming it, in the one PUT. claude-max names it too, though it is not in it.
+    expect(routingOps(built).map(op => [op.groupId, op.keys, op.enabled])).toEqual([
+      ['11', { m1: { before: ['106', '102'], after: ['102'] }, m2: { before: ['106'], after: null } }, { before: true, after: true }],
+      ['12', { m1: { before: ['106'], after: null } }, { before: true, after: true }],
+    ]);
+    expect(built.steps[1]!.text).toBe('Take a106 out of claude-max’s Model Routing');
+    expect(built.ops.at(-1)).toEqual({ kind: 'provider.deleteKey', upstreamId: 'p', upstreamName: 'Pine', platform: 'sub2api', keyId: 'k-9', name: 'kr-claude-abc' });
+    expect(built.steps.at(-1)).toMatchObject({ on: 'provider', where: 'Pine', text: 'Delete the key kr-claude-abc, made here for a106', call: 'DELETE /api/v1/keys/k-9' });
+    expect(built.upstreamIds).toContain('p');
+    expect(built.warnings.join(' ')).not.toMatch(/made in Sub2API, not here/);
+    // The preview's "after": gone, and no rule names it.
+    const after = applyOps(context.own, built.ops, () => 'new');
+    expect(after.accounts.map(account => account.id)).toEqual(['102']);
+    expect(after.groups.map(group => group.modelRouting)).toEqual([{ m1: ['102'] }, {}]);
+  });
+
+  it('leaves the key on the panel, saying why, when it cannot be deleted there', () => {
+    const accounts: AccountSpec[] = [{ id: '106', groups: ['11'], at: ['p', 'pg1'], models: ['m1'], source: 'created', madeHere: true }, { id: '102', groups: ['11'], at: ['q', 'qg'] }];
+    const failing = sane(plan({ ...world({ accounts, providers: [{ ...PROVIDERS[0]!, signInFailing: true }, ...PROVIDERS.slice(1)] }), made: [madeHere('106')] }, off));
+    expect(kinds(failing)).toEqual(['own.setGroupRouting', 'own.setSchedulable:false', 'own.deleteAccount']);
+    expect(failing.warnings).toContain('The key kr-claude-abc stays on Pine’s panel (Pine’s sign-in is failing): delete it there once a106 is gone.');
+    const platformOff = plan({ ...world({ accounts }), made: [madeHere('106')], panelPlatforms: ['newapi'] }, off);
+    expect(platformOff.warnings.join(' ')).toMatch(/kr-claude-abc stays on Pine’s panel \(changes on Sub2API panels are not switched on on this server\)/);
+    const trial = plan({ ...world({ accounts, groups: [CLAUDE], allow: AllowList.parse(['group:11', 'account:106']) }), made: [madeHere('106')] }, off);
+    expect(trial.blocked).toBeNull();
+    expect(trial.warnings.join(' ')).toMatch(/\(trial mode leaves this provider out\)/);
+  });
+
+  it('deletes paused accounts you pick, with their keys made here, and refuses one that is not paused', () => {
+    const context = { ...world({
+      groups: [{ ...CLAUDE, routing: { m1: ['301', '101'] }, enabled: true }, OTHER],
+      accounts: [
+        { id: '301', groups: ['11'], at: ['p', 'pg1'], models: ['m1'], schedulable: false, source: 'created', madeHere: true },
+        { id: '302', groups: ['12'], at: ['q', 'qg'], models: ['m1'], schedulable: false },
+        { id: '101', groups: ['11'], at: ['p', 'pg1'] },
+      ],
+    }), made: [madeHere('301')] };
+    const built = sane(plan(context, { kind: 'remove_accounts', accountIds: ['301', '302', '301'] }));
+    expect(built).toMatchObject({ kind: 'remove_accounts', title: 'Delete 2 paused accounts', detail: 'a301 and a302.', blocked: null, groupIds: ['11', '12'] });
+    // Paused already: no pause step, no keepers to read (they serve nothing).
+    expect(kinds(built)).toEqual(['own.setGroupRouting', 'own.deleteAccount', 'provider.deleteKey', 'own.deleteAccount']);
+    expect(routingOps(built)[0]!.keys).toEqual({ m1: { before: ['301', '101'], after: ['101'] } });
+    expect(built.ops.filter(op => op.kind === 'own.deleteAccount').map(op => op.subtractive ?? false)).toEqual([false, false]);
+    expect(built.warnings).toContain('a302 was made in Sub2API, not here, so its key stays on the provider’s panel.');
+    expect(built.targets).toEqual(expect.arrayContaining(['account:301', 'account:302', 'group:11/model:m1']));
+
+    expect(plan(context, { kind: 'remove_accounts', accountIds: ['101'] }).blocked).toBe('a101 is not paused, so it may still serve customers. Switch its models off first, or pause it in Sub2API.');
+    expect(() => plan(context, { kind: 'remove_accounts', accountIds: ['999'] })).toThrow(/no longer exists/);
+    expect(() => changeRequestSchema.parse({ kind: 'remove_accounts', accountIds: [] })).toThrow(/Choose at least one account/);
+  });
+
+  it('keeps a deleted account out of what an undo puts back, and says the delete stays', () => {
+    const context = { ...world({
+      groups: [{ ...CLAUDE, routing: { m1: ['106', '102', '103'] }, enabled: true }],
+      accounts: [{ id: '106', groups: ['11'], at: ['p', 'pg1'], models: ['m1'], source: 'created', madeHere: true }, { id: '102', groups: ['11'], at: ['q', 'qg'] }, { id: '103', groups: ['11'], at: ['r', 'default'] }],
+    }), made: [madeHere('106')] };
+    const built = plan(context, { ...off, sources: [on('q', 'qg')] });
+    const steps: StepRecord[] = built.ops.map((op, position) => ({ position, op, state: 'done', updatedAt: '2026-12-04T12:00:00.000Z' }));
+    const { ops, skipped } = inverseOps(steps);
+    // r's account goes back in the rule; 106 does not, and its pause is not reversed.
+    expect(ops).toEqual([expect.objectContaining({ kind: 'own.setGroupRouting', keys: { m1: { before: ['102'], after: ['102', '103'] } } })]);
+    expect(skipped.map(item => item.reason)).toEqual(['The key kr-claude-abc on Pine was deleted, and a delete cannot be undone.', 'a106 was deleted, and a delete cannot be undone.']);
+    // Nothing else in the rule: nothing to put back once it is left out.
+    const alone = plan({ ...context, ...world({ groups: [{ ...CLAUDE, routing: { m1: ['106', '102'] }, enabled: true }], accounts: [{ id: '106', groups: ['11'], at: ['p', 'pg1'], models: ['m1'] }, { id: '102', groups: ['11'], at: ['q', 'qg'] }] }), made: [] }, off);
+    expect(inverseOps(alone.ops.map((op, position) => ({ position, op, state: 'done', updatedAt: '' }))).ops).toEqual([]);
   });
 });

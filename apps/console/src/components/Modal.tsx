@@ -48,17 +48,22 @@ export function Modal({ open, title, description, children, footer, onClose, wid
       else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     };
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     window.addEventListener('keydown', close);
     const frame = requestAnimationFrame(() => (initialFocusRef?.current ?? focusable()[0])?.focus({ preventScroll: true }));
     return () => {
       cancelAnimationFrame(frame);
-      document.body.style.overflow = previousOverflow;
       window.removeEventListener('keydown', close);
       if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
     };
   }, [open, initialFocusRef, returnFocusRef]);
+  // The page's scrollbar stays hidden until the dialog has gone, not only while it is open. Brought back
+  // as the close starts, it narrowed the window under the fading dialog, which shrank and slid sideways.
+  useEffect(() => {
+    if (!present) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => { document.body.style.overflow = previousOverflow; };
+  }, [present]);
   if (!present) return null;
   const view = shown.current;
   return <div ref={layerRef} className="modal-layer" role="presentation" data-closing={closing || undefined} inert={closing || undefined}>

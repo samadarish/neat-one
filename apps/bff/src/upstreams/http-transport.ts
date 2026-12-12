@@ -10,7 +10,8 @@ import { fromPanel, inFrontOfPanel, panelReason } from './panel-session.js';
 import { SafeFetchError, type SafeFetch, type SafeFetchCallOptions } from './safe-fetch.js';
 import { keyAddressRefused } from './secrets.js';
 import type { StoredAuth } from './store.js';
-import { TransportError, type ReadOptions, type SessionHandle, type TransportTarget, type UpstreamTransport } from './transport.js';
+import { TransportError, type PanelRelay, type ReadOptions, type SessionHandle, type TransportTarget, type UpstreamTransport } from './transport.js';
+import { RELAY_TOKEN } from './relay.js';
 
 /**
  * Live reads of provider panels through the guarded fetch. The replies are
@@ -278,7 +279,7 @@ export class HttpTransport implements UpstreamTransport {
   async readAll(target: TransportTarget, adapter: PlatformAdapter, now: number, options: ReadOptions = {}): Promise<Record<string, unknown>> {
     // Repeated refused sign-ins can lock the account or get this server blocked: none is tried until an administrator acts.
     if (target.record.credentialsRejected) throw new TransportError('AUTH_REJECTED', stoppedMessage(target.auth));
-    return this.providers.run(target.record.id, () => this.slots.run(() => new PanelRead(this.fetch, this.wait, target, now, options).read(adapter)));
+    return this.providers.run(target.record.id, () => this.slots.run(() => new PanelRead(target.relay?.fetch ?? this.fetch, this.wait, target, now, options).read(adapter)));
   }
 
   /**
@@ -415,11 +416,12 @@ class LivePanelWire implements PanelWire {
   private async open() {
     this.opened ??= (async () => {
       const target = await this.load();
-      const read = new PanelRead(this.fetch, this.wait, target, Date.now(), {}, { requestMs: PANEL_WRITE_TIMEOUT_MS, totalMs: WIRE_LIFE_MS });
+      const read = new PanelRead(target.relay?.fetch ?? this.fetch, this.wait, target, Date.now(), {}, { requestMs: PANEL_WRITE_TIMEOUT_MS, totalMs: WIRE_LIFE_MS });
       let signer: Sub2ApiSigner | null = null;
       if (this.platform === 'sub2api') {
         if (target.auth.method === 'password') signer = new PasswordSigner(read, target.auth);
         else if (target.auth.method === 'browser_session' && target.session) signer = new BrowserSigner(target.session);
+        else if (target.auth.method === 'browser_relay' && target.relay) signer = new RelaySigner(target.relay);
       }
       return { target, read, signer };
     })();
@@ -536,6 +538,7 @@ class LivePanelWire implements PanelWire {
           if (timer) clearTimeout(timer);
           input.onFirstByte?.();
         },
+        ...(input.onChunk ? { onChunk: (chunk: Buffer) => input.onChunk!(chunk.toString('utf8')) } : {}),
       });
       body = await response.text();
     } catch (error) {
@@ -726,6 +729,7 @@ class PanelRead {
     let signer: Sub2ApiSigner;
     if (auth.method === 'password') signer = new PasswordSigner(this, auth);
     else if (auth.method === 'browser_session' && session) signer = new BrowserSigner(session);
+    else if (auth.method === 'browser_relay' && this.target.relay) signer = new RelaySigner(this.target.relay);
     else throw new UpstreamsError(400, 'AUTH_METHOD_UNSUPPORTED', 'Sub2API has no user access tokens. Sign in with the email and password, or connect from the browser.');
     const panel = new Sub2ApiPanel(this, signer);
     try {
@@ -769,7 +773,7 @@ class PanelRead {
       } catch (error) { failure = error; throw error; }
     };
     try { return await run(new Sub2ApiClient(`${this.base}/api/v1`, fetcher)); }
-    catch (error) { throw fromSub2Api(error, failure, this.target.auth.method === 'browser_session'); }
+    catch (error) { throw fromSub2Api(error, failure, this.target.auth.method === 'browser_session' || this.target.auth.method === 'browser_relay'); }
   }
 
   /**
@@ -832,6 +836,22 @@ class BrowserSigner implements Sub2ApiSigner {
 
   /** Never signs out: the panel would end the very session the server keeps. */
   async close(): Promise<void> {}
+}
+
+/**
+ * A sign-in kept in the owner's Chrome (relay.ts): Chrome adds it to every
+ * call and renews it itself, so the token here is only a placeholder. A 401
+ * the panel still sends means the sign-in is over in Chrome: the provider
+ * needs Connect again.
+ */
+class RelaySigner implements Sub2ApiSigner {
+  constructor(private readonly relay: PanelRelay) {}
+
+  token(): Promise<string> { return Promise.resolve(RELAY_TOKEN); }
+
+  async refused(_used: string, error: PanelError): Promise<void> { throw await this.relay.end(error.reason); }
+
+  async close(): Promise<void> { /* Chrome keeps the sign-in. */ }
 }
 
 /** The Sub2API session of one read: the stored one while it lasts, renewed or signed in again when it does not. */

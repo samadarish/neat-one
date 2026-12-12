@@ -210,9 +210,14 @@ page open. Both switches are off by default and commented out in
 
 - `UPSTREAMS_BACKGROUND=true`: providers sync every 30 minutes (2 at a time),
   each provider's addresses get a free quick test every 6 hours, and old data
-  is cleared out every 6 hours. It never makes a change, a paid test or a key,
-  and never signs in to a panel whose login was refused. It is ignored in demo
-  mode and while the dashboard is off.
+  is cleared out every 6 hours. It never makes a paid test, and never signs in
+  to a panel whose login was refused. It is ignored in demo mode and while the
+  dashboard is off. With `ENABLE_UPSTREAM_WRITES=true` it also runs the daily
+  model discovery (`UPSTREAMS_FIND_MODELS_DAILY`, on unless set to `false`): once
+  a day, each Sub2API provider's groups that its panel names no model in are
+  asked which models they serve, with a temporary key per group (the smallest
+  spending cap, deleted straight after, no paid request), each run logged in
+  the change log. That is the only change and the only keys it makes.
 - `SUB2API_ADMIN_API_KEY=adm_sc_...`: with the switch above, your Sub2API's
   traffic and errors are read every minute. Without it, they are read only
   while an admin has the dashboard open.

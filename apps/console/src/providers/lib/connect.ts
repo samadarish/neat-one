@@ -33,14 +33,45 @@ export function browserSignInDetail(auth: BrowserSession): string {
   return [auth.account, auth.connectedAt && `connected ${relative(auth.connectedAt)}`].filter(Boolean).join(' · ');
 }
 
-/** "Browser sign-in · owner@example.com · connected 3 h ago". */
+/** Whether the sign-in stays in the owner's Chrome, and the panel is read through it (BrowserRelay). */
+export const keptInChrome = (auth: BrowserSession): boolean => auth.keptIn === 'chrome';
+
+/** The version of the Connect extension that can keep a sign-in in Chrome. */
+export const CHROME_RELAY_VERSION = '0.2.0';
+
+/** Whether extension version `version` is older than `wanted` (dotted numbers). An unknown version counts as older. */
+export function olderThan(version: string | undefined, wanted: string): boolean {
+  if (!version) return true;
+  const have = version.split('.').map(Number);
+  const want = wanted.split('.').map(Number);
+  for (let index = 0; index < Math.max(have.length, want.length); index++) {
+    const left = have[index] ?? 0;
+    const right = want[index] ?? 0;
+    if (!Number.isFinite(left)) return true;
+    if (left !== right) return left < right;
+  }
+  return false;
+}
+
+/**
+ * For a sign-in kept in Chrome that is connected: whether that Chrome is
+ * checking in now. Null for any other sign-in.
+ */
+export function chromeState(auth: BrowserSession): { online: boolean; text: string } | null {
+  if (!keptInChrome(auth) || auth.state !== 'connected') return null;
+  if (auth.chrome?.online) return { online: true, text: 'Chrome connected' };
+  return { online: false, text: auth.chrome?.lastSeenAt ? `Chrome last seen ${relative(auth.chrome.lastSeenAt)}` : 'Chrome not checking in' };
+}
+
+/** "Browser sign-in · owner@example.com · connected 3 h ago", or "Kept in Chrome · … · Chrome connected". */
 export function browserSignInText(auth: BrowserSession): string {
-  return ['Browser sign-in', browserSignInDetail(auth)].filter(Boolean).join(' · ');
+  return [keptInChrome(auth) ? 'Kept in Chrome' : 'Browser sign-in', browserSignInDetail(auth), chromeState(auth)?.text].filter(Boolean).join(' · ');
 }
 
 /** What to show for a browser sign-in that needs connecting: a short title and why. */
 export function connectProblem(auth: BrowserSession): { title: string; reason: string } {
   if (auth.connectedAt) return { title: 'Sign in again', reason: auth.reason ?? 'The panel ended this sign-in.' };
+  if (keptInChrome(auth)) return { title: 'Not connected yet', reason: auth.reason ?? 'Sign in on the panel in Chrome and pair it with the kineticRouter Connect extension: the sign-in stays in Chrome.' };
   return { title: 'Not connected yet', reason: auth.reason ?? 'Sign in on the panel in Chrome or Brave and send it here with the kineticRouter Connect extension.' };
 }
 

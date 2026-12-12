@@ -1,4 +1,7 @@
-import { PROBE_RUN_LIMITS, type BilledRequest, type BilledTokens, type ChangeStep, type Platform, type ProbeCandidate, type ProbePlanInput, type ProbeRunPlan, type SpeedTestPlanInput, type SpendBudget, type UsageLog } from '@kineticrouter/portal-contract/upstreams';
+import {
+  CACHE_PROMPT_TOKENS, DEFAULT_QUICK_TEST_REQUESTS, FIND_GROUPS_PER_RUN, MAX_QUICK_TEST_REQUESTS, PROBE_RUN_LIMITS,
+  type BilledRequest, type BilledTokens, type ChangeStep, type FindableGroup, type ModelTest, type ModelTestPlanInput, type Platform, type ProbeCandidate, type ProbePlanInput, type ProbeRunPlan, type SpeedTestPlanInput, type SpendBudget, type UsageLog,
+} from '@kineticrouter/portal-contract/upstreams';
 import { finite, labelLogs, list, newApiLogs, newApiRowKey, oneApiLogs, record, sub2apiUsage, text } from '@kineticrouter/upstream-client';
 import { ROUTE_SAMPLES, type Ping } from './latency.js';
 import {
@@ -7,6 +10,7 @@ import {
 } from './ops.js';
 import { isNotServedReply } from './not-served.js';
 import { keySpentRaw, outcomeOfFailure } from './panel-keys.js';
+import { modelIdsOf } from './found-models.js';
 
 /**
  * Price tests and the model speed test as changes (design 5.4): their plans
@@ -42,6 +46,17 @@ import { keySpentRaw, outcomeOfFailure } from './panel-keys.js';
  *   row that charged nothing on a paid model says nothing about the price.
  *   Each key's own used counter is read too. `wait` and `now` are injected,
  *   so tests run instantly.
+ * - **Quick tests** (`planModelTest`, a `speed_test` change with `test:
+ *   'model'`): one key, then the number of requests Settings gives, each the
+ *   same prompt of about CACHE_PROMPT_TOKENS tokens asking for about
+ *   QUICK_OUTPUT_TOKENS back. The first writes the provider's cache, the rest
+ *   can read it. Each is timed to its first token (the first text or
+ *   thinking in its stream) and to its end; `modelTestOf` works out the
+ *   medians, the speed and what the cache did.
+ * - **Cache prices** (price tests with `cache`): a pair of requests sharing
+ *   one long prompt (`cached`), added for models whose cache price is not
+ *   known, where the panel's logs show each part's cost. Every other request
+ *   starts with text of its own (`testTag`), so it never hits a cache.
  * - **What a run spent** (`measuredSpend`) is only what the panel shows: its
  *   rows, else a key's own counter when it shows the missing charge (a
  *   counter lags as the rows do). A request whose charge neither shows is
@@ -54,9 +69,19 @@ export type TestHandlers = Pick<HandlerRegistry, 'provider.sendTests' | 'provide
 /** The API a test request is sent to. */
 export type TestApi = TestRequest['api'];
 /** One request's size and rough real cost. */
-export type TestShape = { inputTokens: number; outputTokens: number; estimateUsd: number };
-/** A model a price test may test: a ProbeCandidate with each request's size and cost, and its API (null: not tested this way, `why`). */
-export type TestCandidate = ProbeCandidate & { shapes: TestShape[]; api: TestApi | null; why?: string };
+export type TestShape = { inputTokens: number; outputTokens: number; estimateUsd: number; cached?: true };
+/**
+ * A model a price test may test: a ProbeCandidate with each request's size and cost, and its API (null: not tested this way, `why`).
+ * `shapes`: what Automatic sends (its `requests`); `allShapes`: every size in order, for the owner's own count (`requestsPerModel`).
+ */
+export type TestCandidate = ProbeCandidate & { shapes: TestShape[]; allShapes?: TestShape[]; api: TestApi | null; why?: string; cacheShapes?: TestShape[] };
+
+/** The requests a run sends one model: what it needs, or the owner's own count of the sizes in order (never fewer than there are, when sizes run out). */
+const shapesOf = (candidate: TestCandidate, perModel: number | undefined): TestShape[] => {
+  if (!perModel) return candidate.shapes;
+  const all = candidate.allShapes?.length ? candidate.allShapes : candidate.shapes;
+  return all.slice(0, perModel);
+};
 /** A model the provider offers in a group, for the speed test: its API and price per 1M tokens (USD), or per request. */
 export type TestModel = { group: string; model: string; api: TestApi | null; why?: string; perMillionUsd: { input: number; output: number } | null; perRequestUsd: number | null };
 
@@ -66,16 +91,23 @@ export type TestRunContext = {
   upstream: { id: string; name: string; platform: Platform; apiAddresses: string[]; marketplace: boolean };
   candidates: TestCandidate[];
   models: TestModel[];
+  /** Sub2API panels: the groups whose models a run can find by asking the panel (found-models.ts). */
+  findable?: FindableGroup[];
   budget: SpendBudget;
   now: number;
   /** Why no test can run now (never synced, sign-in failing), or null. */
   blocked?: string | null;
   /** The panel balance in real USD, when known. */
   balanceUsd?: number | null;
+  /** How many requests a quick test sends (Settings). */
+  quickRequests?: number;
 };
 
+/** A quick test as the planner takes it: the plan input, marked as a quick test (routes.ts adds the mark). */
+export type ModelTestRunInput = ModelTestPlanInput & { test: 'model' };
+
 /** A test run worked out: the preview the console shows (with its hash) and the ops the executor sends. */
-export type BuiltTestRun = { kind: 'price_test' | 'speed_test'; request: unknown; plan: ProbeRunPlan; ops: Op[] };
+export type BuiltTestRun = { kind: 'price_test' | 'speed_test'; request: unknown; plan: ProbeRunPlan; ops: Op[]; title?: string };
 
 /** A test request as sent: its size travels with it, so the prompt can be made at send time. */
 export type SizedTestRequest = TestRequest & { inputTokens?: number };
@@ -94,8 +126,28 @@ export const TEST_MAX_MS = 75_000;
 export const TEST_WINDOW_MS = 90_000;
 /** The prompt of a speed test request, in tokens (it asks for one word back). */
 const SPEED_INPUT_TOKENS = 20;
+/** A quick test request asks for about this many output tokens: enough to time the speed after the first token. */
+export const QUICK_OUTPUT_TOKENS = 120;
+/** A price test's cache pair asks for one word back (its prompt is what is priced). */
+export const CACHE_PAIR_OUTPUT = 20;
+/**
+ * Cache writes cost up to this many times the input price (Claude's
+ * 5-minute writes: 1.25×), and a read that missed the cache costs the full
+ * input price: estimates use both, so they stay ceilings.
+ */
+export const CACHE_WRITE_FACTOR = 1.25;
 /** When nothing prices a request, it is estimated at this much, on purpose high. */
 const UNPRICED_REQUEST_USD = 0.01;
+/**
+ * The spending cap of a key made only to ask which models its group serves
+ * (USD): that ask costs nothing, but a test key always gets a cap above 0
+ * (0 would mean unlimited on Sub2API).
+ */
+export const FIND_KEY_USD = 0.001;
+/** About how long finding one group's models takes: its key made and checked, the ask, the key deleted (about 7 s on panshiapi, 9 Dec 2026). */
+const FIND_SECONDS = 7;
+/** An ask for a group's models waits this long for its reply. */
+const MODELS_MS = 20_000;
 
 const money = (usd: number) => usd >= 0.01 || usd <= 0 ? `$${Math.max(0, usd).toFixed(2)}` : `$${usd.toPrecision(2)}`;
 const dedupe = <T extends { group: string; model: string }>(items: T[]) => items.filter((item, index) => items.findIndex(other => other.group === item.group && other.model === item.model) === index);
@@ -122,10 +174,17 @@ function stepsOf(ops: Op[], upstream: { id: string; name: string }, platform: Pl
       case 'provider.checkKey':
         return at('Check the key has its spending cap and expiry', 'If the panel shows no finite cap or no expiry, no request is sent and the key is deleted.', op, position);
       case 'provider.sendTests': {
+        if (op.mode === 'models') {
+          return at('Ask the panel which models this group serves', 'One GET /v1/models with the temporary key. It calls no model, so nothing is charged. The models it names are kept for this group.', op, position);
+        }
         const models = [...new Set(op.requests.map(request => request.model))];
+        const cached = op.requests.filter(request => request.cached).length;
+        const tokens = CACHE_PROMPT_TOKENS.toLocaleString('en-US');
         return at(op.mode === 'speed'
           ? `Send ${op.requests.length} one-token streamed requests for ${models.join(', ')}, timing the first byte`
-          : `Send ${op.requests.length} streamed test request${op.requests.length === 1 ? '' : 's'} for ${models.join(', ')}, one at a time`,
+          : op.mode === 'model'
+            ? `Send ${op.requests.length} streamed request${op.requests.length === 1 ? '' : 's'} for ${models.join(', ')}, one at a time, each the same prompt of about ${tokens} tokens: the first writes the cache${op.requests.length > 1 ? ', the rest read it' : ''}. Each is timed to its first token and its end`
+            : `Send ${op.requests.length} streamed test request${op.requests.length === 1 ? '' : 's'} for ${models.join(', ')}, one at a time${cached ? `; ${cached} of them share a prompt of about ${tokens} tokens in pairs, the first writing the cache and the second reading it, to find cache prices` : ''}`,
         `Each sets max_tokens and waits at most ${FIRST_BYTE_MS / 1000} s for its first byte, ${REQUEST_MS / 1000} s in all. It stops before a request would pass the key’s cap, or ${Math.round(op.maxMs / 1000)} s after the run’s first request.`, op, position);
       }
       case 'provider.readTestLogs':
@@ -139,7 +198,7 @@ function stepsOf(ops: Op[], upstream: { id: string; name: string }, platform: Pl
 }
 
 /** The ops of one temporary key and its requests, appended to `ops`. Returns the create's position. */
-function keyOps(ops: Op[], upstream: TestRunContext['upstream'], nth: number, group: string, purpose: 'price_test' | 'speed_test', mode: 'price' | 'speed', requests: SizedTestRequest[]): number {
+function keyOps(ops: Op[], upstream: TestRunContext['upstream'], nth: number, group: string, purpose: 'price_test' | 'speed_test', mode: ProviderSendTestsOp['mode'], requests: SizedTestRequest[]): number {
   const position = ops.length;
   const name = testKeyNameFor(nth);
   const base = { upstreamId: upstream.id, upstreamName: upstream.name, platform: upstream.platform };
@@ -154,11 +213,13 @@ function keyOps(ops: Op[], upstream: TestRunContext['upstream'], nth: number, gr
   return position;
 }
 
-/** The log read and the always-run deletes that end every run. */
+/** The log read (when a key sends requests) and the always-run deletes that end every run. */
 function closingOps(ops: Op[], upstream: TestRunContext['upstream'], keys: number[]): void {
   const base = { upstreamId: upstream.id, upstreamName: upstream.name, platform: upstream.platform };
   const named = (position: number) => (ops[position] as ProviderCreateKeyOp).name;
-  ops.push({ kind: 'provider.readTestLogs', ...base, keys: keys.map(position => ({ key: refTo(position), name: named(position) })), everyMs: LOG_READ.everyMs, maxMs: LOG_READ.maxMs, always: true });
+  const sends = (position: number) => ops.some(op => op.kind === 'provider.sendTests' && op.key.step === position && op.mode !== 'models');
+  const logged = keys.filter(sends);
+  if (logged.length) ops.push({ kind: 'provider.readTestLogs', ...base, keys: logged.map(position => ({ key: refTo(position), name: named(position) })), everyMs: LOG_READ.everyMs, maxMs: LOG_READ.maxMs, always: true });
   for (const position of keys) ops.push({ kind: 'provider.deleteKey', ...base, keyId: refTo(position), name: named(position), always: true });
 }
 
@@ -181,9 +242,10 @@ function blockedBy(context: TestRunContext, capUsd: number, firstUsd: number, es
 const marketplaceWarning = (name: string) => `${name} is a marketplace: each request is served by one seller’s channel, so a test shows only what that channel charged.`;
 
 /**
- * POST …/:id/probe/plan, and the plan rebuilt at apply time. Items are
- * taken in order while the run stays within 3 provider groups, 12 requests
- * and about 60 s; the rest are `later`.
+ * POST …/:id/probe/plan, and the plan rebuilt at apply time. Groups whose
+ * models to find come first (each a key that asks the panel, no request),
+ * then the items, in order, while the run stays within 3 provider groups,
+ * 12 requests and about 60 s; the rest are `findLater` and `later`.
  */
 export function planProbeRun(context: TestRunContext, input: ProbePlanInput): BuiltTestRun {
   const { upstream } = context;
@@ -193,23 +255,43 @@ export function planProbeRun(context: TestRunContext, input: ProbePlanInput): Bu
   const chosen: TestCandidate[] = [];
   let requests = 0, seconds = 0;
   const groups = new Set<string>();
+  // Finding a group's models: its own key, which asks the panel and sends no request.
+  const asked = [...new Set(input.find ?? [])];
+  const finding: string[] = [], findLater: string[] = [];
+  for (const group of asked) {
+    const findable = context.findable?.find(entry => entry.group === group);
+    if (!findable) { warnings.push(`${group} is not a group whose models can be found on ${upstream.name}.`); continue; }
+    if (findable.skip) { warnings.push(`${group}: ${findable.skip}`); continue; }
+    // A run that only finds takes up to FIND_GROUPS_PER_RUN groups (no paid request, so no request limit); one with paid requests keeps to the run limits.
+    const most = input.items.length ? PROBE_RUN_LIMITS.groups : FIND_GROUPS_PER_RUN;
+    if (groups.size >= most || seconds + FIND_SECONDS > PROBE_RUN_LIMITS.seconds) { findLater.push(group); continue; }
+    finding.push(group);
+    groups.add(group);
+    seconds += FIND_SECONDS;
+  }
   for (const item of dedupe(input.items)) {
     const candidate = context.candidates.find(option => option.group === item.group && option.model === item.model);
     if (!candidate) { skipped.push({ ...item, reason: 'Not offered for testing: its price is known and already checked.' }); continue; }
     if (!candidate.api) { skipped.push({ ...item, reason: candidate.why ?? candidate.skip ?? 'Not tested this way yet.' }); continue; }
-    const time = candidate.shapes.reduce((sum, shape) => sum + 2 + shape.outputTokens / 60, 0);
-    const fits = (groups.has(candidate.group) || groups.size < PROBE_RUN_LIMITS.groups) && requests + candidate.shapes.length <= PROBE_RUN_LIMITS.requests && seconds + time <= PROBE_RUN_LIMITS.seconds;
+    // Find cache prices: the model's cache pair after its own sizes, where a test can find them.
+    const shapes = [...shapesOf(candidate, input.requestsPerModel), ...(input.cache && candidate.cacheShapes ? candidate.cacheShapes : [])];
+    const time = shapes.reduce((sum, shape) => sum + 2 + shape.outputTokens / 60, 0);
+    // A group whose models this run finds has a key that only asks: its models wait for another run.
+    // One model always fits an empty run: its most requests (MAX_REQUESTS_PER_MODEL, about 35 s planned) are within the run's limits.
+    const fits = !finding.includes(candidate.group) && (groups.has(candidate.group) || groups.size < PROBE_RUN_LIMITS.groups) && requests + shapes.length <= PROBE_RUN_LIMITS.requests && seconds + time <= PROBE_RUN_LIMITS.seconds;
     if (!fits) { later.push(item); continue; }
-    chosen.push(candidate);
+    chosen.push({ ...candidate, shapes });
     groups.add(candidate.group);
-    requests += candidate.shapes.length;
+    requests += shapes.length;
     seconds += time;
   }
   const ops: Op[] = [];
   const keys: number[] = [];
   for (const [index, group] of [...groups].entries()) {
+    if (finding.includes(group)) { keys.push(keyOps(ops, upstream, index + 1, group, 'price_test', 'models', [])); continue; }
     const sized: SizedTestRequest[] = chosen.filter(candidate => candidate.group === group).flatMap(candidate => candidate.shapes.map(shape => ({
       group, model: candidate.model, api: candidate.api!, maxTokens: Math.max(1, shape.outputTokens), stream: true, estimateUsd: shape.estimateUsd, inputTokens: shape.inputTokens,
+      ...(shape.cached ? { cached: true as const } : {}),
     })));
     keys.push(keyOps(ops, upstream, index + 1, group, 'price_test', 'price', sized));
   }
@@ -219,19 +301,24 @@ export function planProbeRun(context: TestRunContext, input: ProbePlanInput): Bu
   const { capUsd, warning } = capOf(context, input.maxSpendUsd);
   if (warning) warnings.push(warning);
   if (later.length) warnings.push(`Testing the first ${chosen.length} of ${chosen.length + later.length}; run again for the rest.`);
+  if (findLater.length) warnings.push(`Finding the models of ${finding.length} of ${finding.length + findLater.length} groups; run again for the rest.`);
   if (upstream.marketplace) warnings.push(marketplaceWarning(upstream.name));
+  if (input.cache && chosen.length && !chosen.some(candidate => candidate.cacheShapes)) warnings.push('None of these models has a cache price a test can find: either it is known already, or this panel’s logs show only the total each request cost.');
   if (estimateUsd > capUsd && sent.length) warnings.push(`These requests could cost about ${money(estimateUsd)}, above the cap of ${money(capUsd)}: the requests stop before a key would pass it.`);
-  const blocked = !chosen.length
+  const blocked = !chosen.length && !finding.length
     ? (context.blocked ?? (skipped.length ? `Nothing chosen can be tested this way: ${skipped.map(item => `${item.model} in ${item.group} (${item.reason.replace(/\.$/, '')})`).join('; ')}.` : 'Choose at least one model to test.'))
-    : blockedBy(context, capUsd, sent[0]?.estimateUsd ?? 0, estimateUsd);
-  const request = { upstreamId: upstream.id, items: dedupe(input.items), maxSpendUsd: input.maxSpendUsd };
+    // The first key made needs at least its first request's estimate as its cap (a key that only asks: FIND_KEY_USD).
+    : blockedBy(context, capUsd, finding.length ? FIND_KEY_USD : sent[0]?.estimateUsd ?? 0, estimateUsd);
+  const request = { upstreamId: upstream.id, items: dedupe(input.items), ...(asked.length ? { find: asked } : {}), maxSpendUsd: input.maxSpendUsd, ...(input.requestsPerModel ? { requestsPerModel: input.requestsPerModel } : {}), ...(input.cache ? { cache: true } : {}) };
   // The requests, each key's create, check and delete, and the log read.
-  const aboutSeconds = Math.ceil(sent.reduce((sum, item) => sum + requestSeconds(item), 0) + keys.length * 3 + (keys.length ? LOG_READ.everyMs / 1000 : 0));
+  const logRead = ops.some(op => op.kind === 'provider.readTestLogs');
+  const aboutSeconds = Math.ceil(sent.reduce((sum, item) => sum + requestSeconds(item), 0) + keys.length * 3 + finding.length + (logRead ? LOG_READ.everyMs / 1000 : 0));
   return {
     kind: 'price_test', request, ops,
     plan: {
       upstreamId: upstream.id, steps: stepsOf(ops, upstream, upstream.platform), warnings,
       items: chosen.map(candidate => ({ group: candidate.group, model: candidate.model })), later, skipped,
+      ...(asked.length ? { find: finding, findLater } : {}),
       estimateUsd: Number(estimateUsd.toPrecision(3)), aboutSeconds, capUsd, budget: context.budget, blocked,
       hash: planHash({ kind: 'price_test', request, ops }),
     },
@@ -285,6 +372,59 @@ export function planSpeedTest(context: TestRunContext, input: SpeedTestPlanInput
   };
 }
 
+/** A quick test request's rough cost: the first writes the cache (up to CACHE_WRITE_FACTOR × the input price); the rest are costed at the full input price, as if the cache missed. */
+function quickEstimate(model: TestModel, index: number): number {
+  if (model.perRequestUsd !== null) return model.perRequestUsd;
+  if (!model.perMillionUsd) return UNPRICED_REQUEST_USD;
+  const factor = index === 0 ? CACHE_WRITE_FACTOR : 1;
+  return (CACHE_PROMPT_TOKENS * model.perMillionUsd.input * factor + QUICK_OUTPUT_TOKENS * model.perMillionUsd.output) / 1e6;
+}
+
+/**
+ * POST …/:id/model-test/plan, and the plan rebuilt at apply time: a quick
+ * test of one model in one provider group. One temporary key, then the
+ * number of requests Settings gives (context `quickRequests`), each the same
+ * prompt of about CACHE_PROMPT_TOKENS tokens: the first writes the cache, the
+ * rest can read it; the log read; the delete. A `speed_test` change.
+ */
+export function planModelTest(context: TestRunContext, input: ModelTestPlanInput): BuiltTestRun {
+  const { upstream } = context;
+  const warnings: string[] = [];
+  const count = Math.max(1, Math.min(MAX_QUICK_TEST_REQUESTS, Math.round(context.quickRequests ?? DEFAULT_QUICK_TEST_REQUESTS)));
+  const model = context.models.find(item => item.group === input.group && item.model === input.model);
+  const ops: Op[] = [];
+  let blocked: string | null = null;
+  if (!model) blocked = `${input.model} is not offered in ${input.group} on ${upstream.name}.`;
+  else if (!model.api) blocked = model.why ?? `${input.model} is not tested this way yet.`;
+  else if (!upstream.apiAddresses.length) blocked = `${upstream.name} has no API address to test.`;
+  if (model?.api && upstream.apiAddresses.length) {
+    const requests: SizedTestRequest[] = Array.from({ length: count }, (_, index) => ({
+      group: input.group, model: input.model, api: model.api!, maxTokens: QUICK_OUTPUT_TOKENS, stream: true, estimateUsd: quickEstimate(model, index), inputTokens: CACHE_PROMPT_TOKENS, cached: true as const,
+    }));
+    const key = keyOps(ops, upstream, 1, input.group, 'speed_test', 'model', requests);
+    closingOps(ops, upstream, [key]);
+  }
+  if (model?.perRequestUsd !== null && model?.perRequestUsd !== undefined) warnings.push(`${input.model} is charged per call, so each request costs the same and the cache saves nothing.`);
+  if (count < 2) warnings.push('One request cannot test the cache: a second one reads what the first wrote. Settings sets how many requests a quick test sends.');
+  const sent = ops.flatMap(op => op.kind === 'provider.sendTests' ? op.requests : []);
+  const estimateUsd = sent.reduce((sum, request) => sum + request.estimateUsd, 0);
+  const { capUsd, warning } = capOf(context, input.maxSpendUsd);
+  if (warning) warnings.push(warning);
+  if (upstream.marketplace) warnings.push(marketplaceWarning(upstream.name));
+  if (estimateUsd > capUsd && sent.length) warnings.push(`These requests could cost about ${money(estimateUsd)}, above the cap of ${money(capUsd)}: they stop before the key would pass it.`);
+  blocked ??= blockedBy(context, capUsd, sent[0]?.estimateUsd ?? 0, estimateUsd);
+  const request = { upstreamId: upstream.id, test: 'model', group: input.group, model: input.model, maxSpendUsd: input.maxSpendUsd, requests: count };
+  return {
+    kind: 'speed_test', title: `Quick test of ${input.model} on ${upstream.name}`, request, ops,
+    plan: {
+      upstreamId: upstream.id, steps: stepsOf(ops, upstream, upstream.platform), warnings,
+      items: model ? [{ group: input.group, model: input.model }] : [], later: [], skipped: [],
+      estimateUsd: Number(estimateUsd.toPrecision(3)), aboutSeconds: Math.ceil(sent.reduce((sum, item) => sum + requestSeconds(item), 0) + (ops.length ? 6 : 0)),
+      capUsd, budget: context.budget, blocked, hash: planHash({ kind: 'speed_test', request, ops }),
+    },
+  };
+}
+
 // ---------------------------------------------------------------- Runs in progress
 
 /**
@@ -313,6 +453,17 @@ export type SentTest = {
   rowBy?: 'id' | 'tokens' | 'guess';
   /** The reply showed thinking: how many of its output tokens were thinking, when it said (null: not said). Left out when it showed none. */
   thinkingTokens?: number | null;
+  /**
+   * Quick tests (and cache pairs): ms from sending to the first token (the
+   * first text or thinking in its stream) and to the end of the reply, and the
+   * cached tokens its usage said it read and wrote (null: it did not say).
+   */
+  firstTokenMs?: number | null; totalMs?: number | null;
+  cacheReadTokens?: number | null; cacheWriteTokens?: number | null;
+  /** It shared a long prompt to test the cache (TestRequest `cached`). */
+  cached?: true;
+  /** The API format it was sent in (kept for quick tests and cache pairs). */
+  api?: TestApi;
 };
 
 /** One temporary key of a run, by the position of its create. */
@@ -329,6 +480,8 @@ export type TestKey = {
   counterRaw: number | null;
   /** The panel's log rows matched to its requests: their ids and what each charged, in the panel's raw unit. */
   rows: Array<{ id: string; raw: number }>;
+  /** Why it stopped sending before its last request, in plain words: said on each model it left unsent ("Not sent: …"). */
+  stopped?: string;
 };
 
 /** A run of price tests or a speed test while it is sent (TestRuns). */
@@ -349,6 +502,11 @@ export type TestRun = {
   firstSentAt: number | null;
   /** The panel's own rows found for these requests that charged something (test rows), and how many charged nothing. */
   rows: UsageLog[]; zeroRows: number;
+  /** Groups whose models the run asks the panel for, and what it answered: the models it named, or why it could not say. */
+  find: string[];
+  found: Map<string, { models: string[] } | { error: string }>;
+  /** A quick test of one model (planModelTest). */
+  test?: 'model';
 };
 
 export type TestRunStart = Pick<TestRun, 'changeId' | 'kind' | 'upstreamId' | 'upstreamName' | 'platform' | 'capUsd' | 'usdPerRaw' | 'marketplace' | 'groups' | 'accountGroup'> & { built: BuiltTestRun };
@@ -373,15 +531,18 @@ export class TestRuns {
     built.ops.forEach((op, position) => {
       if (op.kind !== 'provider.createKey') return;
       const sends = built.ops.find((other): other is ProviderSendTestsOp => other.kind === 'provider.sendTests' && other.key.step === position);
+      // A key that only asks for its group's models sends nothing: it gets a token cap (FIND_KEY_USD), never 0.
+      const asks = sends?.mode === 'models';
       keys.set(position, {
         position, group: op.providerGroup ?? sends?.requests[0]?.group ?? '', name: op.name, keyId: null, quotaUsd: null,
-        firstEstimateUsd: sends?.requests[0]?.estimateUsd ?? 0, plannedUsd: sends?.requests.reduce((sum, request) => sum + request.estimateUsd, 0) ?? 0,
+        firstEstimateUsd: asks ? FIND_KEY_USD : sends?.requests[0]?.estimateUsd ?? 0, plannedUsd: asks ? FIND_KEY_USD : sends?.requests.reduce((sum, request) => sum + request.estimateUsd, 0) ?? 0,
         sent: [], counterRaw: null, rows: [],
       });
     });
+    const quick = (built.request as { test?: unknown } | null)?.test === 'model';
     const run: TestRun = {
-      ...rest, quotaPerUnit: 500_000, keys, firstSentAt: null, rows: [], zeroRows: 0,
-      items: built.plan.items,
+      ...rest, quotaPerUnit: 500_000, keys, firstSentAt: null, rows: [], zeroRows: 0, ...(quick ? { test: 'model' as const } : {}),
+      items: built.plan.items, find: built.plan.find ?? [], found: new Map(),
       urls: [...new Set(built.ops.flatMap(op => op.kind === 'provider.sendTests' ? op.requests.map(request => request.address).filter((url): url is string => Boolean(url)) : []))],
     };
     this.runs.set(start.changeId, run);
@@ -389,6 +550,11 @@ export class TestRuns {
   }
 
   get(changeId: string): TestRun | undefined { return this.runs.get(changeId); }
+
+  /** How many requests the key made at step `keyStep` has started so far (the one in flight included). */
+  sentSoFar(changeId: string, keyStep: number): number | undefined {
+    return this.runs.get(changeId)?.keys.get(keyStep)?.sent.length;
+  }
 
   /**
    * Why no new step of a run may start at `now` (the executor's stopWhen):
@@ -678,6 +844,77 @@ export function billedTokens(run: Pick<TestRun, 'keys' | 'rows' | 'marketplace'>
   return { group: item.group, model: item.model, note: sentences.join(' '), requests: flagged.map(entry => entry.request) };
 }
 
+// ---------------------------------------------------------------- Quick tests
+
+/** Whether a log row shows what each part of its request cost: Sub2API's cost of each part, or New API's exact factors. */
+export const showsParts = (log: UsageLog): boolean => Boolean(log.componentCosts) || (log.ratios?.group !== undefined && !log.ratiosRounded);
+
+const median = (values: number[]): number | null => {
+  if (!values.length) return null;
+  const sorted = [...values].sort((left, right) => left - right);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
+};
+/** Output tokens a reply needs before its speed says anything. */
+const SPEED_MIN_TOKENS = 10;
+
+/**
+ * A quick test as it came out (ModelTest), from what its requests recorded
+ * and the panel's rows found for them. Times are medians over the requests
+ * answered in full. The cache: over the requests after the first answered
+ * one (which writes it), the cached tokens read ÷ their prompt tokens; each
+ * request's cached tokens are what its reply or its log row says, the
+ * larger; its prompt, what its reply says in all (Claude's `input_tokens`
+ * leave the cache out, so it is added back), else its row's, else its size.
+ */
+export function modelTestOf(run: Pick<TestRun, 'keys' | 'rows' | 'items'>, changeId: string, at: string, spentUsd?: number): ModelTest | undefined {
+  const item = run.items[0];
+  if (!item) return undefined;
+  const sent = [...run.keys.values()].flatMap(key => key.sent).filter(request => request.group === item.group && request.model === item.model);
+  const answered = sent.filter(request => request.ok);
+  const rowOf = (request: SentTest) => request.rowId ? run.rows.find(row => row.id === request.rowId) : undefined;
+  const known = (value: number | null | undefined): value is number => typeof value === 'number' && Number.isFinite(value);
+  const ttftMs = median(answered.map(request => request.firstTokenMs).filter(known));
+  const latencyMs = median(answered.map(request => request.totalMs).filter(known));
+  const tokensPerSec = median(answered.flatMap(request => known(request.totalMs) && known(request.firstTokenMs) && known(request.outputTokens) && request.outputTokens >= SPEED_MIN_TOKENS && request.totalMs > request.firstTokenMs
+    ? [request.outputTokens / ((request.totalMs - request.firstTokenMs) / 1000)] : []));
+  const outputTokens = median(answered.map(request => request.outputTokens).filter(known));
+  const cached = (request: SentTest, part: 'read' | 'write'): number | null => {
+    const said = part === 'read' ? request.cacheReadTokens : request.cacheWriteTokens;
+    const row = rowOf(request);
+    // A row's 0 says something only where rows show cache figures at all (One API's never do).
+    const counts = row && (row.cacheReadTokens > 0 || row.cacheWriteTokens > 0 || showsParts(row));
+    const logged = counts ? (part === 'read' ? row.cacheReadTokens : row.cacheWriteTokens) : undefined;
+    return known(said) || known(logged) ? Math.max(said ?? 0, logged ?? 0) : null;
+  };
+  // A Claude-format reply's input leaves its cached tokens out and an OpenAI-style one counts them in; a log row always leaves them out (UsageLog).
+  const promptOf = (request: SentTest): number => {
+    const row = rowOf(request);
+    const read = cached(request, 'read') ?? 0, write = cached(request, 'write') ?? 0;
+    const said = !known(request.inputTokens) ? null : request.api === 'messages' ? request.inputTokens + read + write : request.inputTokens;
+    const total = said ?? (row ? row.inputTokens + row.cacheReadTokens + row.cacheWriteTokens : request.sizedInputTokens ?? CACHE_PROMPT_TOKENS);
+    // Never less than what was read from the cache (a relay that counts its input another way).
+    return Math.max(total, read);
+  };
+  const later = answered.slice(1);
+  const reads = later.map(request => cached(request, 'read'));
+  const readTokens = reads.filter(known).reduce((sum, value) => sum + value, 0);
+  const writeTokens = answered.map(request => cached(request, 'write')).filter(known).reduce((sum, value) => sum + value, 0);
+  const prompts = later.reduce((sum, request) => sum + promptOf(request), 0);
+  const hitPct = later.length && reads.some(known) && prompts > 0 ? Math.min(100, Number((readTokens / prompts * 100).toFixed(1))) : null;
+  const state: ModelTest['cache']['state'] = !later.length ? 'not_tested' : hitPct === null ? 'unknown' : hitPct >= 50 ? 'hit' : hitPct > 0 ? 'partial' : 'miss';
+  const failed = sent.find(request => !request.ok && request.message)?.message ?? [...run.keys.values()].find(key => key.stopped)?.stopped;
+  return {
+    group: item.group, model: item.model, at, changeId, api: sent[0]?.api ?? 'chat_completions',
+    requests: sent.filter(request => request.reached).length, answered: answered.length,
+    ttftMs: ttftMs === null ? null : Math.round(ttftMs), latencyMs: latencyMs === null ? null : Math.round(latencyMs),
+    tokensPerSec: tokensPerSec === null ? null : Number(tokensPerSec.toFixed(1)), outputTokens: outputTokens === null ? null : Math.round(outputTokens),
+    cache: { state, hitPct, readTokens, writeTokens },
+    ...(answered.length ? {} : { message: (failed ? failed.replace(/[.!]*$/, '.') : 'No request was answered.').slice(0, 300) }),
+    ...(spentUsd !== undefined ? { spentUsd } : {}),
+  };
+}
+
 // ---------------------------------------------------------------- Requests
 
 const FILLER = ['river', 'stone', 'cloud', 'maple', 'lantern', 'harbor', 'meadow', 'copper', 'violet', 'ember', 'canyon', 'willow'];
@@ -712,23 +949,57 @@ export function testPrompt(inputTokens: number, maxTokens: number, tag?: string)
   return tag ? `${tag}\n${prompt}` : prompt;
 }
 
-/** The body of one test request. Every one sets max_tokens; a streamed chat completion asks for its usage at the end. `tag`: its prompt's first line (testTag). */
+/**
+ * The body of one test request. Every one sets max_tokens; a streamed chat
+ * completion asks for its usage at the end. `tag`: its prompt's first line
+ * (testTag). A `cached` Claude-format request marks its prompt for the cache
+ * (`cache_control`, the 5-minute kind); OpenAI-style providers cache a long
+ * enough prompt by themselves.
+ */
 export function testBody(request: SizedTestRequest, tag?: string): Record<string, unknown> {
-  const messages = [{ role: 'user', content: testPrompt(request.inputTokens ?? SPEED_INPUT_TOKENS, request.maxTokens, tag) }];
+  const prompt = testPrompt(request.inputTokens ?? SPEED_INPUT_TOKENS, request.maxTokens, tag);
+  const content = request.cached && request.api === 'messages' ? [{ type: 'text', text: prompt, cache_control: { type: 'ephemeral' } }] : prompt;
+  const messages = [{ role: 'user', content }];
   return request.api === 'messages'
     ? { model: request.model, max_tokens: request.maxTokens, messages, stream: request.stream }
     : { model: request.model, max_tokens: request.maxTokens, messages, stream: request.stream, ...(request.stream ? { stream_options: { include_usage: true } } : {}) };
 }
 
-/** The tokens a JSON reply says it used. */
-function usageOf(body: unknown): { input: number | null; output: number | null } {
-  const usage = record(record(body).usage);
-  return { input: finite(usage.input_tokens) ?? finite(usage.prompt_tokens) ?? null, output: finite(usage.output_tokens) ?? finite(usage.completion_tokens) ?? null };
+/**
+ * The cached tokens a usage says were read and written, each undefined when
+ * it does not say: Claude's `cache_read_input_tokens` and
+ * `cache_creation_input_tokens`; OpenAI's `prompt_tokens_details.cached_tokens`
+ * (chat) or `input_tokens_details.cached_tokens` (responses); DeepSeek's
+ * `prompt_cache_hit_tokens`.
+ */
+export function cacheTokensOf(usage: Record<string, unknown>): { read?: number; write?: number } {
+  const read = finite(usage.cache_read_input_tokens) ?? finite(record(usage.prompt_tokens_details).cached_tokens) ?? finite(record(usage.input_tokens_details).cached_tokens) ?? finite(usage.prompt_cache_hit_tokens);
+  const write = finite(usage.cache_creation_input_tokens);
+  return { ...(read === undefined ? {} : { read }), ...(write === undefined ? {} : { write }) };
 }
+
+/** The tokens a JSON reply says it used. */
+function usageOf(body: unknown): { input: number | null; output: number | null; cacheRead?: number; cacheWrite?: number } {
+  const usage = record(record(body).usage);
+  const cache = cacheTokensOf(usage);
+  return {
+    input: finite(usage.input_tokens) ?? finite(usage.prompt_tokens) ?? null, output: finite(usage.output_tokens) ?? finite(usage.completion_tokens) ?? null,
+    ...(cache.read === undefined ? {} : { cacheRead: cache.read }), ...(cache.write === undefined ? {} : { cacheWrite: cache.write }),
+  };
+}
+
+/**
+ * Whether streamed text holds a model's first token: a Claude content delta
+ * (text or thinking), or an OpenAI-style delta with some text or reasoning in
+ * it (the first chunk often carries only the role, or empty content).
+ */
+const FIRST_TOKEN = /"type"\s*:\s*"content_block_delta"|"delta"\s*:\s*\{[^{}]*"(?:content|reasoning_content|reasoning)"\s*:\s*"(?!")/;
+export const hasFirstToken = (text: string): boolean => FIRST_TOKEN.test(text);
 
 /** What a streamed reply said: its tokens, whether it reached its end, the words of an error event, and how many events it held. */
 /** `thinking`: set only when the reply showed thinking; its token count when the usage gave one, else null. */
-export type StreamRead = { input: number | null; output: number | null; complete: boolean; error: string | null; events: number; thinking?: number | null };
+/** `cacheRead` and `cacheWrite`: the cached tokens its usage said it read and wrote (left out when it did not say). */
+export type StreamRead = { input: number | null; output: number | null; complete: boolean; error: string | null; events: number; thinking?: number | null; cacheRead?: number; cacheWrite?: number };
 
 /**
  * Reads a streamed reply (server-sent events) to its end: Anthropic
@@ -767,6 +1038,9 @@ export function readStream(body: string): StreamRead {
     const usage = record(type === 'message_start' ? record(value.message).usage : type.startsWith('response.') ? record(value.response).usage : value.usage);
     read.input = finite(usage.input_tokens) ?? finite(usage.prompt_tokens) ?? read.input;
     read.output = finite(usage.output_tokens) ?? finite(usage.completion_tokens) ?? read.output;
+    const cache = cacheTokensOf(usage);
+    if (cache.read !== undefined) read.cacheRead = cache.read;
+    if (cache.write !== undefined) read.cacheWrite = cache.write;
     // Thinking: Anthropic thinking blocks, OpenAI-style reasoning deltas or reasoning items, or a usage that counts reasoning tokens.
     const reasoning = finite(record(usage.completion_tokens_details).reasoning_tokens) ?? finite(record(usage.output_tokens_details).reasoning_tokens);
     const started = record(value.content_block), delta = record(value.delta);
@@ -892,6 +1166,36 @@ export function createTestHandlers(options: TestHandlerOptions): TestHandlers {
   const clock = options.clock ?? (() => performance.now());
   const notRunning = { state: 'failed' as const, message: 'This test is not running on this server any more, so nothing was sent.', notSent: true, definite: true };
 
+  /**
+   * A key that only asks which models its group serves (found-models.ts):
+   * one `GET /v1/models` to the preferred API address. It calls no model,
+   * so nothing is charged. What the panel names, or why it named nothing,
+   * is kept on the run for its result.
+   */
+  const askModels = async (op: ProviderSendTestsOp, ctx: RunContext, run: TestRun, group: string, sealed: string, address: string | undefined) => {
+    const failed = (error: string) => {
+      run.found.set(group, { error: error.slice(0, 200) });
+      return { state: 'done' as const, note: 'The panel named no models.', warning: error.slice(0, 200) };
+    };
+    if (!address) return failed('The provider has no API address.');
+    let opened;
+    try { opened = ctx.keys.open(sealed, { providerId: op.upstreamId, origin: address }); } catch (error) {
+      return failed(error instanceof Error ? error.message : 'The key could not be opened.');
+    }
+    try {
+      const reply = await ctx.panel(op.upstreamId).withKey({ url: `${new URL(address).origin}/v1/models`, origins: opened.origins, key: opened.key, method: 'GET', timeoutMs: MODELS_MS });
+      if (reply.status < 200 || reply.status >= 300) {
+        const said = replyMessage(reply.body, keySecrets(opened.key));
+        return failed(scrub(`The panel answered HTTP ${reply.status}${said ? `: ${said}` : ''}`, keySecrets(opened.key)));
+      }
+      const models = modelIdsOf(reply.body);
+      run.found.set(group, { models });
+      return { state: 'done' as const, note: models.length ? `The panel named ${models.length} model${models.length === 1 ? '' : 's'}.` : 'The panel named no model for this group.' };
+    } catch (error) {
+      return failed(outcomeOfFailure(error, keySecrets(opened.key)).message);
+    }
+  };
+
   const sendTests = {
     check: async () => 'send' as const,
     async send(op: ProviderSendTestsOp, ctx: RunContext) {
@@ -902,19 +1206,31 @@ export function createTestHandlers(options: TestHandlerOptions): TestHandlers {
       if (!sealed) return { state: 'failed' as const, message: 'The temporary key is no longer kept here, so no request was sent. Clean up deletes it.', notSent: true, definite: true };
       let preferred: string | undefined;
       try { preferred = (await options.originsOf(op.upstreamId)).provider[0]; } catch { preferred = undefined; }
+      if (op.mode === 'models') return askModels(op, ctx, run, key.group, sealed, preferred);
       const wire = ctx.panel(op.upstreamId);
       let stopped: string | null = null;
+      /** The same, as said on each model left unsent. */
+      let unsent: string | null = null;
       /** Models the panel refused in this group, and addresses that did not answer or refused (speed test): their other requests are not sent. */
       const refusedModels = new Set<string>(), silentAddresses = new Set<string>();
+      /** One prompt per model for its `cached` requests: their shared first line, from the first of them. */
+      const cacheTags = new Map<string, string>();
       for (const [index, request] of (op.requests as SizedTestRequest[]).entries()) {
-        if (ctx.draining()) { stopped = 'the server is restarting'; break; }
+        if (ctx.draining()) { stopped = 'the server is restarting'; unsent = 'the server was restarting'; break; }
         const at = now(ctx);
-        if (run.firstSentAt !== null && at - run.firstSentAt >= op.maxMs) { stopped = `${Math.round(op.maxMs / 1000)} s passed since the first request`; break; }
+        if (run.firstSentAt !== null && at - run.firstSentAt >= op.maxMs) {
+          stopped = `${Math.round(op.maxMs / 1000)} s passed since the first request`;
+          unsent = `this run’s ${Math.round(op.maxMs / 1000)} s ran out before it (the models before it answered slowly)`;
+          break;
+        }
         const spent = key.sent.reduce((sum, sent) => sum + (sent.reached ? sent.estimateUsd : 0), 0);
-        if (key.quotaUsd !== null && spent + request.estimateUsd > key.quotaUsd * (1 + 1e-9)) { stopped = 'the next request could pass the key’s cap'; break; }
+        if (key.quotaUsd !== null && spent + request.estimateUsd > key.quotaUsd * (1 + 1e-9)) { stopped = 'the next request could pass the key’s cap'; unsent = 'it could have passed this run’s spend limit'; break; }
         const address = request.address ?? preferred;
         if (refusedModels.has(request.model) || (address && silentAddresses.has(address))) continue;
-        const sent: SentTest = { group: request.group, model: request.model, address: request.address ?? null, at, reached: false, status: null, ok: false, billed: 'no', requestId: null, inputTokens: null, outputTokens: null, estimateUsd: request.estimateUsd, firstByteMs: null, sizedInputTokens: request.inputTokens ?? SPEED_INPUT_TOKENS, maxTokens: request.maxTokens };
+        const sent: SentTest = {
+          group: request.group, model: request.model, address: request.address ?? null, at, reached: false, status: null, ok: false, billed: 'no', requestId: null, inputTokens: null, outputTokens: null,
+          estimateUsd: request.estimateUsd, firstByteMs: null, sizedInputTokens: request.inputTokens ?? SPEED_INPUT_TOKENS, maxTokens: request.maxTokens, ...(request.cached ? { cached: true as const, api: request.api } : {}),
+        };
         key.sent.push(sent);
         if (!address) { sent.message = 'The provider has no API address.'; continue; }
         let opened;
@@ -923,24 +1239,39 @@ export function createTestHandlers(options: TestHandlerOptions): TestHandlers {
           continue;
         }
         run.firstSentAt ??= at;
+        // Cached requests of one model share their first line, so the later ones can read what the first wrote.
+        const own = testTag(ctx.changeId, op.key.step, index);
+        const tag = request.cached ? cacheTags.get(request.model) ?? (cacheTags.set(request.model, own), own) : own;
         const started = clock();
         let firstByte: number | null = null;
+        // The first token, found in the stream as it arrives (only the tail is kept: a token's marker is short).
+        let firstToken: number | null = null, tail = '';
+        const timed = op.mode === 'model' || request.cached;
         try {
           const reply = await wire.withKey({
             url: `${new URL(address).origin}${request.api === 'messages' ? '/v1/messages' : '/v1/chat/completions'}`, origins: opened.origins, key: opened.key, method: 'POST',
-            body: testBody(request, testTag(ctx.changeId, op.key.step, index)), headers: request.api === 'messages' ? { 'anthropic-version': '2023-06-01' } : {},
+            body: testBody(request, tag), headers: request.api === 'messages' ? { 'anthropic-version': '2023-06-01' } : {},
             timeoutMs: REQUEST_MS, firstByteTimeoutMs: FIRST_BYTE_MS,
             onFirstByte: () => { firstByte ??= clock(); },
+            ...(timed ? { onChunk: (text: string) => {
+              if (firstToken !== null) return;
+              tail = `${tail.slice(-2_000)}${text}`;
+              if (hasFirstToken(tail)) firstToken = clock();
+            } } : {}),
           });
+          const ended = clock();
           const answered = reply.status >= 200 && reply.status < 300;
           // A streamed reply comes as text; a panel that answers with JSON instead is read as such.
           const stream = answered && typeof reply.body === 'string' ? readStream(reply.body) : null;
           const usage = stream ?? usageOf(reply.body);
           const billed: Billed = !answered ? 'no' : stream && !stream.complete ? 'maybe' : 'yes';
+          const since = (mark: number | null) => mark === null ? null : Math.max(0, Math.round(mark - started));
           Object.assign(sent, {
             reached: true, status: reply.status, ok: billed === 'yes', billed, requestId: reply.headers['x-client-request-id'] ?? null,
-            inputTokens: usage.input, outputTokens: usage.output, firstByteMs: firstByte === null ? null : Math.max(0, Math.round(firstByte - started)),
+            inputTokens: usage.input, outputTokens: usage.output, firstByteMs: since(firstByte),
             ...(stream?.thinking !== undefined ? { thinkingTokens: stream.thinking } : {}),
+            // A stream whose first token was not found (an unusual relay) is timed to its first byte; a reply that was not streamed says nothing.
+            ...(timed ? { firstTokenMs: since(firstToken ?? (stream ? firstByte : null)), totalMs: since(ended), cacheReadTokens: usage.cacheRead ?? null, cacheWriteTokens: usage.cacheWrite ?? null } : {}),
           });
           if (!answered) {
             const said = replyMessage(reply.body, keySecrets(opened.key));
@@ -948,7 +1279,7 @@ export function createTestHandlers(options: TestHandlerOptions): TestHandlers {
             const code = replyCode(reply.body);
             if (code) sent.code = code;
             // The key is refused, spent or expired: its other requests would be refused too.
-            if (reply.status === 401 || reply.status === 403 || reply.status === 429) { stopped = sent.message; break; }
+            if (reply.status === 401 || reply.status === 403 || reply.status === 429) { stopped = sent.message; unsent = `the panel refused ${request.model} before it in this group (${sent.message.replace(/[.!]+$/, '')})`; break; }
             // The group does not serve this model (every address would say so), or a price test's request was refused: the model's other requests are not sent.
             // A speed test's other refusal belongs to that address (a CDN's 502, a host that does not route the API): the next address is still timed.
             if (op.mode === 'speed' && !isNotServedReply(reply.status, sent.message, code)) silentAddresses.add(address);
@@ -966,10 +1297,15 @@ export function createTestHandlers(options: TestHandlerOptions): TestHandlers {
           if (sent.reached) {
             // No reply: the next request would most likely wait as long. A speed test moves on to the next address.
             if (op.mode === 'speed') silentAddresses.add(address);
-            else { stopped = `${outcome.message.replace(/[.!]+$/, '')}, so this group’s other requests were not sent`; break; }
+            else {
+              stopped = `${outcome.message.replace(/[.!]+$/, '')}, so this group’s other requests were not sent`;
+              unsent = `${request.model} before it in this group got no full reply (${outcome.message.replace(/[.!]+$/, '')})`;
+              break;
+            }
           }
         }
       }
+      if (unsent) key.stopped = unsent;
       const reached = key.sent.filter(sent => sent.reached).length;
       const answered = key.sent.filter(sent => sent.ok).length;
       const failures = [...new Set(key.sent.filter(sent => !sent.ok && sent.message).map(sent => sent.message!))];
@@ -1037,8 +1373,10 @@ export function createTestHandlers(options: TestHandlerOptions): TestHandlers {
         for (const log of logs) if (log.chargedQuotaUsd > 0) rows.push(log); else run.zeroRows += 1;
       }
       run.rows.push(...rows);
-      if (rows.length) {
-        try { await options.saveRows(op.upstreamId, rows); } catch (error) { failures.push(error instanceof Error ? error.message : 'The rows could not be kept.'); }
+      // A quick test's rows join the prices only where each shows what its parts cost: elsewhere a row of one long cached prompt could keep a fitted price from separating.
+      const kept = run.test === 'model' ? rows.filter(showsParts) : rows;
+      if (kept.length) {
+        try { await options.saveRows(op.upstreamId, kept); } catch (error) { failures.push(error instanceof Error ? error.message : 'The rows could not be kept.'); }
       }
       const charged = (sent: SentTest) => sent.reached && billedOf(sent) !== 'no';
       const expected = keys.reduce((sum, key) => sum + key.sent.filter(charged).length, 0);

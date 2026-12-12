@@ -55,6 +55,8 @@ function isStoredAuth(value: unknown): value is StoredAuth {
   if (auth.method === 'browser_session') {
     return isText(auth.accessToken) && isText(auth.refreshToken) && typeof auth.accessExpiresAt === 'number' && Number.isFinite(auth.accessExpiresAt) && isText(auth.account);
   }
+  // A sign-in kept in Chrome: only the hash of the extension's secret (relay.ts).
+  if (auth.method === 'browser_relay') return isText(auth.secretHash) && /^[0-9a-f]{64}$/.test(auth.secretHash) && isText(auth.account);
   return false;
 }
 

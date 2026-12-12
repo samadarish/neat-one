@@ -164,10 +164,12 @@ describe('a marketplace price on Groups & prices', () => {
 
     const row = [...host.querySelectorAll<HTMLTableRowElement>('.pd-group-models tbody tr')].find(item => item.textContent?.includes('kimi-k3'))!;
     expect(row.className).toContain('pd-has-paid');
-    const cells = [...row.querySelectorAll('td')].map(cell => cell.textContent);
-    expect(cells.slice(1, 4)).toEqual(['$0.048', '$0.24', '$0.0048']);
+    // One small cell: input and output, then the cache's read and write.
+    const price = row.querySelectorAll('td')[1]!;
+    expect([...price.querySelectorAll('.mono')].map(cell => cell.textContent).slice(0, 3)).toEqual(['$0.048', '$0.24', '$0.0048']);
     // The placeholder list is not offered on hover: it is not what anyone pays.
-    expect(row.querySelectorAll('td')[1]!.getAttribute('title')).toBeNull();
+    expect(price.getAttribute('title')).toBeNull();
+    expect(price.querySelectorAll('[title]')).toHaveLength(0);
     expect(row.querySelector('.pd-source')?.textContent).toBe(' From your logs · last 4h');
 
     const line = row.nextElementSibling!;

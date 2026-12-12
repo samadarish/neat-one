@@ -74,7 +74,7 @@ export function Compare({ onNotice }: { onNotice(message: string): void }) {
         <tbody>{rows.map(row => <CompareRowView key={row.catalogModelId} row={row} component={component} blend={blend} onShowAll={() => setOpen(row)} />)}</tbody>
       </table></div>}
     </Card>
-    <SourceLine>Each model shows {providerName ? <>the groups of <b>{providerName}</b></> : <>its {data!.filter.shown} cheapest provider groups</>}, by real cost after your top-ups, and any serving <b>{selling}</b> now (<span className="pd-now-key">In use</span>); <b>Show all</b> lists every one. Each price is per 1M tokens, with your margin against what {selling} earns underneath. <span className="pd-cheapest-key">Outlined</span> is the cheapest for that model by blended cost. <ScrollText size={11} /> means the price was worked out from usage logs. <AlertTriangle size={11} /> means the panel’s own logs charge {CHARGED_MISMATCH_PCT}% or more away from its price list, and the price is what they charge. What {selling} earns is from your Sub2API, <ReadAt at={readTimeOf(data!)} />.</SourceLine>
+    <SourceLine>Each model shows {providerName ? <>the groups of <b>{providerName}</b></> : <>its {data!.filter.shown} cheapest provider groups</>}, by real cost after your top-ups, and any serving <b>{selling}</b> now (<span className="pd-now-key">In use</span>); <b>Show all</b> lists every one. Each price is per 1M tokens, with your margin against what {selling} earns underneath. <span className="pd-cheapest-key">Outlined</span> is the cheapest for that model by blended cost. <ScrollText size={11} /> means the price was worked out from usage logs. <AlertTriangle size={11} /> means the panel’s own logs charge {CHARGED_MISMATCH_PCT}% or more away from its price list, and the price is what they charge. What {selling} earns is from your Sub2API, <ReadAt at={readTimeOf(data!)} />. Models {selling} sells that are not in your catalog come last, matched to providers by name.</SourceLine>
     <Unmatched report={data!} onNotice={onNotice} />
     <ShowAllModal row={open} group={data!.sellingGroup?.id} selling={selling} component={component} blend={blend} onClose={() => setOpen(undefined)} />
   </>;
@@ -108,7 +108,7 @@ function CompareRowView({ row, component, blend, onShowAll }: { row: CompareView
   const sell = componentValue(row.sell, component, blend);
   const hidden = row.total - row.sources.length;
   return <tr>
-    <td><div className="pd-model"><span className={`pd-vendor-dot pd-vendor-${row.vendor}`} />{row.name}</div></td>
+    <td><div className="pd-model"><span className={`pd-vendor-dot pd-vendor-${row.vendor}`} />{row.name}</div>{row.notInCatalog && <small className="pd-muted pd-block" title="Your group sells it, but it is not in your model catalog: providers are matched by its name, and there is no official price.">Not in your catalog</small>}</td>
     <td className="align-right mono">{usd(sell)}</td>
     <td><div className="pd-offers">{row.sources.length ? row.sources.map((source, index) => {
       const price = priceOf(source, sell, component, blend);

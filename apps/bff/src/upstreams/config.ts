@@ -36,6 +36,10 @@ import { platforms, writeKinds, type Platform, type WriteKind, type WriteTrial }
  *   is off: pages still read your Sub2API with the signed-in admin's session.
  * - SUB2API_ADMIN_API_KEY_FULL_ACCESS (off): Stage 4. Accept a key that does
  *   not start with adm_sc_.
+ * - UPSTREAMS_FIND_MODELS_DAILY (on): with background work and changes on, each
+ *   Sub2API provider's groups that its panel lists no model in are asked once a
+ *   day which models they serve (a temporary key per group, capped at $0.001,
+ *   deleted straight after; no paid request). Set it to false to stop that.
  *
  * The three write lists are read leniently here, which runs in every BFF and
  * test, and refused only by checkUpstreamsSettings, which runs only with the
@@ -67,6 +71,8 @@ export type UpstreamsSettings = {
   adminApiKey?: string;
   /** Stage 4, SUB2API_ADMIN_API_KEY_FULL_ACCESS: accept an admin key that is not scoped (adm_sc_). */
   adminApiKeyFullAccess: boolean;
+  /** UPSTREAMS_FIND_MODELS_DAILY: the daily model discovery (daily-find.ts). Left out: on. It runs only with background work and changes on. */
+  findModelsDaily?: boolean;
   /**
    * Tests only, never read from the environment: the sample panels answer at
    * once instead of after their realistic delays.
@@ -153,6 +159,7 @@ export function readUpstreamsSettings(env: Record<string, string | undefined> = 
     background: readBoolean(env.UPSTREAMS_BACKGROUND),
     ...(adminApiKey ? { adminApiKey } : {}),
     adminApiKeyFullAccess: readBoolean(env.SUB2API_ADMIN_API_KEY_FULL_ACCESS),
+    findModelsDaily: readBoolean(env.UPSTREAMS_FIND_MODELS_DAILY, true),
   };
 }
 

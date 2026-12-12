@@ -53,8 +53,17 @@ export type UpstreamAuthView =
    * the owner connects again. `connectedAt` is when the last sign-in was
    * handed over: it stays set after the panel ends that sign-in ("Sign in
    * again") and is null when the provider was never connected.
+   *
+   * `keptIn: 'chrome'` (9 Dec 2026): for panels that tie a sign-in to one
+   * browser (session binding), the sign-in stays in the owner's Chrome, and
+   * the extension makes the panel calls from there (BrowserRelay). `chrome`
+   * says whether that Chrome is checking in now, and when it last did.
    */
-  | { method: 'browser_session'; account: string | null; connectedAt: string | null; state: 'connected' | 'needs_connect'; reason: string | null };
+  | {
+    method: 'browser_session'; account: string | null; connectedAt: string | null; state: 'connected' | 'needs_connect'; reason: string | null;
+    keptIn?: 'chrome';
+    chrome?: { online: boolean; lastSeenAt: string | null };
+  };
 
 export type SyncState = {
   status: 'ok' | 'error' | 'never';
@@ -144,6 +153,17 @@ export type UpstreamGroup = {
    * as the sync does). Sub2API's group check answers with this one.
    */
   ownName?: string;
+  /**
+   * Sub2API panels: the group's own type as the panel reports it (its
+   * `platform`: anthropic, openai, gemini, antigravity, grok, kimi, zhipu,
+   * deepseek, minimax, …, or composite for a mixed group). It decides which
+   * API a test request goes to. Not the panel's own type (`Upstream.platform`).
+   * Left out when not known: other panel types, a panel that does not send it,
+   * or a last sync from before it was read.
+   */
+  apiType?: string;
+  /** Sub2API panels: the group takes only Claude Code clients (`claude_code_only`), so it is never tested. Left out otherwise. */
+  claudeCodeOnly?: true;
   modelCount: number;
 };
 
@@ -454,6 +474,12 @@ export type UsageLog = {
   /** Sub2API: cost of each component before the multiplier, and the multiplier the request was charged at. */
   componentCosts?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number };
   multiplier?: number;
+  /**
+   * Sub2API: how the panel billed this request when not per token
+   * (`billing_mode`: `per_request`, `image`, `video`, …). Left out for
+   * per-token rows, other panels, and rows read before it was kept.
+   */
+  billingMode?: string;
   /** A request the dashboard sent itself to learn a price (see price tests). */
   test?: boolean;
   /** `group/model` of the derived price this log fed, if any. */
@@ -482,6 +508,13 @@ export type UsageLog = {
    * against `before`, so a floor is not taken for a different price.
    */
   minimumCharge?: { before: number };
+  /**
+   * Sub2API: the API path the request came in through, as the panel logged
+   * it (`inbound_endpoint`: `/v1/messages`, `/v1/chat/completions`,
+   * `/v1/responses`, …). It tells which format a group takes (TestFormat).
+   * Left out by other panels, older panels, and rows read before it was kept.
+   */
+  endpoint?: string;
 };
 
 // ---------------------------------------------------------------- Price changes
@@ -702,24 +735,93 @@ export type ErrorReport = {
 
 // ---------------------------------------------------------------- Price tests
 
+/** Where a price or speed test request goes: Claude's format (`/v1/messages`) or OpenAI's chat completions (`/v1/chat/completions`). */
+export type TestRequestApi = 'messages' | 'chat_completions';
+
+/**
+ * How the test requests of a Sub2API group are sent when the dashboard does
+ * not know its type (the panel's own type, such as "raccoon"), or the panel
+ * gives it none (the owner's ask, 10 Dec 2026).
+ * - `type`: a choice applies to every group of this type on the provider;
+ *   `group`: to this one group (the panel gives it no type).
+ * - `api`: the format used; null while nothing picked one, and the model is not tested.
+ * - `picked`: your choice (`yours`); the panel's own logs (`logs`: billed
+ *   requests in `seenIn` came in through that format, test requests
+ *   included); the model's name (`name`: Claude models Claude's format,
+ *   OpenAI models OpenAI's); null: not picked.
+ */
+export type TestFormat = { type?: string; group?: string; api: TestRequestApi | null; picked: 'yours' | 'logs' | 'name' | null; seenIn?: string };
+
 export type ProbeCandidate = {
   group: string;
   model: string;
-  /** Why it is offered: no price yet, or a check of a listed price. */
-  reason: 'missing' | 'spot_check';
+  /**
+   * Why it is offered: no price yet (`missing`), the cheapest listed price of
+   * its group not checked yet (`spot_check`), or any other model the
+   * provider offers, its price known already, to test again (`known`).
+   * Every model of every group is offered (the owner's rule, 9 Dec 2026).
+   */
+  reason: 'missing' | 'spot_check' | 'known';
+  /**
+   * How many requests a test sends it when "Requests per model" is left on
+   * Automatic: what its price still needs (service.ts autoTestRequests).
+   */
   requests: number;
   /** Rough real cost of the test requests, in USD. */
   estimateUsd: number;
-  /** Set when the model cannot be tested this way (per-call image models, …). */
+  /** Set when the model cannot be tested this way (per-call image models, a Sub2API group type that is not tested, …): why, in plain words. */
   skip?: string;
   /** The provider said it does not serve it there: shown, not offered (`skip` says so). */
   notServed?: NotServed;
+  /** Sub2API groups of a type the dashboard does not know, or with none: the format its test requests use, and how it was picked (TestFormat). */
+  format?: TestFormat;
+  /**
+   * Its cache price is not known and a price test can find it: “Find cache
+   * prices” adds two requests that share one long prompt, the first to
+   * write the cache and the second to read it (CACHE_PROMPT_TOKENS). Only
+   * where the panel's logs show what each part of a request cost (Sub2API,
+   * New API with its factors): a total alone cannot separate a cache price.
+   */
+  cacheable?: true;
+};
+
+/**
+ * A Sub2API provider group whose models the panel does not list (no model
+ * plaza or channel entry names one): a price test can ask the panel which
+ * models it serves, with a temporary key (`GET /v1/models`, which calls no
+ * model and costs nothing). `empty`: no model is known in it at all (not
+ * even from its logs). `found`: what an earlier ask found, and when (ISO).
+ * `skip`: why it cannot be asked.
+ */
+export type FindableGroup = { group: string; empty: boolean; found?: { count: number; at: string }; skip?: string };
+
+/**
+ * Finding models (Model discovery on a provider's page, and the daily discovery; the owner's rule, 9 Dec 2026).
+ * A run that only asks groups which models they serve takes up to this many groups; a run with paid
+ * requests keeps to PROBE_RUN_LIMITS.groups.
+ */
+export const FIND_GROUPS_PER_RUN = 8;
+/** The spend limit a run that only finds models is sent with: each key gets the smallest cap ($0.001) and no paid request is sent. */
+export const FIND_SPEND_USD = 0.01;
+/** The last daily model discovery of one provider (UPSTREAMS_FIND_MODELS_DAILY). */
+export type DailyFind = {
+  at: string;
+  /** False: it stopped early or could not start; `message` says why, and it is tried again after FIND_MODELS_RETRY_MS. */
+  ok: boolean;
+  /** Groups asked, and groups whose answer named at least one model. */
+  groups: number;
+  found: number;
+  message?: string;
 };
 
 export type ProbePlan = {
   upstreamId: string;
   platform: Platform;
   candidates: ProbeCandidate[];
+  /** Sub2API panels: groups whose models can be found by asking the panel (left out elsewhere). */
+  findable?: FindableGroup[];
+  /** Sub2API panels: the last daily model discovery, and when the next is due (whether it runs at all: UpstreamsMeta.findModelsDaily). */
+  daily?: { last?: DailyFind; nextAt: string | null };
   /** Real USD value of the panel balance, to check the test is affordable. */
   balanceUsd: number | null;
 };
@@ -735,14 +837,40 @@ export const planHashSchema = z.string().regex(/^[0-9a-f]{64}$/, 'This preview i
 
 /** The most one price test or model speed test may spend, in USD (the owner's decision, 4 Dec 2026). */
 export const MAX_TEST_SPEND_USD = 5;
+/**
+ * A name a provider's panel gave (a provider group, a model, a key), kept exactly as given: never trimmed,
+ * since panels keep spaces at the ends of names (panshiapi has three groups whose names end with one, 9 Dec 2026)
+ * and every lookup matches the name as the panel gives it. Only a blank name is refused.
+ */
+export const panelName = (max: number, blank = 'Required') => z.string().max(max).refine(value => value.trim().length > 0, blank);
+
 /** What one run of price tests covers at most: provider groups, test requests, and seconds after the first request. */
 export const PROBE_RUN_LIMITS = { groups: 3, requests: 12, seconds: 60 } as const;
+/**
+ * The most requests a price test sends one model ("Requests per model" in
+ * Test prices; the owner's ask, 9 Dec 2026). Left out, each model gets what
+ * it needs (ProbeCandidate `requests`).
+ */
+export const MAX_REQUESTS_PER_MODEL = 6;
 
-const probeItemsSchema = z.array(z.object({ group: z.string().trim().min(1).max(120), model: z.string().trim().min(1).max(200) })).min(1, 'Choose at least one model to test').max(50);
+/** Models to test (at most 50 a plan; the console sends the rest in later runs). Empty when a run only finds models. */
+const probeItemsSchema = z.array(z.object({ group: panelName(120), model: panelName(200) })).max(50);
+/** The most groups one plan may ask for their models (the runs after it take the rest). */
+export const MAX_PROBE_FIND = 50;
+/** Sub2API provider groups whose models to find (FindableGroup), by name. */
+const probeFindSchema = z.array(panelName(120)).max(MAX_PROBE_FIND);
 const testSpendSchema = z.number().positive('Enter a limit above $0').max(MAX_TEST_SPEND_USD, `At most $${MAX_TEST_SPEND_USD} a test`);
 
-/** POST …/:id/probe/plan: the price tests to preview. Temporary keys are always deleted afterwards. */
-export const probePlanInputSchema = z.object({ items: probeItemsSchema, maxSpendUsd: testSpendSchema });
+/**
+ * POST …/:id/probe/plan: the price tests to preview, and the groups whose models to find. Temporary keys are always deleted afterwards.
+ * `requestsPerModel`: the owner's own count for every model tested; left out, each gets what it needs (Automatic).
+ */
+export const probePlanInputSchema = z.object({
+  items: probeItemsSchema, find: probeFindSchema.optional(), maxSpendUsd: testSpendSchema,
+  /** Also find cache prices: two more requests for each model whose cache price a test can find (ProbeCandidate `cacheable`). */
+  cache: z.boolean().optional(),
+  requestsPerModel: z.number().int().min(1).max(MAX_REQUESTS_PER_MODEL, `At most ${MAX_REQUESTS_PER_MODEL} requests per model`).optional(),
+});
 export type ProbePlanInput = z.infer<typeof probePlanInputSchema>;
 /** POST …/:id/probe (Stage 3): the same, with the preview's hash and the click's client token. */
 export const probeApplyInputSchema = probePlanInputSchema.extend({ planHash: planHashSchema, clientToken: clientTokenSchema });
@@ -764,6 +892,9 @@ export type ProbeRunPlan = {
   items: Array<{ group: string; model: string }>;
   later: Array<{ group: string; model: string }>;
   skipped: Array<{ group: string; model: string; reason: string }>;
+  /** Groups whose models this run finds (FindableGroup), and those left for another run. Left out when none were asked for. */
+  find?: string[];
+  findLater?: string[];
   /** Rough real cost of the run, in USD. */
   estimateUsd: number;
   /** About how long the run takes, for the dialog ("about N s"). */
@@ -837,7 +968,7 @@ export type ProbeResult = {
    * worked out from logs for a model it does not list), `charged` what the logs
    * charge when they disagree with the list, and `real` the price now used, in USD.
    */
-  items: Array<{ group: string; model: string; ok: boolean; message: string; requests: number; listed?: PriceComponents; charged?: PriceComponents; real?: PriceComponents; billed?: BilledTokens }>;
+  items: Array<{ group: string; model: string; ok: boolean; message: string; requests: number; listed?: PriceComponents; charged?: PriceComponents; real?: PriceComponents; billed?: BilledTokens; cache?: string }>;
   requests: number;
   /** Charged by the panel, in its own unit, and in real USD: what it shows so far (`spend`). */
   spentRaw: number;
@@ -851,6 +982,61 @@ export type ProbeResult = {
   leftover?: Array<{ name: string; keyId: string | null }>;
   /** Stage 3: one note per marketplace item ("served by one seller's channel …"). */
   marketplace?: string[];
+  /** Groups whose models the run asked the panel for: the models it named, or why none were found. */
+  found?: Array<{ group: string; ok: boolean; models: string[]; message: string }>;
+};
+
+/**
+ * What a model's cache did in a quick test: the share of the prompt the
+ * panel served from the cache on the requests after the first (which writes
+ * it). `hit`: most of it (50% or more), `partial`: some, `miss`: none,
+ * `unknown`: neither the replies nor the panel's logs said, `not_tested`:
+ * fewer than two requests were answered.
+ */
+export type ModelTestCache = {
+  state: 'hit' | 'partial' | 'miss' | 'unknown' | 'not_tested';
+  /** Cached tokens read ÷ prompt tokens, over the requests after the first, in %. */
+  hitPct: number | null;
+  readTokens: number; writeTokens: number;
+};
+
+/**
+ * The newest quick test of one model in one provider group (the button at
+ * the right of its row): QUICK_TEST requests of one long prompt, the first
+ * writing the cache. Times are medians over the requests answered, in ms:
+ * to the first token (`ttftMs`), to the end (`latencyMs`); `tokensPerSec`
+ * is output tokens ÷ the time after the first token.
+ */
+export type ModelTest = {
+  group: string; model: string; at: string; changeId: string;
+  api: 'messages' | 'chat_completions';
+  requests: number; answered: number;
+  ttftMs: number | null; latencyMs: number | null; tokensPerSec: number | null;
+  /** Median output tokens a reply had. */
+  outputTokens: number | null;
+  cache: ModelTestCache;
+  /** Why it gave no figure (refused, no reply, …), in plain words. */
+  message?: string;
+  /** What the panel showed it charged, in USD, when known. */
+  spentUsd?: number;
+};
+
+/** POST …/:id/model-test: the quick test as it came out, its change-log entry and what the panel showed it charged. */
+export type ModelTestResult = {
+  test: ModelTest; changeId: string; spentUsd: number; spend: TestSpend;
+  /** Temporary keys that could not be deleted. The change log offers Clean up for them. */
+  leftover: Array<{ name: string; keyId: string | null }>;
+  billed?: BilledTokens;
+};
+
+/**
+ * Sync all (POST /sync-all): how many providers started syncing now, how many
+ * were syncing already, and the ones left out, each with why.
+ */
+export type SyncAllResult = {
+  started: number;
+  already: number;
+  skipped: Array<{ id: string; name: string; why: string }>;
 };
 
 export type UpstreamDetail = {
@@ -860,6 +1046,8 @@ export type UpstreamDetail = {
   /** The panel reads one sync makes, so it is clear what the dashboard asks for. */
   endpoints: Array<{ path: string; note: string }>;
   platformVersion: string | null;
+  /** The newest quick test of each model in each group (ModelTest). */
+  modelTests?: ModelTest[];
 };
 
 export type LogPage = { items: UsageLog[]; total: number };
@@ -914,6 +1102,13 @@ export type ConnectTicket = {
   providerName: string;
   /** ISO time, 10 minutes after the ticket was made. */
   expiresAt: string;
+  /**
+   * 'chrome': the sign-in stays in this Chrome (BrowserRelay): the extension
+   * asks Chrome to let it reach the panel, checks the sign-in itself, and
+   * sends the server only the account, never a token. Left out: the sign-in
+   * is handed to the server, as before.
+   */
+  keptIn?: 'chrome';
 };
 
 /** GET /portal/v1/admin/upstreams/:id/connect/:ticketId. The console polls it every 2 s. */
@@ -925,8 +1120,111 @@ export type ConnectStatus = {
   message: string | null;
 };
 
-/** The capture route's reply on success. Tokens are never echoed. */
-export type ConnectCaptureResult = { state: 'connected'; account: string };
+/**
+ * The capture route's reply on success. Tokens are never echoed. A sign-in
+ * kept in Chrome also gets `relay`: the secret the extension then checks in
+ * with (returned this once; the server keeps only its SHA-256), and where.
+ */
+export type ConnectCaptureResult = { state: 'connected'; account: string; relay?: RelayPairing };
+
+/*
+ * BrowserRelay (9 Dec 2026): for Sub2API panels that tie each sign-in to one
+ * browser (session binding) and have a captcha, so neither a password
+ * sign-in by the server nor Connect works. The sign-in stays in the owner's
+ * Chrome; the extension checks in with the server (poll), makes the panel
+ * calls the server queues from that Chrome, and posts the replies back
+ * (result). Only the calls in PROVIDER_RELAY_ROUTES are ever made, on the
+ * provider's own panel; never a sign-in, sign-out, password or payment path.
+ */
+
+/** The public path prefix of the relay routes: `${prefix}poll` and `${prefix}result`. Outside the session middleware, like the capture route. */
+export const PROVIDER_RELAY_PREFIX = '/portal/v1/upstreams-relay/';
+/** How long a poll waits for work before answering with none. */
+export const PROVIDER_RELAY_POLL_WAIT_MS = 20_000;
+/** The largest panel reply the extension sends back (and the server reads). */
+export const PROVIDER_RELAY_MAX_REPLY_BYTES = 8 * 1024 * 1024;
+/** The largest request body the server queues for the panel. */
+export const PROVIDER_RELAY_MAX_REQUEST_BYTES = 64 * 1024;
+/** At most this many providers checked in for by one poll. */
+export const PROVIDER_RELAY_MAX_PAIRINGS = 50;
+/** The request headers passed on to the panel; the extension adds the sign-in itself. */
+export const PROVIDER_RELAY_HEADERS: readonly string[] = Object.freeze(['accept', 'accept-language', 'content-type', 'idempotency-key']);
+/**
+ * Every panel call the relay makes: a method and an exact path from the
+ * panel root, where `:id` is a number. Any query string is allowed.
+ */
+export type RelayRoute = { method: 'GET' | 'POST' | 'DELETE'; path: string };
+export const PROVIDER_RELAY_ROUTES: ReadonlyArray<Readonly<RelayRoute>> = Object.freeze(([
+  { method: 'GET', path: '/api/v1/auth/me' },
+  { method: 'GET', path: '/api/v1/user/profile' },
+  { method: 'GET', path: '/api/v1/groups/available' },
+  { method: 'GET', path: '/api/v1/groups/rates' },
+  { method: 'GET', path: '/api/v1/model-plaza' },
+  { method: 'GET', path: '/api/v1/channels/available' },
+  { method: 'GET', path: '/api/v1/usage' },
+  { method: 'GET', path: '/api/v1/usage/errors' },
+  { method: 'GET', path: '/api/v1/keys' },
+  { method: 'GET', path: '/api/v1/keys/:id' },
+  { method: 'POST', path: '/api/v1/keys' },
+  { method: 'DELETE', path: '/api/v1/keys/:id' },
+] satisfies RelayRoute[]).map(route => Object.freeze(route)));
+
+/** Whether a panel call is one the relay makes (`path` from the panel root, with or without its query). */
+export function relayRouteAllowed(method: string, path: string): boolean {
+  if (typeof method !== 'string' || typeof path !== 'string' || path.length > 2048) return false;
+  const mark = path.indexOf('?');
+  const bare = mark < 0 ? path : path.slice(0, mark);
+  if (!bare.startsWith('/api/v1/') || /[\\#%]|\/\.|\/\//.test(bare)) return false;
+  return PROVIDER_RELAY_ROUTES.some(route => route.method === method.toUpperCase()
+    && new RegExp(`^${route.path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(':id', '[0-9]{1,20}')}$`).test(bare));
+}
+
+/** What the capture route returns with a sign-in kept in Chrome. */
+export type RelayPairing = { providerId: string; secret: string; pollUrl: string; resultUrl: string };
+
+/** One panel call for the extension to make. `path` is from the panel root, query included. */
+export type RelayJob = {
+  jobId: string;
+  providerId: string;
+  method: 'GET' | 'POST' | 'DELETE';
+  path: string;
+  /** Only PROVIDER_RELAY_HEADERS, lower case. */
+  headers: Record<string, string>;
+  body: string | null;
+  /** How long the panel has to answer. */
+  timeoutMs: number;
+};
+
+/** POST …/poll: the providers this Chrome checks in for. */
+export const relayPollInputSchema = z.object({
+  pairings: z.array(z.object({
+    providerId: z.string().min(1).max(100),
+    secret: z.string().regex(/^[A-Za-z0-9_-]{43}$/, 'This is not a relay secret.'),
+  })).min(1).max(PROVIDER_RELAY_MAX_PAIRINGS),
+});
+export type RelayPollInput = z.infer<typeof relayPollInputSchema>;
+/** Its reply: the calls to make now, and the providers whose pairing the server no longer has (the extension forgets them). */
+export type RelayPollResult = { jobs: RelayJob[]; forget: string[] };
+
+/**
+ * The headers a result names its pairing with (provider ID and secret), so
+ * the server checks the pairing before it reads a reply of up to 8 MiB.
+ */
+export const PROVIDER_RELAY_PAIRING_HEADERS = Object.freeze({ provider: 'x-kr-relay-provider', secret: 'x-kr-relay-secret' });
+
+/**
+ * POST …/result, with the pairing in PROVIDER_RELAY_PAIRING_HEADERS: how one
+ * call went. `reply`: the panel answered (any status). `failed`: it did
+ * not, or the extension refused to make it (`refused`: never sent).
+ */
+export const relayResultInputSchema = z.object({
+  jobId: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/),
+  outcome: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('reply'), status: z.number().int().min(100).max(599), contentType: z.string().max(200), body: z.string() }),
+    z.object({ kind: z.literal('failed'), failure: z.enum(['unreachable', 'timeout', 'too_large', 'refused', 'redirected']), message: z.string().max(300) }),
+  ]),
+});
+export type RelayResultInput = z.infer<typeof relayResultInputSchema>;
 
 /**
  * What a dashboard page sends the extension, with
@@ -992,10 +1290,22 @@ export type CompareSource = {
 };
 
 export type CompareRow = {
+  /**
+   * The row's ID: a catalog model ID, or for a model the selling group sells
+   * that is not in your catalog (`notInCatalog`), its name key (`raw:…`, as
+   * My groups joins it).
+   */
   catalogModelId: string;
   name: string;
-  vendor: Vendor;
+  /** Who makes the model; `unknown` only for a model not in your catalog whose name says nothing. */
+  vendor: VendorOrUnknown;
   lifecycle: 'active' | 'deprecated';
+  /**
+   * A model the selling group sells that is not in your catalog (9 Dec 2026):
+   * the provider groups that list a model of the same name (modelKey), and no
+   * official price. Those are no longer listed among the names not in the catalog.
+   */
+  notInCatalog?: true;
   /** What the chosen group of your Sub2API earns per 1M tokens, in USD. Null when that group does not sell the model. */
   sell: PriceComponents | null;
   sellBlended: number | null;
@@ -1063,7 +1373,7 @@ export type ChargedListing = { upstreamId: string; upstreamName: string; group: 
  *   cheapest provider groups, and any serving it in the selling group now.
  * - `upstreamId` (`?provider=`): that provider's groups for each model, and
  *   any serving it now.
- * - `model` (`?model=`, a catalog model ID): that model alone, with every
+ * - `model` (`?model=`, a row's `catalogModelId`): that model alone, with every
  *   provider group that lists it (“Show all”).
  */
 export type CompareView = Omit<CompareReport, 'rows' | 'unmatched'> & {
@@ -1098,7 +1408,25 @@ export type DashboardSettings = {
    * `spendLimitsOf`.
    */
   spend?: SpendLimits;
+  /** How many requests a quick test sends (Settings). Left out: DEFAULT_QUICK_TEST_REQUESTS; read it with `quickTestRequestsOf`. */
+  quickTestRequests?: number;
 };
+
+/**
+ * Quick tests (the button at the right of a model's row): how many requests
+ * one sends by default, and at most. Two or more test the cache: the first
+ * writes it, the rest read it.
+ */
+export const DEFAULT_QUICK_TEST_REQUESTS = 3;
+export const MAX_QUICK_TEST_REQUESTS = 10;
+/** The number of requests a quick test sends: the saved one, else the default. */
+export const quickTestRequestsOf = (settings: Pick<DashboardSettings, 'quickTestRequests'>): number => settings.quickTestRequests ?? DEFAULT_QUICK_TEST_REQUESTS;
+/**
+ * The prompt a cache test sends, in tokens: above the largest minimum a
+ * cache needs (4,096 tokens for some Claude models; 1,024 for OpenAI's; 512
+ * for the newest Claude models), so any model that caches can.
+ */
+export const CACHE_PROMPT_TOKENS = 4_600;
 
 /**
  * Spend limits for price tests and model speed tests, in USD: one test at
@@ -1540,6 +1868,12 @@ export type ChangeStep = {
   difference?: Difference[];
   /** Runs even after the change stopped (deleting a temporary key). */
   always?: boolean;
+  /**
+   * While a test step sends its requests: how many it has started (the one
+   * in flight included) of how many. Live from the server's memory, never
+   * stored, so a finished change has none.
+   */
+  progress?: { sent: number; total: number };
   /** Not needed: the key or account it acts on was never made (the change stopped before it). Never a failure. */
   notNeeded?: boolean;
   /** In an undo or retry preview: the value now, and the value it will have after. */
@@ -1577,8 +1911,13 @@ export type ChangePlan = {
   needsConfirm?: NeedsConfirm[];
 };
 
-/** The kinds of change. `speed_test` is the model speed test of a provider's API addresses. */
-export type ChangeKind = 'setup' | 'model_routing' | 'accounts_route' | 'price_test' | 'speed_test';
+/**
+ * The kinds of change. `speed_test` is the model speed test of a provider's
+ * API addresses. `remove_accounts` deletes paused accounts (and the keys this
+ * dashboard made for them); it counts as `model_routing` for
+ * UPSTREAMS_WRITE_KINDS.
+ */
+export type ChangeKind = 'setup' | 'model_routing' | 'accounts_route' | 'remove_accounts' | 'price_test' | 'speed_test';
 
 /**
  * The kinds of change UPSTREAMS_WRITE_KINDS can switch on one at a time
@@ -1650,8 +1989,10 @@ export type SetupStart = (typeof setupStarts)[number];
 
 /** An address switch moves at most this many accounts at once. */
 export const MAX_ROUTE_ACCOUNTS = 20;
+/** Deleting paused accounts takes at most this many at once. */
+export const MAX_REMOVE_ACCOUNTS = 20;
 
-const sourceRef = { upstreamId: z.string().trim().min(1).max(80), group: z.string().trim().min(1, 'Choose the provider group').max(120) };
+const sourceRef = { upstreamId: z.string().trim().min(1).max(80), group: panelName(120, 'Choose the provider group') };
 export const changeRequestSchema = z.discriminatedUnion('kind', [
   /**
    * Which provider groups serve one model in one of your groups. `sources: null` hands the choice back to Sub2API.
@@ -1680,6 +2021,15 @@ export const changeRequestSchema = z.discriminatedUnion('kind', [
     kind: z.literal('accounts_route'),
     accountIds: z.array(z.string().trim().min(1).max(40)).min(1, 'Choose at least one account').max(MAX_ROUTE_ACCOUNTS, `At most ${MAX_ROUTE_ACCOUNTS} accounts at a time`),
     url: z.string().trim().min(1).max(300),
+  }),
+  /**
+   * Deletes paused accounts from your Sub2API: each is taken out of every Model
+   * Routing rule naming it first, and the key this dashboard made for it (if it
+   * made it) is deleted from the provider's panel after it. Cannot be undone.
+   */
+  z.object({
+    kind: z.literal('remove_accounts'),
+    accountIds: z.array(z.string().trim().min(1).max(40)).min(1, 'Choose at least one account').max(MAX_REMOVE_ACCOUNTS, `At most ${MAX_REMOVE_ACCOUNTS} accounts at a time`),
   }),
 ]);
 export type ChangeRequest = z.infer<typeof changeRequestSchema>;
@@ -1816,7 +2166,8 @@ export const upstreamInputSchema = z.object({
     // does. The server checks it, since only it knows a token left out.
     z.object({ method: z.literal('access_token'), userId: z.string().trim().regex(/^\d{1,12}$/, 'User ID is a number').optional(), accessToken: z.string().trim().min(8, 'Paste the whole access token').max(512).optional() }),
     // Sub2API only: the sign-in is handed over from the browser with Connect, so the form carries no secret.
-    z.object({ method: z.literal('browser_session') }),
+    // keptIn 'chrome': it stays in the owner's Chrome, and the panel is read through it (BrowserRelay).
+    z.object({ method: z.literal('browser_session'), keptIn: z.literal('chrome').optional() }),
   ]),
   funding: fundingSchema,
   notes: z.string().trim().max(500).default(''),
@@ -1831,8 +2182,8 @@ export const isNewApiPersonalToken = (token: string | null | undefined): boolean
 /** Tests the addresses in the provider form before it is saved (quick test only: no key exists yet). */
 export const routeDraftInputSchema = upstreamInputSchema.pick({ baseUrl: true, routes: true });
 const testModelFields = {
-  group: z.string().trim().min(1, 'Choose the provider group').max(120),
-  model: z.string().trim().min(1, 'Choose the model').max(200),
+  group: panelName(120, 'Choose the provider group'),
+  model: panelName(200, 'Choose the model'),
   maxSpendUsd: testSpendSchema,
 };
 /**
@@ -1852,6 +2203,12 @@ export type RouteTestInput = z.infer<typeof routeTestInputSchema>;
 /** POST …/:id/routes/test/plan: the model speed test to preview. */
 export const speedTestPlanInputSchema = z.object(testModelFields);
 export type SpeedTestPlanInput = z.infer<typeof speedTestPlanInputSchema>;
+/** POST …/:id/model-test/plan: a quick test of one model in one group to preview. Its request count comes from Settings. */
+export const modelTestPlanInputSchema = z.object(testModelFields);
+export type ModelTestPlanInput = z.infer<typeof modelTestPlanInputSchema>;
+/** POST …/:id/model-test: the same, with the preview's hash and the click's client token. */
+export const modelTestApplyInputSchema = modelTestPlanInputSchema.extend({ planHash: planHashSchema, clientToken: clientTokenSchema });
+export type ModelTestApplyInput = z.infer<typeof modelTestApplyInputSchema>;
 
 
 export const settingsInputSchema = z.object({
@@ -1867,23 +2224,38 @@ export const settingsInputSchema = z.object({
     perProviderDayUsd: z.number().positive('Enter a daily budget above $0').max(1000),
     globalDayUsd: z.number().positive('Enter a daily budget above $0').max(10_000),
   }).refine(value => value.perTestUsd <= value.perProviderDayUsd && value.perProviderDayUsd <= value.globalDayUsd, 'A test cannot be above the daily budget per provider, nor that above the daily budget in all').optional(),
+  /** Requests per quick test. Left out: the settings route keeps the saved number. */
+  quickTestRequests: z.number().int().min(1, 'A quick test sends at least 1 request').max(MAX_QUICK_TEST_REQUESTS, `A quick test sends at most ${MAX_QUICK_TEST_REQUESTS} requests`).optional(),
 });
 
 export const routingInputSchema = z.object({
   sources: z.array(z.object({
     upstreamId: z.string().trim().min(1).max(80),
-    group: z.string().trim().min(1, 'Choose the provider group').max(120),
+    group: panelName(120, 'Choose the provider group'),
     share: z.number().min(0).max(100),
   })).min(1, 'Add at least one source').max(20),
 }).refine(value => value.sources.some(source => source.share > 0), 'At least one source needs a share above 0%');
 export type RoutingInput = z.infer<typeof routingInputSchema>;
 
 /** Which provider group one of your upstream accounts buys from, set by hand. */
-export const accountGroupInputSchema = z.object({ upstreamId: z.string().trim().min(1).max(80), group: z.string().trim().min(1, 'Choose the provider group').max(120) });
+export const accountGroupInputSchema = z.object({ upstreamId: z.string().trim().min(1).max(80), group: panelName(120, 'Choose the provider group') });
 
 /** Which provider key one of your upstream accounts uses, chosen by hand. `key: null` clears the choice, so the automatic match counts again. */
-export const accountKeyInputSchema = z.object({ upstreamId: z.string().trim().min(1).max(80), key: z.string().trim().min(1, 'Choose the key').max(200).nullable() });
+export const accountKeyInputSchema = z.object({ upstreamId: z.string().trim().min(1).max(80), key: panelName(200, 'Choose the key').nullable() });
 export type AccountKeyInput = z.infer<typeof accountKeyInputSchema>;
+
+/**
+ * PUT …/:id/test-format: how test requests are sent to a Sub2API group type
+ * the dashboard does not know (`type`), or to one group the panel gives no
+ * type (`group`), chosen by hand (TestFormat). `api: null` clears the choice,
+ * so the panel's logs or the model's name pick again.
+ */
+export const testFormatInputSchema = z.object({
+  type: panelName(120, 'Choose the group type').optional(),
+  group: panelName(120, 'Choose the group').optional(),
+  api: z.enum(['messages', 'chat_completions']).nullable(),
+}).refine(value => (value.type === undefined) !== (value.group === undefined), 'Choose a group type or a group, not both.');
+export type TestFormatInput = z.infer<typeof testFormatInputSchema>;
 
 const isWebOrigin = (value: string) => {
   try {
@@ -1908,8 +2280,10 @@ export const connectCaptureInputSchema = z.object({
     /** token_expires_at: when the access token expires, in epoch milliseconds. */
     expiresAt: z.number().positive().max(1e14).optional(),
     user: z.unknown().optional(),
-  }),
-});
+  }).optional(),
+  /** A sign-in kept in Chrome: only the account the extension's own check found. No token ever leaves Chrome. */
+  relay: z.object({ account: z.string().trim().min(1).max(254) }).optional(),
+}).refine(input => Boolean(input.session) !== Boolean(input.relay), 'Send either a sign-in or, for a sign-in kept in Chrome, its account.');
 export type ConnectCaptureInput = z.infer<typeof connectCaptureInputSchema>;
 
 /** GET /portal/v1/admin/upstreams/meta. The console shows the sample-data banner when mode is 'demo'. */
@@ -1917,6 +2291,11 @@ export type UpstreamsMeta = {
   enabled: boolean; mode: 'demo' | 'live'; writes: boolean; background: boolean;
   /** Stage 4: your Sub2API is also read in the background (background on and SUB2API_ADMIN_API_KEY set). */
   backgroundOwn?: boolean;
+  /**
+   * The daily model discovery runs (9 Dec 2026): background work on, changes on (ENABLE_UPSTREAM_WRITES),
+   * UPSTREAMS_FIND_MODELS_DAILY not off, and price tests and Sub2API panels not left out of the write lists.
+   */
+  findModelsDaily?: boolean;
   /** Stage 3: the kinds of change this server sends (UPSTREAMS_WRITE_KINDS; all when unset). */
   writeKinds?: WriteKind[];
   /** Stage 3: the panel types set-ups and tests may change (UPSTREAMS_WRITE_PLATFORMS; all when unset). */

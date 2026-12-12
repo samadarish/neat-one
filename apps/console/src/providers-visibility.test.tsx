@@ -112,7 +112,7 @@ describe('provider dashboard in the console navigation', () => {
 
     await act(async () => host.querySelector<HTMLAnchorElement>('nav[aria-label="Provider dashboard sections"] a[href="/admin/providers/list"]')!.click());
     await flush();
-    await act(async () => host.querySelector<HTMLTableRowElement>('.pd-providers-table tbody tr')!.click());
+    await act(async () => host.querySelector<HTMLElement>('.pd-pcard')!.click());
     for (let attempt = 0; attempt < 10 && host.querySelector('.route-loading'); attempt += 1) await flush();
     expect(host.querySelector('main')).not.toBe(main);
     expect(portalApi).toHaveBeenCalledWith(`/admin/upstreams/${sampleUpstreams[0]!.id}`, expect.objectContaining({ signal: expect.any(AbortSignal) }));

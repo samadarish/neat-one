@@ -9,6 +9,8 @@ import type { Notify } from './Toast';
 import { dayText, nextText, useChangeOff, useDashboardMode, useOwn, useSaveUpstream, useTestRoutes } from '../lib/upstreams';
 import { domainOnly, hostLabel, inputFromUpstream, originOrNull, routeStatusText, routeStatusTone } from '../lib/addresses';
 import { dateTime, relative } from '../lib/format';
+import { ProgressLine } from './SendProgress';
+import { OpenLink } from './Layout';
 
 /**
  * With background work on (Stage 4), when the free quick test runs again by
@@ -89,6 +91,7 @@ export function RoutesTab({ upstream, onNotice, onEdit }: { upstream: Upstream; 
         <Button onClick={runTest} disabled={test.isPending}>{test.isPending ? <LoaderCircle className="spin" size={15} /> : <Gauge size={15} />} {test.isPending ? 'Testing…' : testMode === 'model' ? 'Test speed…' : 'Test speed'}</Button>
         <Button variant="secondary" onClick={onEdit}><Plus size={15} /> Add or edit addresses</Button>
       </div>
+      {test.isPending && <ProgressLine label={`Timing ${upstream.routes.length} address${upstream.routes.length === 1 ? '' : 'es'}: 5 requests each to /v1/models…`} />}
     </Card>
 
     {preferredTest && <div className={`pd-banner ${elsewhere.length ? 'pd-banner-brand' : 'pd-banner-ok'}`}>
@@ -112,7 +115,7 @@ export function RoutesTab({ upstream, onNotice, onEdit }: { upstream: Upstream; 
           const others = movable.filter(account => account.baseUrl && account.match.route !== route.url);
           return <tr key={route.url} className={isPreferred ? 'pd-route-preferred' : ''}>
             <td>
-              <div className="mono pd-route-address">{hostLabel(route.url)}</div>
+              <div className="mono pd-route-address"><OpenLink url={route.url}>{hostLabel(route.url)}</OpenLink></div>
               <div className="pd-route-tags">
                 {route.label && <span className="pd-muted">{route.label}</span>}
                 {route.panel && <Badge>Panel</Badge>}

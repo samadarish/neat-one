@@ -4,7 +4,7 @@ import { CheckCircle2, ExternalLink, LoaderCircle, Lock, PlugZap, RefreshCw, XCi
 import { PROVIDER_CONNECT_DASHBOARD_ORIGINS, PROVIDER_CONNECT_TICKET_TTL_MS, type ConnectTicket, type Upstream } from '@kineticrouter/portal-contract/upstreams';
 import { Modal } from '../../components/Modal';
 import { PortalApiError } from '../../lib/api';
-import { CONNECT_LIVE_ONLY, cancelInExtension, connectOriginAllowed, findExtension, mintConnectTicket, startInExtension, useConnectStatus } from '../lib/connect';
+import { CHROME_RELAY_VERSION, CONNECT_LIVE_ONLY, browserSession, cancelInExtension, connectOriginAllowed, findExtension, mintConnectTicket, olderThan, startInExtension, useConnectStatus } from '../lib/connect';
 import { refreshReads, touchedBy, useUpstreamsMeta } from '../lib/upstreams';
 import { originOrNull } from '../lib/addresses';
 
@@ -12,6 +12,8 @@ type Phase =
   | { step: 'checking' }
   | { step: 'demo' }
   | { step: 'missing' }
+  /** Installed, but too old to keep a sign-in in Chrome. */
+  | { step: 'outdated'; version?: string }
   | { step: 'ready'; version?: string }
   | { step: 'starting' }
   /** `until`: when the ticket ends on this computer's clock (ms), counted from when it arrived. */
@@ -57,12 +59,19 @@ export function ConnectModal({ upstream, onClose, onConnected, pollMs = 2_000 }:
   const connected = useRef(onConnected);
   connected.current = onConnected;
   const upstreamId = upstream?.id;
+  // The sign-in stays in Chrome (BrowserRelay): the extension reads the panel from there, and needs version 0.2.0 or later.
+  const chrome = Boolean(upstream && browserSession(upstream)?.keptIn === 'chrome');
+  const chromeRef = useRef(chrome);
+  chromeRef.current = chrome;
 
   const check = useCallback(async () => {
     const mine = ++run.current;
     setPhase({ step: 'checking' });
     const found = await findExtension();
-    if (mine === run.current) setPhase(found.installed ? { step: 'ready', version: found.version } : { step: 'missing' });
+    if (mine !== run.current) return;
+    if (!found.installed) setPhase({ step: 'missing' });
+    else if (chromeRef.current && olderThan(found.version, CHROME_RELAY_VERSION)) setPhase({ step: 'outdated', version: found.version });
+    else setPhase({ step: 'ready', version: found.version });
   }, []);
 
   useEffect(() => {
@@ -142,25 +151,37 @@ export function ConnectModal({ upstream, onClose, onConnected, pollMs = 2_000 }:
   </button>;
   const cancel = <button className="button button-secondary" onClick={close}>Cancel</button>;
   const footer = phase.step === 'connected' ? <button className="button button-primary" onClick={close}>Done</button>
-    : phase.step === 'missing' ? <>{cancel}<button className="button button-primary" onClick={() => void check()}><RefreshCw size={15} /> Check again</button></>
+    : phase.step === 'missing' || phase.step === 'outdated' ? <>{cancel}<button className="button button-primary" onClick={() => void check()}><RefreshCw size={15} /> Check again</button></>
     : phase.step === 'failed' || phase.step === 'expired' ? <><button className="button button-secondary" onClick={close}>Close</button><button className="button button-primary" onClick={() => void check()}><RefreshCw size={15} /> Try again</button></>
     : phase.step === 'waiting' ? cancel
     : phase.step === 'demo' ? <><button className="button button-secondary" onClick={close}>Close</button>{openButton()}</>
     : <>{cancel}{openButton()}</>;
 
   return <Modal open={Boolean(upstream)} title={`Connect ${upstream?.name ?? ''}`}
-    description="Sign in to the panel yourself, captcha included, and hand that sign-in to this server with the kineticRouter Connect extension. Your password never reaches kineticRouter, and the server keeps the sign-in alive from then on."
+    description={chrome
+      ? 'Sign in to the panel yourself in Chrome, captcha included. The sign-in stays in Chrome: the kineticRouter Connect extension reads the panel from there for this server, while Chrome is open. No password or token reaches kineticRouter.'
+      : 'Sign in to the panel yourself, captcha included, and hand that sign-in to this server with the kineticRouter Connect extension. Your password never reaches kineticRouter, and the server keeps the sign-in alive from then on.'}
     onClose={close} footer={footer}>
     <div className="pd-form pd-connect">
       {phase.step === 'demo' && <p className="pd-hint pd-writes-off" role="note"><Lock size={13} aria-hidden="true" /> {CONNECT_LIVE_ONLY} This demo shows sample data and contacts no panel.</p>}
       {phase.step === 'checking' && <p className="pd-connect-wait" role="status"><LoaderCircle className="spin" size={15} /> Looking for the kineticRouter Connect extension…</p>}
       {phase.step === 'missing' && <InstallSteps />}
+      {phase.step === 'outdated' && <div className="pd-connect-install">
+        <div className="pd-connect-head"><strong>Update the kineticRouter Connect extension</strong><span className="pd-muted">Keeping a sign-in in Chrome needs version {CHROME_RELAY_VERSION} or later{phase.version ? `; this Chrome has ${phase.version}` : ''}.</span></div>
+        <ol className="pd-connect-steps">
+          <li><strong>Open <code>chrome://extensions</code>.</strong><span>Type it in the address bar: web pages cannot link to it.</span></li>
+          <li><strong>Press the reload button on kineticRouter Connect.</strong><span>It loads the newer copy from <code>extensions/provider-connect</code> in your kineticRouter repository.</span></li>
+          <li><strong>Come back here and press Check again.</strong></li>
+        </ol>
+      </div>}
       {(phase.step === 'ready' || phase.step === 'starting' || phase.step === 'demo') && <>
-        <Steps opened={false} panelOrigin={panelOrigin} />
-        {phase.step !== 'demo' && <p className="pd-hint">The password and the captcha stay between you and the panel. Only the sign-in the panel gives back is sent, straight to this server{phase.step === 'ready' && phase.version ? ` (extension ${phase.version})` : ''}.</p>}
+        <Steps opened={false} panelOrigin={panelOrigin} chrome={chrome} />
+        {phase.step !== 'demo' && <p className="pd-hint">{chrome
+          ? 'The password, the captcha and the sign-in stay in your Chrome. Chrome then reads only this panel for kineticRouter, and only the calls the dashboard makes; it works while Chrome is open.'
+          : 'The password and the captcha stay between you and the panel. Only the sign-in the panel gives back is sent, straight to this server.'}{phase.step === 'ready' && phase.version ? ` (Extension ${phase.version}.)` : ''}</p>}
       </>}
       {phase.step === 'waiting' && <>
-        <Steps opened panelOrigin={panelOrigin} />
+        <Steps opened panelOrigin={panelOrigin} chrome={chrome} />
         <p className="pd-connect-wait" role="status"><LoaderCircle className="spin" size={15} /> Waiting for the sign-in. This connect works until {clock(phase.until)}.</p>
         <p className="pd-hint">Closed that tab? <a className="pd-link" href={phase.panelLoginUrl} target="_blank" rel="noopener noreferrer">Open the sign-in page again <ExternalLink size={12} /></a></p>
         {status.error && !(status.error instanceof PortalApiError && status.error.status === 404) && <p className="pd-hint">Could not check just now ({status.error.message}). Still trying.</p>}
@@ -169,7 +190,9 @@ export function ConnectModal({ upstream, onClose, onConnected, pollMs = 2_000 }:
         <CheckCircle2 size={17} />
         <div>
           <strong>Connected as {phase.account ?? 'your account on the panel'}</strong>
-          <span>The server keeps this sign-in alive from now on, and has started a sync: groups, prices and balance appear in a moment.</span>
+          <span>{chrome
+            ? 'The sign-in stays in your Chrome, and a sync has started through it: groups, prices and balance appear in a moment. Keep Chrome open for syncs and tests of this provider.'
+            : 'The server keeps this sign-in alive from now on, and has started a sync: groups, prices and balance appear in a moment.'}</span>
           {phase.message && <span className="pd-text-warning">{phase.message}</span>}
         </div>
       </div>}
@@ -185,12 +208,14 @@ export function ConnectModal({ upstream, onClose, onConnected, pollMs = 2_000 }:
   </Modal>;
 }
 
-/** The three steps, with the first ticked once the sign-in page is open. */
-function Steps({ opened, panelOrigin }: { opened: boolean; panelOrigin: string }) {
+/** The three steps, with the first ticked once the sign-in page is open. `chrome`: the sign-in stays in Chrome. */
+function Steps({ opened, panelOrigin, chrome = false }: { opened: boolean; panelOrigin: string; chrome?: boolean }) {
   return <ol className="pd-connect-steps">
     <li className={opened ? 'done' : 'current'}><strong>Open the sign-in page</strong><span>{opened ? 'It opened in a new tab.' : `${panelOrigin}/login opens in a new tab.`}</span></li>
-    <li className={opened ? 'current' : ''}><strong>Sign in on the tab that opened and solve the captcha.</strong></li>
-    <li className={opened ? 'current' : ''}><strong>Then click the kineticRouter button in the toolbar and press Send.</strong><span>The tab closes by itself once the sign-in is handed over.</span></li>
+    <li className={opened ? 'current' : ''}><strong>Sign in on the tab that opened and solve the captcha.</strong>{chrome && <span>Close other tabs of this panel first.</span>}</li>
+    {chrome
+      ? <li className={opened ? 'current' : ''}><strong>Then click the kineticRouter button in the toolbar, press Send, and choose Allow when Chrome asks.</strong><span>The tab closes by itself once Chrome is paired with this server.</span></li>
+      : <li className={opened ? 'current' : ''}><strong>Then click the kineticRouter button in the toolbar and press Send.</strong><span>The tab closes by itself once the sign-in is handed over.</span></li>}
   </ol>;
 }
 

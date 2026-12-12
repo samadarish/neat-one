@@ -2,14 +2,19 @@
   "manifest_version": 3,
   "name": "kineticRouter Connect",
   "short_name": "kR Connect",
-  "version": "0.1.0",
-  "description": "Hands a provider panel sign-in you made by hand to your kineticRouter console. Reads only the tab you click on, only for the panel you pressed Connect for.",
+  "version": "0.2.0",
+  "description": "Hands a provider panel sign-in you made by hand to your kineticRouter console. Reads only the tab you click on, only for the panel you pressed Connect for. It may also keep the sign-in in this browser and read that panel for you through it, only for panels you allow.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsHfazlH7sfZQeMYNpzWXjse3kKrz7EMtcJ6GmcQc7Z3vGP5z4l/rXGcId8n7kkXvxEG7LLbukxF1IKd+QldYyj/Id0csiptCl8PmTJZ61Rnk88IeoRZXoZyniPWVn5V5sFNj+EIl4SPkMe7qGV2IqzEcToWt7BBRiiIUgPhg72rDU5axMoR9CzU2l1lntZew0OeMybfGXp1IveEmBq1BJadHLvPocvmcMtcHegsDJpPFW+5/QDDQXhjaWjTnmPliWgmVSiZD+GQlXbWhoS4qL6cP9Ntox8vRtkQDBo0WMNCzLwESUhd2XteFJeiXbXaKIds4Sixq0fF8xo+jAsZp7QIDAQAB",
   "minimum_chrome_version": "102",
-  "permissions": ["activeTab", "scripting", "storage"],
+  "permissions": ["activeTab", "alarms", "scripting", "storage"],
   "host_permissions": [
     "http://localhost:5174/*",
     "https://console.kineticrouter.com/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
   ],
   "externally_connectable": {
     "matches": [

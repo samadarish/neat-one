@@ -5,13 +5,16 @@ import {
 } from '@kineticrouter/portal-contract/upstreams';
 import { Sub2ApiError } from '@kineticrouter/sub2api-client';
 import { accountServes, hostOf, type OwnAccountRaw, type OwnSnapshot } from '@kineticrouter/upstream-client';
-import { kindAllowed, platformAllowed, type UpstreamsSettings } from './config.js';
+import { kindAllowed, platformAllowed, writePlatformsOf, type UpstreamsSettings } from './config.js';
 import { OwnSessionExpired, UpstreamsError, changeErrors, trialRefusedText } from './errors.js';
 import { IDEMPOTENCY_TTL_MS, activeRun, latestSteps, type Executor, type RunWires } from './executor.js';
 import { AllowList, isRef, newChangeId, newRunId, notNeededWhy, opShape, planHash, resolveRef, resolveSymbols, shownName, trialNamesOf, trialWhat, type Keeper, type Op, type StepRecord, type TrialRefusal } from './ops.js';
 import { buildPlan, foreignRoutingRefs, inverseOps, modelsRemovedHere, servingAfter, tunedSince, type BuiltPlan } from './plan.js';
 import type { ChangeWorld, OwnService } from './own.js';
-import { TEST_WINDOW_MS, type BuiltTestRun, type TestRunContext } from './probe-live.js';
+import { FIND_KEY_USD, TEST_WINDOW_MS, type BuiltTestRun, type ModelTestRunInput, type TestRunContext } from './probe-live.js';
+
+/** What a test plan is built from: a price test, a model speed test, or a quick test of one model. */
+export type TestPlanInputs = ProbePlanInput | SpeedTestPlanInput | ModelTestRunInput;
 import type { ChangeRecord, LockHolder, MadeItem, PendingSpend, UpstreamRecord, UpstreamStore, WriteLease } from './store.js';
 import { releaseReservation, testDetail } from './test-spend.js';
 
@@ -45,11 +48,13 @@ export type ChangeScope = {
  */
 export type TestHooks = {
   context(upstreamId: string, now: number): Promise<TestRunContext>;
-  plan(kind: 'price_test' | 'speed_test', context: TestRunContext, input: ProbePlanInput | SpeedTestPlanInput): BuiltTestRun;
+  plan(kind: 'price_test' | 'speed_test', context: TestRunContext, input: TestPlanInputs): BuiltTestRun;
   /** Right before the run is sent: the run with the cap held for it, so the handlers make each test key's spending cap from it. */
   begin?(input: { kind: 'price_test' | 'speed_test'; upstreamId: string; changeId: string; built: BuiltTestRun; capUsd: number }): void | Promise<void>;
   /** While the run is sent: why no new step may start (its time is up), or null. */
   timeUp?(changeId: string, now: number): string | null;
+  /** While the run is sent: how many requests the key made at step `keyStep` has started, or undefined when the run is not in this server's memory. */
+  sentSoFar?(changeId: string, keyStep: number): number | undefined;
   /**
    * After the run: what the panel shows it charged (its log rows, else the
    * keys' own counters; never an estimate or a cap), whether part of it is
@@ -94,9 +99,9 @@ export interface ChangeService {
   /** Check again (section 8): reads each item a provider still has and forgets the ones that are gone. Returns what is left. */
   checkMade(scope: ChangeScope, upstreamId: string): Promise<UsageItem[]>;
   /** A price test's or model speed test's preview. */
-  testPlan(scope: ChangeScope, kind: 'price_test' | 'speed_test', upstreamId: string, input: ProbePlanInput | SpeedTestPlanInput): Promise<BuiltTestRun['plan']>;
+  testPlan(scope: ChangeScope, kind: 'price_test' | 'speed_test', upstreamId: string, input: TestPlanInputs): Promise<BuiltTestRun['plan']>;
   /** Runs a price test or model speed test as a change, within today's budgets. */
-  test(scope: ChangeScope, kind: 'price_test' | 'speed_test', upstreamId: string, input: (ProbePlanInput | SpeedTestPlanInput) & { planHash: string; clientToken: string }): Promise<Record<string, unknown>>;
+  test(scope: ChangeScope, kind: 'price_test' | 'speed_test', upstreamId: string, input: TestPlanInputs & { planHash: string; clientToken: string }): Promise<Record<string, unknown>>;
   /** The kind gate (UPSTREAMS_WRITE_KINDS): 403 before anything is read. Undo, clean-up and check never call it. */
   gateKind(kind: ChangeKind): void;
   /** The panel-type gate (UPSTREAMS_WRITE_PLATFORMS) for these providers: 403 before anything is read from Sub2API. */
@@ -109,7 +114,12 @@ type Kept = ChangeRecord;
 const iso = (time: number) => new Date(time).toISOString();
 const list = (names: string[]) => names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 const isTest = (kind: ChangeKind): kind is 'price_test' | 'speed_test' => kind === 'price_test' || kind === 'speed_test';
-const writeKindOf = (kind: ChangeKind): WriteKind => kind === 'speed_test' ? 'price_test' : kind;
+/** The write kind a change needs: a model speed test is a price test; deleting paused accounts is a change of who serves a model. */
+const writeKindOf = (kind: ChangeKind): WriteKind => kind === 'speed_test' ? 'price_test' : kind === 'remove_accounts' ? 'model_routing' : kind;
+/** Why a change that deleted accounts cannot be undone (ChangeRecord.final). */
+const DELETED_FINAL = 'Deleted accounts and keys cannot be brought back. To use a provider group again, switch it on in the chooser or use Use in my groups: that makes a new key and account.';
+/** Why an earlier change cannot be undone while a later one changed the same thing. */
+const blockedBy = (blocker: Kept) => blocker.final ? `“${blocker.title}” changed the same thing later, and cannot be undone.` : `Undo “${blocker.title}” first: it changed the same thing later.`;
 const sameList = (left: string[] | null | undefined, right: string[] | null | undefined) => JSON.stringify([...left ?? []].sort()) === JSON.stringify([...right ?? []].sort());
 const mappingText = (mapping: Record<string, string> | undefined) => Object.keys(mapping ?? {}).length ? Object.keys(mapping ?? {}).join(', ') : 'every model';
 const sameMapping = (left: Record<string, string> | undefined, right: Record<string, string> | undefined) => JSON.stringify(Object.entries(left ?? {}).sort()) === JSON.stringify(Object.entries(right ?? {}).sort());
@@ -265,7 +275,7 @@ export function createChangeService(options: ChangeServiceOptions): ChangeServic
   function actionsOf(change: Kept, items: MadeItem[], blocked: boolean, gone: boolean): ChangeActions {
     const leftover = items.some(item => item.changeId === change.id && item.state === 'leftover');
     return {
-      undo: change.state === 'applied' && !blocked && !gone,
+      undo: change.state === 'applied' && !blocked && !gone && !change.final,
       tryAgain: change.state === 'failed',
       retry: change.state === 'stopped',
       cleanUp: (change.state === 'stopped' || change.state === 'unknown') && !gone || (change.state === 'final' && leftover),
@@ -303,8 +313,17 @@ export function createChangeService(options: ChangeServiceOptions): ChangeServic
         ...(record.sentAt ? { sentAt: record.sentAt } : {}),
         ...(record.difference?.length ? { difference: record.difference } : {}),
         ...(record.op.always ? { always: true } : {}),
+        ...(!finished && changeId ? liveProgress(changeId, record) : {}),
       };
     });
+  }
+
+  /** A test step sending its requests now: how many it has started of how many, so the page can show a bar. */
+  function liveProgress(changeId: string, record: StepRecord): { progress?: { sent: number; total: number } } {
+    const op = record.op;
+    if (record.state !== 'sent' || op.kind !== 'provider.sendTests' || op.mode === 'models' || !op.requests.length) return {};
+    const sent = options.tests?.sentSoFar?.(changeId, op.key.step);
+    return sent === undefined ? {} : { progress: { sent: Math.min(sent, op.requests.length), total: op.requests.length } };
   }
 
   function viewOf(change: Kept, all: Kept[], items: MadeItem[], providers: Map<string, UpstreamRecord>): AppliedChange {
@@ -316,7 +335,7 @@ export function createChangeService(options: ChangeServiceOptions): ChangeServic
     const reason = change.state === 'undone' ? 'Already undone.'
       : change.final ?? (isTest(change.kind) ? 'The requests are already paid for.' : null)
       ?? (gone ? 'The provider was removed from the dashboard, so this cannot be undone here.' : null)
-      ?? (blocker ? `Undo “${blocker.title}” first: it changed the same thing later.` : null)
+      ?? (blocker ? blockedBy(blocker) : null)
       ?? (change.state === 'applied' ? null : change.state === 'stopped' || change.state === 'unknown' ? 'It stopped part-way: use Clean up.' : 'This change cannot be undone now.');
     const inverse = change.state === 'applied' ? inverseOps([...apply.values()], change.id).ops : [];
     // What it was planned from, so the change log's Try again can preview it afresh (tests keep their own input).
@@ -426,9 +445,10 @@ export function createChangeService(options: ChangeServiceOptions): ChangeServic
     if (change.state === 'applying' || change.state === 'undoing') return empty('This change is still running.');
     if (change.state === 'failed') return empty('Nothing was changed, so there is nothing to undo.');
     if (change.state === 'undone') return empty('Already undone.');
+    if (change.state === 'applied' && change.final && !isTest(change.kind)) return empty(change.final);
     if (!isTest(change.kind) && change.upstreamIds.some(id => !providers.has(id))) return empty('The provider was removed from the dashboard, so this cannot be undone here.');
     const blocker = !isTest(change.kind) ? blockerOf(change, all) : undefined;
-    if (blocker) return empty(`Undo “${blocker.title}” first: it changed the same thing later.`, { blocked: { reason: `Undo “${blocker.title}” first: it changed the same thing later.`, changeId: blocker.id, title: blocker.title } });
+    if (blocker) return empty(blockedBy(blocker), { blocked: { reason: blockedBy(blocker), changeId: blocker.id, title: blocker.title } });
 
     const wires = scope.wires();
     const permitted = allow().withMade(items.filter(item => item.changeId === change.id && item.accountId).map(item => item.accountId!));
@@ -648,7 +668,7 @@ export function createChangeService(options: ChangeServiceOptions): ChangeServic
     gateProviders,
 
     async plan(scope, request) {
-      const world = await scope.own.changeWorld({ fresh: false, allow: allow(), removed: await removedHere(), setupAllowed: kindAllowed(settings, 'setup') });
+      const world = await scope.own.changeWorld({ fresh: false, allow: allow(), removed: await removedHere(), setupAllowed: kindAllowed(settings, 'setup'), panelPlatforms: writePlatformsOf(settings) });
       const built = buildPlan(world.context, request);
       return planView(built, world);
     },
@@ -660,10 +680,14 @@ export function createChangeService(options: ChangeServiceOptions): ChangeServic
       const existing = await store.changeByClientToken(scope.adminId, input.clientToken) as Kept | undefined;
       if (existing) return view(existing);
       return locked(scope, 'A change', async lease => {
-        const release = await holdProviders(providersOf(request));
+        const held = providersOf(request);
+        const releases = [await holdProviders(held)];
         try {
-          const world = await scope.own.changeWorld({ fresh: true, allow: allow(), removed: await removedHere(), setupAllowed: kindAllowed(settings, 'setup') });
+          const world = await scope.own.changeWorld({ fresh: true, allow: allow(), removed: await removedHere(), setupAllowed: kindAllowed(settings, 'setup'), panelPlatforms: writePlatformsOf(settings) });
           const built = buildPlan(world.context, request);
+          // A key deleted on a panel the request does not name (a provider switched off, an account deleted): its lock too (4.2).
+          const panels = [...new Set(built.ops.flatMap(op => op.kind.startsWith('provider.') ? [(op as Extract<Op, { kind: `provider.${string}` }>).upstreamId] : []))].filter(id => !held.includes(id));
+          if (panels.length) releases.push(await holdProviders(panels));
           // A new key and account are a set-up, whichever kind of change carries them (UPSTREAMS_WRITE_KINDS).
           if (built.ops.some(setsUp)) gateKind('setup');
           const permitted = allow();
@@ -684,6 +708,7 @@ export function createChangeService(options: ChangeServiceOptions): ChangeServic
             steps: built.ops.map((op, position) => ({ position, op, state: 'planned', updatedAt: at, run: 'apply', attempt: 1 })),
             upstreamIds: built.upstreamIds, groupIds: built.groupIds, targets: [], undoneAt: null, message: null,
             shown: built.steps,
+            ...(built.kind === 'remove_accounts' ? { final: DELETED_FINAL } : {}),
           };
           try { record = await create(record); } catch (error) {
             if (error instanceof UpstreamsError && error.code === 'CLIENT_TOKEN_USED') {
@@ -696,12 +721,22 @@ export function createChangeService(options: ChangeServiceOptions): ChangeServic
             const finished = await executor.run({ change: record, runId, run: 'apply', attempt: 1, steps: built.ops.map((op, position) => ({ position, op })), allow: permitted, lease }, scope.wires());
             return await view(finished as Kept);
           } finally { scope.own.markStale(); }
-        } finally { release(); }
+        } finally { for (const release of releases.reverse()) release(); }
       });
     },
 
     async log(filter = {}) {
       await recoverIdle();
+      // A change being sent, looked up by its click's token (a dialog's progress bar asks every 1.5 s): only it is read.
+      // Once over, the whole log is read as below, since Undo's answer depends on the changes made after it.
+      if (filter.client && filter.adminId) {
+        const one = await store.changeByClientToken(filter.adminId, filter.client) as Kept | undefined;
+        if (!one) return [];
+        if (one.state === 'applying' || one.state === 'undoing') {
+          const [items, providers] = await Promise.all([store.listMadeItems(), providerMap()]);
+          return [viewOf(one, [one], items, providers)];
+        }
+      }
       const [all, items, providers] = await Promise.all([store.listChanges() as Promise<Kept[]>, store.listMadeItems(), providerMap()]);
       // Newest first: the store lists them in the order they were made.
       let changes = [...all].reverse();
@@ -889,24 +924,28 @@ export function createChangeService(options: ChangeServiceOptions): ChangeServic
           if (built.plan.hash !== hash) throw changeErrors.planChanged();
           gatePlatforms(opPlatforms(built.ops));
           const limits = spendLimitsOf(await store.readSettings());
-          const firstEstimate = built.ops.flatMap(op => op.kind === 'provider.sendTests' ? op.requests.map(request => request.estimateUsd) : [])[0] ?? built.plan.estimateUsd;
+          // What the first key needs: a key that only asks for its group's models comes first and takes FIND_KEY_USD.
+          const firstEstimate = built.plan.find?.length ? FIND_KEY_USD : built.ops.flatMap(op => op.kind === 'provider.sendTests' ? op.requests.map(request => request.estimateUsd) : [])[0] ?? built.plan.estimateUsd;
           const at = iso(now());
           const runId = newRunId();
+          // A run that only asks groups which models they serve (Model discovery, and the daily discovery): no paid request.
+          const finds = kind === 'price_test' && !built.plan.items.length ? built.plan.find?.length ?? 0 : 0;
+          const detailOf = (capUsd: number, spend?: Parameters<typeof testDetail>[2]) => finds ? findDetail(finds) : testDetail(built.plan.items.length, capUsd, spend);
           let record: Kept = {
             id: newChangeId(), runId, clientToken, adminId: scope.adminId, adminName: scope.adminName, kind, state: 'applying', at, updatedAt: at,
-            title: kind === 'price_test' ? `Price test on ${context.upstream.name}` : `Model speed test on ${context.upstream.name}`,
-            detail: testDetail(built.plan.items.length, built.plan.capUsd),
+            title: built.title ?? (finds ? `Model discovery on ${context.upstream.name}` : kind === 'price_test' ? `Price test on ${context.upstream.name}` : `Model speed test on ${context.upstream.name}`),
+            detail: detailOf(built.plan.capUsd),
             request: built.request, hash: built.plan.hash, warnings: built.plan.warnings,
             steps: built.ops.map((op, position) => ({ position, op, state: 'planned', updatedAt: at, run: 'apply', attempt: 1 })),
-            upstreamIds: [upstreamId], groupIds: [], targets: [], undoneAt: null, final: 'The requests are already paid for.', message: null,
-            shown: built.plan.steps,
+            upstreamIds: [upstreamId], groupIds: [], targets: [], undoneAt: null, message: null, shown: built.plan.steps,
+            final: finds ? 'Nothing to undo: it only asked the panel which models its groups serve.' : 'The requests are already paid for.',
           };
           const reservation = await store.reserveSpend({
             changeId: record.id, upstreamId, day: at.slice(0, 10), wantUsd: Math.min(plain.maxSpendUsd, limits.perTestUsd), minUsd: firstEstimate,
             perProviderDayUsd: limits.perProviderDayUsd, globalDayUsd: limits.globalDayUsd, at,
           });
           if (!reservation.ok) throw changeErrors.budgetExceeded(context.upstream.name, Math.min(reservation.providerLeftUsd, reservation.globalLeftUsd));
-          record = { ...record, detail: testDetail(built.plan.items.length, reservation.capUsd) };
+          record = { ...record, detail: detailOf(reservation.capUsd) };
           // The cap is held while the run is sent; afterwards only what the panel shows it charged is booked (never the cap).
           let booked: { usd: number; pending: boolean } | null = null;
           try {
@@ -920,7 +959,7 @@ export function createChangeService(options: ChangeServiceOptions): ChangeServic
             booked = { usd: spend.usd, pending: spend.state === 'pending' };
             const items = (await store.listMadeItems()).filter(item => item.changeId === finished.id && item.state === 'leftover');
             const reply = { ...result, changeId: finished.id, leftover: items.map(item => ({ name: item.data.keyName ?? item.id, keyId: item.keyId })) };
-            await store.saveChange({ ...finished, detail: testDetail(built.plan.items.length, reservation.capUsd, spend), testResult: reply, ...(pending ? { pendingSpend: pending } : {}) } as Kept, finished.runId ?? runId);
+            await store.saveChange({ ...finished, detail: detailOf(reservation.capUsd, spend), testResult: reply, ...(pending ? { pendingSpend: pending } : {}) } as Kept, finished.runId ?? runId);
             return reply;
           } finally {
             // Cut off before its charge was read: not known yet when a temporary key was made (a request may have gone out), else nothing was sent.
@@ -940,6 +979,9 @@ export function createChangeService(options: ChangeServiceOptions): ChangeServic
     };
   }
 }
+
+/** A Model discovery run's line in the change log. */
+const findDetail = (groups: number) => `Asked ${groups} group${groups === 1 ? '' : 's'} which models ${groups === 1 ? 'it serves' : 'they serve'} · no paid request.`;
 
 /** The snapshot's account by id (tests). */
 export const ownAccount = (own: OwnSnapshot, id: string) => own.accounts.find(account => account.id === id);

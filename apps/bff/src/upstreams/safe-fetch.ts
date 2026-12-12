@@ -48,6 +48,12 @@ export type SafeFetchCallOptions = {
    * Not called for a reply without a body, nor for a redirect.
    */
   onFirstByte?: () => void;
+  /**
+   * Called with each piece of the reply's body as it arrives, decoded (a
+   * quick test times the first token of a streamed reply with it). Its own
+   * failure never stops the read.
+   */
+  onChunk?: (chunk: Buffer) => void;
 };
 
 export type SafeFetch = (url: string, init?: RequestInit, options?: SafeFetchCallOptions) => Promise<Response>;
@@ -328,7 +334,7 @@ const tooLarge = (maxBytes: number) => new SafeFetchError('TOO_LARGE', `The repl
 // ---------------------------------------------------------------- Requests and replies
 
 type Reply = { status: number; statusText: string; headers: IncomingHttpHeaders; body: Buffer | null; location?: string };
-type Limits = { maxBytes: number; truncate: boolean; onFirstByte?: () => void };
+type Limits = { maxBytes: number; truncate: boolean; onFirstByte?: () => void; onChunk?: (chunk: Buffer) => void };
 
 const headerText = (value: string | string[] | undefined) => Array.isArray(value) ? value[0] : value;
 
@@ -386,6 +392,7 @@ function readBody(incoming: IncomingReply, limits: Limits): Promise<Buffer> {
     decoder?.on('error', () => stop(new SafeFetchError('BAD_REPLY', 'The reply could not be decoded.')));
     stream.on('data', (chunk: Buffer) => {
       if (done) return;
+      if (limits.onChunk) { try { limits.onChunk(chunk); } catch { /* The caller's own failure is not the reply's. */ } }
       const room = limits.maxBytes - size;
       if (chunk.length <= room) { chunks.push(chunk); size += chunk.length; return; }
       if (!limits.truncate) { stop(tooLarge(limits.maxBytes)); return; }
@@ -486,7 +493,7 @@ export function createSafeFetch(options: SafeFetchOptions = {}): SafeFetch {
     const headers = outgoingHeaders(init.headers);
     const body = bodyBytes(init.body);
     const timeoutMs = call.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    const limits: Limits = { maxBytes: call.maxBytes ?? DEFAULT_MAX_BYTES, truncate: call.truncate ?? false, ...(call.onFirstByte ? { onFirstByte: call.onFirstByte } : {}) };
+    const limits: Limits = { maxBytes: call.maxBytes ?? DEFAULT_MAX_BYTES, truncate: call.truncate ?? false, ...(call.onFirstByte ? { onFirstByte: call.onFirstByte } : {}), ...(call.onChunk ? { onChunk: call.onChunk } : {}) };
     const ports = call.ports ?? [];
     const deadline = AbortSignal.timeout(timeoutMs);
     const signal = init.signal ? AbortSignal.any([init.signal, deadline]) : deadline;

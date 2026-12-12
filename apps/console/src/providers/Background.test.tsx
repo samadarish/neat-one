@@ -212,15 +212,20 @@ describe('the next background sync and address test of a provider', () => {
     expect(routesNote()).toContain(`(time to first token). Kept until ${day}: the free quick test does not replace a model test for 7 days.`);
   });
 
-  it('the provider list shows the next sync only as the Last sync cell’s hover, with no new column', async () => {
+  it('the provider list shows the next sync only as the Last sync hover: on each card, and in the table with no new column', async () => {
     const at = minutesFromNow(25);
     const upstreams = [{ ...base, nextSyncAt: at }, { ...sampleUpstream('beta-4d5e6f', 'Beta Cloud', 'sub2api'), nextSyncAt: null }, sampleUpstream('gamma-7a8b9c', 'Gamma')];
     vi.mocked(portalApi).mockReset().mockImplementation(api({ '/admin/upstreams/meta': live({ background: true }), '/admin/upstreams': upstreams }));
     const noop = () => undefined;
+    const titles = [`Next about ${clockText(at)}`, 'Not synced in the background: fix the sign-in first', null];
     await show(<ProviderList onAdd={noop} onEdit={noop} onConnect={noop} onNotice={noop} />);
+    expect([...host.querySelectorAll('.pd-pcard-sync')].map(cell => cell.getAttribute('title'))).toEqual(titles);
+    // A new router, so it starts at the table’s address.
+    await act(async () => root.unmount()); root = createRoot(host);
+    await show(<ProviderList onAdd={noop} onEdit={noop} onConnect={noop} onNotice={noop} />, '/?view=table');
     expect(host.querySelectorAll('.pd-providers-table thead th')).toHaveLength(9);
     const cells = [...host.querySelectorAll('.pd-providers-table tbody tr')].map(row => row.children[7]?.getAttribute('title'));
-    expect(cells).toEqual([`Next about ${clockText(at)}`, 'Not synced in the background: fix the sign-in first', null]);
+    expect(cells).toEqual(titles);
   });
 });
 

@@ -11,7 +11,7 @@ import { relative } from './format';
  */
 
 /** How often a change whose reply never arrived is looked up, and how long after that no entry means it never started. Tests shorten them. */
-export const changeTiming = { pollMs: 3_000, giveUpMs: 30_000 };
+export const changeTiming = { pollMs: 3_000, giveUpMs: 30_000, liveMs: 1_500 };
 
 const TOKEN_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 /** A client token: 22 random characters, made for each click. */
@@ -167,6 +167,10 @@ export type Tracked<T> =
 export function useTrackedSend<T>(onDone: (done: { result?: T; change?: AppliedChange }) => void) {
   const client = useQueryClient();
   const [state, setState] = useState<Tracked<T>>({ phase: 'idle' });
+  // The change as it is sent (its steps' states, a test step's requests): looked up by the click's token, for the progress bar.
+  const [live, setLive] = useState<AppliedChange>();
+  const [sends, setSends] = useState(0);
+  const startedAt = useRef(0);
   const token = useRef<string | undefined>(undefined);
   const lostAt = useRef(0);
   const done = useRef(onDone);
@@ -182,6 +186,9 @@ export function useTrackedSend<T>(onDone: (done: { result?: T; change?: AppliedC
   const send = useCallback((call: (clientToken: string) => Promise<T>) => {
     const clientToken = newClientToken();
     token.current = clientToken;
+    startedAt.current = Date.now();
+    setLive(undefined);
+    setSends(count => count + 1);
     setState({ phase: 'sending' });
     call(clientToken).then(result => {
       if (token.current === clientToken) finish({ result });
@@ -192,7 +199,7 @@ export function useTrackedSend<T>(onDone: (done: { result?: T; change?: AppliedC
     });
   }, [finish]);
 
-  const reset = useCallback(() => { token.current = undefined; setState({ phase: 'idle' }); }, []);
+  const reset = useCallback(() => { token.current = undefined; setLive(undefined); setState({ phase: 'idle' }); }, []);
   // A late reply after the dialog is gone changes nothing.
   useEffect(() => () => { token.current = undefined; }, []);
 
@@ -206,6 +213,7 @@ export function useTrackedSend<T>(onDone: (done: { result?: T; change?: AppliedC
       let found: AppliedChange | null | undefined;
       try { found = await changesApi.byClient(clientToken); } catch { found = undefined; }
       if (stopped || token.current !== clientToken) return;
+      if (found) setLive(found);
       if (found && !runningStates.has(found.state)) { finish({ change: found }); return; }
       if (found === null && Date.now() - lostAt.current >= changeTiming.giveUpMs) { setState({ phase: 'not_started' }); return; }
       timer = setTimeout(() => void tick(), changeTiming.pollMs);
@@ -214,8 +222,29 @@ export function useTrackedSend<T>(onDone: (done: { result?: T; change?: AppliedC
     return () => { stopped = true; clearTimeout(timer); };
   }, [state.phase, finish]);
 
-  return { state, send, reset, busy: state.phase === 'sending' || state.phase === 'checking' };
+  // While the reply is awaited, the change is looked up every changeTiming.liveMs so the dialog can show how far it got.
+  // Not there yet (the server has not saved it) or not answering: looked up again; the reply ends it either way.
+  useEffect(() => {
+    const clientToken = token.current;
+    if (state.phase !== 'sending' || !clientToken) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
+    const tick = async () => {
+      let found: AppliedChange | null | undefined;
+      try { found = await changesApi.byClient(clientToken); } catch { found = undefined; }
+      if (stopped || token.current !== clientToken) return;
+      if (found) setLive(found);
+      timer = setTimeout(() => void tick(), changeTiming.liveMs);
+    };
+    timer = setTimeout(() => void tick(), Math.min(600, changeTiming.liveMs));
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [state.phase, sends]);
+
+  return { state, send, reset, live, startedAt: startedAt.current, busy: state.phase === 'sending' || state.phase === 'checking' };
 }
+
+/** What a dialog's progress bar reads from a send it follows (useTrackedSend). */
+export type SendTracking = { state: Tracked<unknown>; busy: boolean; live?: AppliedChange; startedAt: number };
 
 /** Which request field a confirm tick sets. tuned_account is the undo's `confirm` instead. */
 const tickFields: Partial<Record<ConfirmKind, 'allowExplicitList' | 'allowAddModels'>> = { explicit_list: 'allowExplicitList', add_models: 'allowAddModels' };
@@ -227,7 +256,7 @@ export function withTicks(request: ChangeRequest, ticks: ReadonlySet<ConfirmKind
     const field = tickFields[kind];
     if (!field) continue;
     if (field === 'allowExplicitList' && request.kind !== 'model_routing') continue;
-    if (request.kind === 'accounts_route') continue;
+    if (request.kind === 'accounts_route' || request.kind === 'remove_accounts') continue;
     next[field] = true;
   }
   return next as ChangeRequest;

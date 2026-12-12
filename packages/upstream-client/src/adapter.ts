@@ -1,10 +1,34 @@
 import type { Currency, Platform, PriceComponents, ProviderErrorLog, UsageLog } from '@kineticrouter/portal-contract/upstreams';
 
-/** A price the panel publishes for one model in one group, multiplier applied. */
-export type ListedPrice = { group: string; model: string; billing: 'token' | 'per_request'; listed: PriceComponents };
+/**
+ * What a Sub2API panel's price list (`model-plaza`) says about one model in
+ * one group besides its price. `apiType`: in a mixed group (type
+ * `composite`), the model's own type (its `platform`), which decides the API
+ * a request for it goes to; left out in other groups (their own type
+ * decides) and when the panel does not say. `billingMode`: how the panel
+ * bills it when not per token (`image`, `video`, `per_request`, …); left out
+ * for per-token models and when the panel does not say.
+ */
+export type ModelListing = { apiType?: string; billingMode?: string };
 
-/** `ownName`: Sub2API panels, the group's own name when `name` is its English translation (UpstreamGroup.ownName). */
-export type NormalizedGroup = { name: string; description: string; multiplier: number | null; source: 'api' | 'usage_logs'; ownName?: string };
+/** A price the panel publishes for one model in one group, multiplier applied. */
+export type ListedPrice = { group: string; model: string; billing: 'token' | 'per_request'; listed: PriceComponents } & ModelListing;
+
+/** A model the panel says a group can use but gives no price for. */
+export type UnpricedModel = { group: string; model: string } & ModelListing;
+
+/**
+ * `ownName`: Sub2API panels, the group's own name when `name` is its English
+ * translation (UpstreamGroup.ownName). `apiType`: Sub2API panels, the
+ * group's own type as the panel reports it (`platform` in
+ * `groups/available`: anthropic, openai, gemini, antigravity, grok, …,
+ * composite), which decides the API its requests go to
+ * (UpstreamGroup.apiType); not the panel's own type (`Platform`).
+ * `claudeCodeOnly`: Sub2API panels, the group takes only Claude Code
+ * clients. Each is left out when the panel does not say, as in snapshots
+ * synced before they were read.
+ */
+export type NormalizedGroup = { name: string; description: string; multiplier: number | null; source: 'api' | 'usage_logs'; ownName?: string; apiType?: string; claudeCodeOnly?: true };
 
 /** Everything one sync learns from a panel, before prices are assembled. */
 export type NormalizedSync = {
@@ -12,7 +36,7 @@ export type NormalizedSync = {
   listed: ListedPrice[];
   logs: UsageLog[];
   /** Models the panel says a group can use but gives no price for. */
-  unpricedModels: Array<{ group: string; model: string }>;
+  unpricedModels: UnpricedModel[];
   /** In raw panel units. */
   balanceRaw: number | null;
   platformVersion?: string;

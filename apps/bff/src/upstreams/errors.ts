@@ -55,7 +55,7 @@ export const SIMPLE_MODE_MESSAGE = 'Your Sub2API runs in simple mode: groups do 
 
 /** What a kind of change is called in a refusal. */
 const kindNames: Record<string, string> = {
-  accounts_route: 'Address switches', model_routing: 'Changes to who serves a model', setup: 'Set-ups', price_test: 'Price tests and model speed tests',
+  accounts_route: 'Address switches', model_routing: 'Changes to who serves a model', remove_accounts: 'Deleting accounts', setup: 'Set-ups', price_test: 'Price tests and model speed tests',
 };
 const platformNames: Record<string, string> = { sub2api: 'Sub2API', newapi: 'New API', oneapi: 'One API' };
 

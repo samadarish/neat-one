@@ -8,6 +8,10 @@
 // - Tokens are read from the panel tab only when the owner clicks Send, held
 //   in memory for the one request to the ticket's capture URL, and never
 //   stored or logged. Nothing here writes to the console.
+// - A sign-in kept in Chrome (ticket.keptIn 'chrome', BrowserRelay) is the one
+//   exception: its tokens never leave this browser. The worker checks the
+//   sign-in with the panel itself, sends the console only the account, and
+//   keeps the pair in this extension's own storage for relay.js.
 
 import {
   CAPTURE_TIMEOUT_MS,
@@ -24,20 +28,33 @@ import {
   describeState,
   isDashboardOrigin,
   livePending,
+  buildRelayCaptureBody,
+  hostOf,
+  isProviderId,
   originOf,
+  panelPattern,
   parsePanelRead,
+  permissionNote,
   readCaptureReply,
   readPanelSession,
+  readRelayPairing,
   senderOrigin,
   ticketIsGone,
   validateStart,
 } from './lib.js';
+import { createRelay } from './relay.js';
 
 const BADGE_COLOR = '#2563eb';
 const IDLE_TITLE = 'kineticRouter Connect';
 
-export function createConnect({ chrome, fetch, now = () => Date.now(), schedule = (fn, ms) => setTimeout(fn, ms) }) {
+export function createConnect({ chrome, fetch, now = () => Date.now(), schedule = (fn, ms) => setTimeout(fn, ms), relay }) {
   let sending = false;
+  let relayInstance = relay ?? null;
+  /** The BrowserRelay side (relay.js), made on first use unless one is passed in. */
+  const relays = () => {
+    if (!relayInstance) relayInstance = createRelay({ chrome, fetch, now, schedule });
+    return relayInstance;
+  };
 
   async function readStored() {
     const stored = await chrome.storage.session.get(PENDING_KEY);
@@ -177,7 +194,80 @@ export function createConnect({ chrome, fetch, now = () => Date.now(), schedule 
     const pending = await loadPending();
     if (!pending) return { ok: false, error: stored === undefined ? TEXT.nothingPending : TEXT.expired };
     if (!Number.isInteger(tabId) || originOf(await tabUrl(tabId)) !== pending.panelOrigin) return { ok: false, error: TEXT.wrongTab };
+    if (pending.keptIn === 'chrome') return sendKeptInChrome(tabId, pending);
 
+    const parsed = await readTab(tabId, pending);
+    if (!parsed.ok) return parsed;
+    const body = buildCaptureBody(pending, parsed.session);
+    if (!body.ok) return body;
+
+    const posted = await postCapture(pending, body.text);
+    if (!posted.ok) return posted;
+    const reply = readCaptureReply(posted.status, posted.payload);
+    if (!reply.ok) {
+      if (ticketIsGone(posted.status, posted.payload)) await clearPending(pending.ticketId);
+      return reply;
+    }
+
+    // The server now holds its own refreshed pair. Take the used one out of
+    // this browser so the tab cannot try to refresh it again.
+    await clearTab(tabId, pending);
+    return { ok: true, account: reply.account };
+  }
+
+  /**
+   * Send for a sign-in kept in Chrome. Chrome must let the extension reach
+   * the panel (the popup asked on this click). The worker checks the tab's
+   * sign-in with the panel itself, sends the console only the account, and
+   * keeps the pair here. The tab's copy is then removed, so from now on only
+   * the extension renews it.
+   */
+  async function sendKeptInChrome(tabId, pending) {
+    let allowed = false;
+    try { allowed = (await chrome.permissions.contains({ origins: [panelPattern(pending.panelOrigin)] })) === true; } catch { allowed = false; }
+    if (!allowed) return { ok: false, error: permissionNote(hostOf(pending.panelOrigin)) };
+
+    const parsed = await readTab(tabId, pending);
+    if (!parsed.ok) return parsed;
+    const checked = await relays().checkSignIn(pending.panelOrigin, parsed.session);
+    if (!checked.ok) return { ok: false, error: checked.error };
+
+    const posted = await postCapture(pending, buildRelayCaptureBody(pending, checked.account));
+    if (!posted.ok) return posted;
+    const reply = readCaptureReply(posted.status, posted.payload);
+    if (!reply.ok) {
+      if (ticketIsGone(posted.status, posted.payload)) await clearPending(pending.ticketId);
+      return reply;
+    }
+    // The server has used the ticket up, whatever happens next.
+    const pairing = readRelayPairing(posted.payload.data.relay, pending.dashboardOrigin);
+    if (!pairing) {
+      await clearPending(pending.ticketId);
+      return { ok: false, error: TEXT.badRelayReply };
+    }
+    try {
+      await relays().addPairing({
+        ...pairing,
+        providerName: pending.providerName,
+        panelOrigin: pending.panelOrigin,
+        dashboardOrigin: pending.dashboardOrigin,
+        account: checked.account,
+        accessToken: checked.tokens.accessToken,
+        refreshToken: checked.tokens.refreshToken,
+        expiresAt: checked.tokens.expiresAt ?? null,
+        pairedAt: now(),
+        ended: null,
+      });
+    } catch {
+      await clearPending(pending.ticketId);
+      return { ok: false, error: TEXT.notKept };
+    }
+    await clearTab(tabId, pending);
+    return { ok: true, account: reply.account, keptIn: 'chrome' };
+  }
+
+  /** Reads and checks the sign-in in the panel tab. */
+  async function readTab(tabId, pending) {
     let read;
     try {
       const [frame] = await chrome.scripting.executeScript({
@@ -190,43 +280,37 @@ export function createConnect({ chrome, fetch, now = () => Date.now(), schedule 
     } catch {
       return { ok: false, error: TEXT.cannotRead };
     }
-    const parsed = parsePanelRead(read, pending.panelOrigin);
-    if (!parsed.ok) return parsed;
-    const body = buildCaptureBody(pending, parsed.session);
-    if (!body.ok) return body;
+    return parsePanelRead(read, pending.panelOrigin);
+  }
 
+  /** POSTs a capture body to the ticket's capture URL: `{ ok: true, status, payload }`, or a plain-words error. */
+  async function postCapture(pending, text) {
     const controller = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, CAPTURE_TIMEOUT_MS);
-    let status;
-    let payload = null;
     try {
       const response = await fetch(pending.captureUrl, {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: body.text,
+        body: text,
         credentials: 'omit',
         cache: 'no-store',
         redirect: 'error',
         referrerPolicy: 'no-referrer',
         signal: controller.signal,
       });
-      status = response.status;
+      let payload = null;
       try { payload = await response.json(); } catch { payload = null; }
+      return { ok: true, status: response.status, payload };
     } catch {
       return { ok: false, error: timedOut ? TEXT.noAnswer : TEXT.unreachable };
     } finally {
       clearTimeout(timer);
     }
+  }
 
-    const reply = readCaptureReply(status, payload);
-    if (!reply.ok) {
-      if (ticketIsGone(status, payload)) await clearPending(pending.ticketId);
-      return reply;
-    }
-
-    // The server now holds its own refreshed pair. Take the used one out of
-    // this browser so the tab cannot try to refresh it again.
+  /** Removes the used sign-in from the tab, forgets the connect, and closes the tab a moment later. */
+  async function clearTab(tabId, pending) {
     try {
       await chrome.scripting.executeScript({
         target: { tabId, frameIds: [0] },
@@ -239,7 +323,6 @@ export function createConnect({ chrome, fetch, now = () => Date.now(), schedule 
     }
     await clearPending(pending.ticketId);
     schedule(() => { void finish(tabId, pending); }, CLOSE_TAB_DELAY_MS);
-    return { ok: true, account: reply.account };
   }
 
   /** Closes the panel tab and brings the console back to the front. */
@@ -262,6 +345,12 @@ export function createConnect({ chrome, fetch, now = () => Date.now(), schedule 
       return { ok: true };
     }
     if (type === POPUP_MESSAGE.openLogin) return openLogin();
+    // Sign-ins kept in Chrome: names, accounts and state only, never a token or secret.
+    if (type === POPUP_MESSAGE.relays) return { ok: true, relays: await relays().list() };
+    if (type === POPUP_MESSAGE.stopRelay) {
+      if (!isProviderId(message.providerId)) return { ok: false, error: TEXT.unknown };
+      return relays().stop(message.providerId);
+    }
     return { ok: false, error: TEXT.unknown };
   }
 

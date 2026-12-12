@@ -10,6 +10,7 @@ import type { Notify } from './Toast';
 import { useChangeFlow } from '../lib/changes';
 import { useChangeOff, useDashboardMode, useOwn } from '../lib/upstreams';
 import { hostLabel, originOrNull } from '../lib/addresses';
+import { SendProgress } from './SendProgress';
 
 /** Accounts to point at one address of their provider. */
 export type AddressSwitch = { accounts: OwnAccount[]; url: string };
@@ -44,6 +45,7 @@ export function AddressSwitchModal({ upstream, target, onClose, onNotice }: { up
   return <Modal open wide title={`Switch ${accounts.length === 1 ? accounts[0]!.name : `${accounts.length} accounts`} to ${to}?`} description={`Changes only the base URL of ${accounts.length === 1 ? 'this account' : 'these accounts'} on your Sub2API, keeping any path such as /v1. The key, model list and other settings stay.`}
     onClose={onClose} dismissDisabled={busy}
     footer={flow.outcome ? <button className="button button-secondary" onClick={onClose}>Close</button> : <>
+      <SendProgress tracking={flow.tracked} />
       <button className="button button-secondary" onClick={onClose} disabled={busy}>Cancel</button>
       <button className="button button-primary" onClick={flow.apply} disabled={!flow.ready || Boolean(off)} title={off}><Route size={14} /> {busy ? 'Switching…' : 'Switch'}</button>
     </>}>

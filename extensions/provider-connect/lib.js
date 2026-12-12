@@ -34,7 +34,82 @@ export const POPUP_MESSAGE = Object.freeze({
   send: 'kr-connect-popup/send',
   cancel: 'kr-connect-popup/cancel',
   openLogin: 'kr-connect-popup/open-login',
+  relays: 'kr-connect-popup/relays',
+  stopRelay: 'kr-connect-popup/stop-relay',
 });
+
+// BrowserRelay: copies of the contract's values (PROVIDER_RELAY_* in
+// packages/portal-contract/src/upstreams.ts). The test checks they stay equal.
+
+/** The relay routes' path prefix: `${prefix}poll` and `${prefix}result`, on the console's own origin. */
+export const RELAY_PREFIX = '/portal/v1/upstreams-relay/';
+/** How long the server holds a poll open waiting for work. */
+export const RELAY_POLL_WAIT_MS = 20_000;
+/** The largest panel reply passed back to the server. */
+export const RELAY_MAX_REPLY_BYTES = 8 * 1024 * 1024;
+/** The largest request body passed on to a panel. */
+export const RELAY_MAX_REQUEST_BYTES = 64 * 1024;
+/** At most this many providers in one poll. */
+export const RELAY_MAX_PAIRINGS = 50;
+/** A result names its pairing in these headers (not the body), so the server checks it before reading a large reply. */
+export const RELAY_PAIRING_HEADERS = Object.freeze({ provider: 'x-kr-relay-provider', secret: 'x-kr-relay-secret' });
+/** The only request headers passed on to a panel; the extension adds the sign-in itself. */
+export const RELAY_HEADERS = Object.freeze(['accept', 'accept-language', 'content-type', 'idempotency-key']);
+/** Every panel call the relay makes: a method and an exact path, where `:id` is a number. Any query string is allowed. */
+export const RELAY_ROUTES = Object.freeze([
+  { method: 'GET', path: '/api/v1/auth/me' },
+  { method: 'GET', path: '/api/v1/user/profile' },
+  { method: 'GET', path: '/api/v1/groups/available' },
+  { method: 'GET', path: '/api/v1/groups/rates' },
+  { method: 'GET', path: '/api/v1/model-plaza' },
+  { method: 'GET', path: '/api/v1/channels/available' },
+  { method: 'GET', path: '/api/v1/usage' },
+  { method: 'GET', path: '/api/v1/usage/errors' },
+  { method: 'GET', path: '/api/v1/keys' },
+  { method: 'GET', path: '/api/v1/keys/:id' },
+  { method: 'POST', path: '/api/v1/keys' },
+  { method: 'DELETE', path: '/api/v1/keys/:id' },
+].map(route => Object.freeze(route)));
+
+/** Whether a panel call is one the relay makes (`path` from the panel root, with or without its query). Same as the contract's relayRouteAllowed. */
+export function relayRouteAllowed(method, path) {
+  if (typeof method !== 'string' || typeof path !== 'string' || path.length > 2048) return false;
+  const mark = path.indexOf('?');
+  const bare = mark < 0 ? path : path.slice(0, mark);
+  if (!bare.startsWith('/api/v1/') || /[\\#%]|\/\.|\/\//.test(bare)) return false;
+  return RELAY_ROUTES.some(route => route.method === method.toUpperCase()
+    && new RegExp(`^${route.path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(':id', '[0-9]{1,20}')}$`).test(bare));
+}
+
+// BrowserRelay: this extension's own settings.
+
+/** The key of the pairings in the extension's lasting storage (relay.js), an object keyed by provider ID. Nothing else is kept there. */
+export const RELAYS_KEY = 'relays';
+/** The alarm that wakes the worker to check in while a pairing exists. */
+export const RELAY_ALARM = 'kr-relay';
+export const RELAY_ALARM_MINUTES = 0.5;
+/** A poll is given up a little after the server's wait, and below the 30 s after which Chrome may stop the worker. */
+export const RELAY_POLL_TIMEOUT_MS = RELAY_POLL_WAIT_MS + 5_000;
+/** Panel calls running at once, across every pairing. */
+export const RELAY_MAX_RUNNING = 4;
+/** Failed polls in a row to one console before the loop stops checking in there (the alarm starts it again). */
+export const RELAY_MAX_POLL_FAILURES = 3;
+/** Renew the sign-in first when it expires sooner than this. */
+export const RELAY_REFRESH_BEFORE_MS = 60_000;
+/** A job's time limit is kept within these bounds. */
+export const RELAY_MIN_JOB_TIMEOUT_MS = 1_000;
+export const RELAY_MAX_JOB_TIMEOUT_MS = 60_000;
+/** The time limit for the sign-in check and for renewing a sign-in. */
+export const PANEL_CHECK_TIMEOUT_MS = 15_000;
+/** The largest reply read from the sign-in check or a renewal. */
+export const PANEL_SMALL_REPLY_BYTES = 256 * 1024;
+/** The time limit for posting one job's result. */
+export const RELAY_RESULT_TIMEOUT_MS = 25_000;
+/** The wait after a failed poll, and the shortest time between two polls. */
+export const RELAY_RETRY_DELAY_MS = 3_000;
+export const RELAY_MIN_POLL_INTERVAL_MS = 1_000;
+/** While calls wait for a free slot, storage is read this often so Chrome keeps the worker running. */
+export const RELAY_KEEPALIVE_MS = 20_000;
 
 /** Where a Sub2API panel's Vue front end keeps its sign-in (localStorage, on the panel's origin). */
 export const SESSION_KEYS = Object.freeze({
@@ -59,6 +134,10 @@ export const CAPTURE_TIMEOUT_MS = 25_000;
 
 const TICKET_ID = /^[A-Za-z0-9_-]{8,128}$/;
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
+const JOB_ID = /^[A-Za-z0-9_-]{8,64}$/;
+// The server's own provider IDs; the reserved names are refused because pairings are kept in an object keyed by them.
+const PROVIDER_ID = /^[A-Za-z0-9._-]{1,100}$/;
+const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const REFRESH_TOKEN = /^rt_[0-9a-f]{64}$/;
 const ACCESS_TOKEN = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const MAX_ACCESS_TOKEN_LENGTH = 4096;
@@ -84,7 +163,41 @@ export const TEXT = Object.freeze({
   noReply: 'The extension did not answer. Check the provider’s page in kineticRouter before trying again: the sign-in may have arrived.',
   openFailed: 'Could not open the panel’s sign-in page.',
   unknown: 'Unknown request.',
+  // Keeping the sign-in in Chrome (BrowserRelay): the pairing check.
+  bindingMismatch: 'The panel refused this sign-in when the extension used it, so this panel cannot be read through Chrome. Sign in on the panel again; then ask the provider to turn session binding off.',
+  panelRefused: 'The panel did not accept this sign-in. Sign in on the panel again, then press Send.',
+  panelEnded: 'The panel ended this sign-in. Sign in on the panel again, then press Send.',
+  panelNoAccount: 'The panel did not say which account this sign-in is for.',
+  panelUnreachable: 'The extension could not reach the panel. Check that the panel opens in this tab, then press Send again.',
+  panelSlow: 'The panel did not answer the extension in time. Press Send again.',
+  panelRedirected: 'The panel sent the extension to another address instead of answering. Check the panel address in kineticRouter.',
+  panelOdd: 'The panel answered the extension in a form it does not know.',
+  badRelayReply: 'kineticRouter answered in a form this extension does not know, so nothing was kept. Reload the extension in chrome://extensions, then press Connect again in kineticRouter.',
+  notKept: 'Chrome could not keep this sign-in in the extension’s storage. Press Connect again in kineticRouter.',
+  // Why a relayed call was not made (sent to the server as the job's message).
+  relayRoute: 'The extension does not make this kind of call to a panel.',
+  relayBadJob: 'The request was not in the form the extension expects.',
+  relayBody: 'The request body is too large, or a GET carries one.',
+  relayEnded: 'The sign-in kept in Chrome has ended. Sign in again from kineticRouter.',
+  relayStopped: 'The sign-in kept in Chrome was stopped from the extension.',
+  relayNoPermission: 'Chrome no longer lets the extension reach this panel.',
+  relayWaited: 'It waited too long in Chrome behind other requests, so it was not sent.',
+  relayUnreachable: 'Chrome could not reach the panel.',
+  relayTimeout: 'The panel did not answer in time.',
+  relayTooLarge: 'The panel’s reply was too large to pass on.',
+  relayRedirected: 'The panel answered with a redirect, which the extension does not follow.',
+  relayRenewFailed: 'Chrome could not renew the sign-in with the panel.',
 });
+
+/** Why Send stopped: Chrome has not allowed the extension to reach the panel. */
+export function permissionNote(host) {
+  return `Chrome must allow kineticRouter Connect to reach ${host}, so it can read the panel for you from this browser. Press Send again and choose Allow.`;
+}
+
+/** The host permission a pairing needs: exactly its panel origin. */
+export function panelPattern(origin) {
+  return `${origin}/*`;
+}
 
 // Control, zero-width and bidirectional characters, as code point ranges.
 const INVISIBLE_RANGES = [[0x00, 0x1f], [0x7f, 0x9f], [0x200b, 0x200f], [0x2028, 0x202e], [0x2066, 0x2069], [0xfeff, 0xfeff]];
@@ -163,8 +276,10 @@ export function validateStart(message, sender, now) {
   if (Number.isInteger(sender.frameId) && sender.frameId !== 0) return { ok: false, error: TEXT.badSender };
   const ticket = message && typeof message === 'object' ? message.ticket : null;
   if (!ticket || typeof ticket !== 'object') return { ok: false, error: TEXT.badTicket };
-  const { ticketId, secret, captureUrl, panelLoginUrl, panelOrigin, providerName, expiresAt } = ticket;
+  const { ticketId, secret, captureUrl, panelLoginUrl, panelOrigin, providerName, expiresAt, keptIn } = ticket;
   if (typeof ticketId !== 'string' || !TICKET_ID.test(ticketId)) return { ok: false, error: TEXT.badTicket };
+  // 'chrome': the sign-in stays in this Chrome (BrowserRelay). Left out: it is handed to the server.
+  if (keptIn !== undefined && keptIn !== 'chrome') return { ok: false, error: TEXT.badTicket };
   if (typeof secret !== 'string' || !SECRET.test(secret)) return { ok: false, error: TEXT.badTicket };
 
   if (typeof captureUrl !== 'string') return { ok: false, error: TEXT.badTicket };
@@ -199,6 +314,7 @@ export function validateStart(message, sender, now) {
       dashboardOrigin: from,
       dashboardTabId: tab && Number.isInteger(tab.id) ? tab.id : null,
       dashboardWindowId: tab && Number.isInteger(tab.windowId) ? tab.windowId : null,
+      ...(keptIn === 'chrome' ? { keptIn } : {}),
     },
   };
 }
@@ -209,6 +325,7 @@ export function livePending(value, now) {
   const fields = ['ticketId', 'secret', 'captureUrl', 'panelLoginUrl', 'panelOrigin', 'providerName', 'dashboardOrigin'];
   if (fields.some(field => typeof value[field] !== 'string')) return null;
   if (typeof value.expiresAt !== 'number' || value.expiresAt <= now) return null;
+  if (value.keptIn !== undefined && value.keptIn !== 'chrome') return null;
   return value;
 }
 
@@ -219,8 +336,11 @@ export function describeState(pending, tabUrl, now) {
     kind: originOf(tabUrl) === pending.panelOrigin ? 'ready' : 'elsewhere',
     providerName: pending.providerName,
     panelHost: hostOf(pending.panelOrigin),
+    // The popup asks Chrome for exactly this origin before a Chrome-kept send.
+    panelOrigin: pending.panelOrigin,
     dashboardHost: hostOf(pending.dashboardOrigin),
     minutesLeft: Math.max(1, Math.ceil((pending.expiresAt - now) / 60_000)),
+    keptIn: pending.keptIn === 'chrome' ? 'chrome' : null,
   };
 }
 
@@ -380,4 +500,192 @@ export function ticketIsGone(status, payload) {
   if (status === 404 || status === 410) return true;
   const code = payload && payload.ok === false && payload.error && typeof payload.error === 'object' ? payload.error.code : undefined;
   return typeof code === 'string' && USED_UP_CODES.has(code);
+}
+
+// ---------------------------------------------------------------------------
+// BrowserRelay: the sign-in stays in this Chrome, and the service worker
+// makes the panel calls the server queues (relay.js). The pure parts follow.
+
+export function isProviderId(value) {
+  return typeof value === 'string' && PROVIDER_ID.test(value) && !RESERVED_KEYS.has(value);
+}
+
+export function isJobId(value) {
+  return typeof value === 'string' && JOB_ID.test(value);
+}
+
+export function isAccessToken(value) {
+  return typeof value === 'string' && value.length <= MAX_ACCESS_TOKEN_LENGTH && ACCESS_TOKEN.test(value);
+}
+
+export function isRefreshToken(value) {
+  return typeof value === 'string' && REFRESH_TOKEN.test(value);
+}
+
+export function utf8Length(text) {
+  return byteLength(text);
+}
+
+/** The capture body for a sign-in kept in Chrome: only the account the extension's own check found, never a token. */
+export function buildRelayCaptureBody(pending, account) {
+  return JSON.stringify({ secret: pending.secret, panelOrigin: pending.panelOrigin, relay: { account } });
+}
+
+/**
+ * The pairing in a capture reply, or null unless it is exactly what this
+ * extension expects: its check-in addresses on the console that started the
+ * connect, a provider ID and a 43-character secret.
+ */
+export function readRelayPairing(relay, dashboardOrigin) {
+  if (!isDashboardOrigin(dashboardOrigin) || !relay || typeof relay !== 'object') return null;
+  const { providerId, secret, pollUrl, resultUrl } = relay;
+  if (!isProviderId(providerId)) return null;
+  if (typeof secret !== 'string' || !SECRET.test(secret)) return null;
+  if (pollUrl !== `${dashboardOrigin}${RELAY_PREFIX}poll` || resultUrl !== `${dashboardOrigin}${RELAY_PREFIX}result`) return null;
+  return { providerId, secret, pollUrl, resultUrl };
+}
+
+/** The panel's reason for refusing a request: its JSON body's `reason`, else a string `code`. */
+export function panelReason(text) {
+  if (typeof text !== 'string' || !text || text.length > 65_536) return undefined;
+  let payload;
+  try { payload = JSON.parse(text); } catch { return undefined; }
+  if (!payload || typeof payload !== 'object') return undefined;
+  if (typeof payload.reason === 'string' && payload.reason) return payload.reason;
+  return typeof payload.code === 'string' && payload.code ? payload.code : undefined;
+}
+
+/** Who a Sub2API user record is: the email, else the user name, else `User #<id>`. */
+export function accountOf(user) {
+  if (!user || typeof user !== 'object') return '';
+  const email = cleanText(user.email, 300);
+  if (email.includes('@') && email.length <= 254) return email;
+  const username = cleanText(user.username, 300);
+  if (username && username.length <= 128) return username;
+  if (Number.isSafeInteger(user.id) || (typeof user.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(user.id))) return `User #${user.id}`;
+  return '';
+}
+
+/**
+ * The panel's answer to GET /api/v1/auth/me, made by the worker with the tab's
+ * sign-in: the account, `expired` (renew, then check again), or a plain error.
+ */
+export function readMeReply(status, text) {
+  if (status === 401) {
+    const reason = panelReason(text);
+    if (reason === 'TOKEN_EXPIRED') return { ok: false, expired: true };
+    if (reason === 'SESSION_BINDING_MISMATCH') return { ok: false, error: TEXT.bindingMismatch };
+    return { ok: false, error: TEXT.panelRefused };
+  }
+  if (status === 403) return { ok: false, error: TEXT.panelRefused };
+  if (status < 200 || status >= 300) return { ok: false, error: `The panel answered HTTP ${status} when the extension checked this sign-in. Try again in a minute.` };
+  let payload;
+  try { payload = JSON.parse(text); } catch { return { ok: false, error: TEXT.panelOdd }; }
+  if (!payload || typeof payload !== 'object' || payload.code !== 0 || !payload.data || typeof payload.data !== 'object') return { ok: false, error: TEXT.panelOdd };
+  const account = accountOf(payload.data);
+  return account ? { ok: true, account } : { ok: false, error: TEXT.panelNoAccount };
+}
+
+/** The panel's answer to POST /api/v1/auth/refresh: the new pair, or why not. */
+export function readRefreshReply(status, text, now) {
+  if (status < 200 || status >= 300) return { ok: false, error: `${TEXT.relayRenewFailed} (HTTP ${status})` };
+  let payload;
+  try { payload = JSON.parse(text); } catch { return { ok: false, error: TEXT.relayRenewFailed }; }
+  const data = payload && typeof payload === 'object' && payload.code === 0 ? payload.data : null;
+  if (!data || typeof data !== 'object' || !isAccessToken(data.access_token) || !isRefreshToken(data.refresh_token)) return { ok: false, error: TEXT.relayRenewFailed };
+  const seconds = Number(data.expires_in);
+  const expiresAt = Number.isFinite(seconds) && seconds > 0 && seconds < 1e9 ? now + Math.round(seconds * 1000) : null;
+  return { ok: true, tokens: { accessToken: data.access_token, refreshToken: data.refresh_token, expiresAt } };
+}
+
+/** One stored pairing, or null when it is malformed (it is then dropped). */
+export function readPairing(value, providerId) {
+  if (!value || typeof value !== 'object' || value.providerId !== providerId || !isProviderId(providerId)) return null;
+  const strings = ['providerName', 'panelOrigin', 'dashboardOrigin', 'pollUrl', 'resultUrl', 'secret', 'account'];
+  if (strings.some(field => typeof value[field] !== 'string')) return null;
+  if (!readRelayPairing(value, value.dashboardOrigin) || originOf(value.panelOrigin) !== value.panelOrigin) return null;
+  if (typeof value.pairedAt !== 'number') return null;
+  const ended = value.ended && typeof value.ended === 'object' && typeof value.ended.at === 'number'
+    ? { at: value.ended.at, reason: cleanText(value.ended.reason, 300) }
+    : null;
+  if (!ended && (!isAccessToken(value.accessToken) || !isRefreshToken(value.refreshToken))) return null;
+  return {
+    providerId,
+    providerName: value.providerName,
+    panelOrigin: value.panelOrigin,
+    dashboardOrigin: value.dashboardOrigin,
+    pollUrl: value.pollUrl,
+    resultUrl: value.resultUrl,
+    secret: value.secret,
+    account: value.account,
+    accessToken: ended ? null : value.accessToken,
+    refreshToken: ended ? null : value.refreshToken,
+    expiresAt: !ended && typeof value.expiresAt === 'number' && Number.isFinite(value.expiresAt) ? value.expiresAt : null,
+    pairedAt: value.pairedAt,
+    ended,
+  };
+}
+
+/** The stored pairings, checked, in an object with no prototype (provider IDs are its keys). */
+export function readPairings(value) {
+  const pairings = Object.create(null);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return pairings;
+  for (const [providerId, stored] of Object.entries(value)) {
+    const pairing = readPairing(stored, providerId);
+    if (pairing) pairings[providerId] = pairing;
+  }
+  return pairings;
+}
+
+/** What the popup is shown of a pairing: never a token or the secret. */
+export function describePairing(pairing) {
+  return {
+    providerId: pairing.providerId,
+    providerName: pairing.providerName,
+    panelHost: hostOf(pairing.panelOrigin),
+    account: pairing.account,
+    pairedAt: pairing.pairedAt,
+    ended: pairing.ended ? { at: pairing.ended.at, reason: pairing.ended.reason } : null,
+  };
+}
+
+/** Only the allowed request headers, lower case, with single-line values. */
+export function relayHeaders(headers) {
+  const kept = {};
+  if (!headers || typeof headers !== 'object' || Array.isArray(headers)) return kept;
+  for (const [name, value] of Object.entries(headers)) {
+    const lower = name.toLowerCase();
+    if (RELAY_HEADERS.includes(lower) && typeof value === 'string' && value.length <= 1024 && !/[\r\n\0]/.test(value)) kept[lower] = value;
+  }
+  return kept;
+}
+
+/**
+ * Checks one job before anything is sent: an allowed route, a body within the
+ * limit (none on a GET), and a time limit within 1 to 60 s. Returns the call
+ * to make, or why it is refused.
+ */
+export function checkRelayJob(job) {
+  if (!job || typeof job !== 'object') return { ok: false, message: TEXT.relayBadJob };
+  const method = typeof job.method === 'string' ? job.method.toUpperCase() : '';
+  const { path } = job;
+  if (typeof path !== 'string' || !path.startsWith('/') || !relayRouteAllowed(method, path)) return { ok: false, message: TEXT.relayRoute };
+  const body = job.body === undefined || job.body === null ? null : job.body;
+  if (body !== null && (typeof body !== 'string' || method === 'GET' || byteLength(body) > RELAY_MAX_REQUEST_BYTES)) return { ok: false, message: TEXT.relayBody };
+  const asked = Number(job.timeoutMs);
+  const timeoutMs = Math.min(RELAY_MAX_JOB_TIMEOUT_MS, Math.max(RELAY_MIN_JOB_TIMEOUT_MS, Number.isFinite(asked) ? Math.round(asked) : 15_000));
+  return { ok: true, method, path, headers: relayHeaders(job.headers), body, timeoutMs };
+}
+
+/** The server's answer to a poll: the jobs and the providers to forget, `busy` (429), or `failed`. */
+export function readPollReply(status, payload) {
+  if (status === 429) return { kind: 'busy' };
+  if (status < 200 || status >= 300 || !payload || payload.ok !== true || !payload.data || typeof payload.data !== 'object') return { kind: 'failed' };
+  const { jobs, forget } = payload.data;
+  if (!Array.isArray(jobs) || !Array.isArray(forget)) return { kind: 'failed' };
+  return {
+    kind: 'ok',
+    jobs: jobs.filter(job => job && typeof job === 'object' && !Array.isArray(job)),
+    forget: forget.filter(isProviderId),
+  };
 }

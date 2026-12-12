@@ -1,6 +1,7 @@
 import type { DashboardSettings, Funding } from '@kineticrouter/portal-contract/upstreams';
 import { usdPerRawUnit, type ListingStarts, type NormalizedSync } from '@kineticrouter/upstream-client';
 import type { BrowserSessions } from './browser-session.js';
+import type { BrowserRelay } from './relay.js';
 import type { DemoPanels } from './fixtures/panels.js';
 import type { CredentialBox } from './secrets.js';
 import type { ProviderSnapshot, UpstreamRecord, UpstreamStore } from './store.js';
@@ -15,6 +16,8 @@ export type UpstreamContext = {
   readonly credentials: CredentialBox;
   /** Sub2API sign-ins handed over from the browser, kept alive by renewing them (browser-session.ts). */
   readonly sessions: BrowserSessions;
+  /** Sub2API sign-ins kept in the owner's Chrome, whose panels are read through it (relay.ts). */
+  readonly relay: BrowserRelay;
   /** Demo mode only: which sample panel answers for each provider. Undefined in live mode. */
   readonly demo?: DemoPanels;
   /**

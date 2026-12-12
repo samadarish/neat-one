@@ -245,14 +245,27 @@ export type TestRequest = {
   inputTokens?: number;
   /** Speed test: the listed API address it goes to. */
   address?: string;
+  /**
+   * It shares one long prompt with the other `cached` requests of its model in
+   * this key (quick tests, and the cache pair of a price test): the first
+   * writes the provider's cache, the rest can read it. Claude-format requests
+   * mark it for caching (`cache_control`); OpenAI-style caching is automatic.
+   */
+  cached?: true;
 };
 
-/** Sends a key's test requests one at a time; stops at its quota or `maxMs` after the first. Never resent. */
+/**
+ * Sends a key's test requests one at a time; stops at its quota or `maxMs`
+ * after the first. Never resent. `models` (Sub2API panels): no request; one
+ * `GET /v1/models` with the key asks which models its group serves, which
+ * calls no model and costs nothing (found-models.ts).
+ */
 export type ProviderSendTestsOp = OpBase & {
   kind: 'provider.sendTests';
   upstreamId: string; upstreamName: string; platform: Platform;
   key: Ref; name: string;
-  mode: 'price' | 'speed';
+  /** `model`: a quick test of one model (its requests timed to the first token and the end, and its cache read). */
+  mode: 'price' | 'speed' | 'models' | 'model';
   requests: TestRequest[];
   maxMs: number;
 };
@@ -409,6 +422,8 @@ export interface PanelWire {
 export type KeyedRequest = {
   url: string; origins: string[]; key: string; method: HttpMethod; body?: unknown; headers?: Record<string, string>;
   timeoutMs?: number; firstByteTimeoutMs?: number; onFirstByte?: () => void;
+  /** Each piece of the reply's body as it arrives, as text (a quick test times the first token with it). */
+  onChunk?: (text: string) => void;
 };
 
 /** What a sealed key holds: the provider, the origins it may be sent to (sealed when it was made), the panel's key id, and the key. */
@@ -688,7 +703,8 @@ export function opShape(op: Op): { method: HttpMethod; path: string; writes: unk
       return { method: 'DELETE', path: op.platform === 'sub2api' ? `/api/v1/keys/${idText(op.keyId)}` : `/api/token/${idText(op.keyId)}`, writes: null, assumes: { name: op.name } };
     case 'provider.sendTests':
       return {
-        method: 'POST', path: op.requests.some(request => request.api === 'messages') ? '/v1/messages' : '/v1/chat/completions',
+        method: op.mode === 'models' ? 'GET' : 'POST',
+        path: op.mode === 'models' ? '/v1/models' : op.requests.some(request => request.api === 'messages') ? '/v1/messages' : '/v1/chat/completions',
         writes: { key: idText(op.key), mode: op.mode, requests: op.requests.map(({ estimateUsd: _estimate, ...request }) => request) },
         assumes: { upstreamId: op.upstreamId, platform: op.platform, maxMs: op.maxMs },
       };

@@ -23,7 +23,8 @@ export function inputFromUpstream(upstream: Upstream, patch: Partial<UpstreamInp
     // No secret: the server keeps the stored one (or the browser sign-in) while the method and panel address stay the same.
     auth: upstream.auth.method === 'password' ? { method: 'password', login: upstream.auth.login }
       : upstream.auth.method === 'access_token' ? { method: 'access_token', ...(upstream.auth.userId ? { userId: upstream.auth.userId } : {}) }
-      : { method: 'browser_session' },
+      // A sign-in kept in Chrome stays there: leaving keptIn out would ask for Connect again.
+      : { method: 'browser_session', ...(upstream.auth.keptIn === 'chrome' ? { keptIn: 'chrome' as const } : {}) },
     funding: upstream.funding, notes: upstream.notes,
     ...patch,
   };

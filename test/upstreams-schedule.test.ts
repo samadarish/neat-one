@@ -6,8 +6,8 @@ import { FixtureIconFetcher } from '../apps/bff/src/upstreams/fixtures/sites';
 import type { RouteProber } from '../apps/bff/src/upstreams/latency';
 import { BACKGROUND_STATUS_MAX_AGE_MS, OwnService, backgroundFailureText, opsRefusedText, ownBackground } from '../apps/bff/src/upstreams/own';
 import {
-  PAID_ROUTE_RESULT_KEEP_MS, ROUTES_EVERY_MS, STALLED_AFTER_MS, SYNC_EVERY_MS, SYNC_JITTER_MS,
-  jitter, nextRouteTestDue, nextSyncDue, syncSkipReason,
+  FIND_MODELS_EVERY_MS, FIND_MODELS_RETRY_MS, PAID_ROUTE_RESULT_KEEP_MS, ROUTES_EVERY_MS, STALLED_AFTER_MS, SYNC_EVERY_MS, SYNC_JITTER_MS,
+  jitter, nextDailyFindDue, nextRouteTestDue, nextSyncDue, syncSkipReason,
 } from '../apps/bff/src/upstreams/schedule';
 import { TEST_LOG_BOUNDS, UpstreamService } from '../apps/bff/src/upstreams/service';
 import { MemoryUpstreamStore, emptyBackgroundStatus, type BackgroundStatus, type UpstreamRecord } from '../apps/bff/src/upstreams/store';
@@ -378,5 +378,21 @@ describe('matching accounts to keys after provider syncs (own.ts matchAfterSync)
     clock += 41 * MINUTE;
     await Promise.all([match(), match()]);
     expect(providers).not.toHaveBeenCalled();
+  });
+});
+
+describe('the daily model discovery (9 Dec 2026)', () => {
+  const synced = { status: 'ok', at: iso(T - HOUR), message: null, dataFrom: iso(T - HOUR) } as const;
+  it('is due at once after a first good sync, a day after a search, and 3 hours after one that stopped early', () => {
+    expect(nextDailyFindDue(record({ lastSync: synced }), T)).toBe(T);
+    expect(nextDailyFindDue(record({ lastSync: synced, dailyFind: { at: iso(T - HOUR), ok: true, groups: 3, found: 2 } }), T)).toBe(T - HOUR + FIND_MODELS_EVERY_MS + jitter('p'));
+    expect(nextDailyFindDue(record({ lastSync: synced, dailyFind: { at: iso(T - HOUR), ok: false, groups: 0, found: 0, message: 'Busy.' } }), T)).toBe(T - HOUR + FIND_MODELS_RETRY_MS + jitter('p'));
+  });
+  it('never for other panels, before a sync read the groups, while the last sync failed, or while the sign-in is refused or needs Connect', () => {
+    expect(nextDailyFindDue(record({ platform: 'newapi', lastSync: synced }), T)).toBeNull();
+    expect(nextDailyFindDue(record(), T)).toBeNull();
+    expect(nextDailyFindDue(record({ lastSync: { ...synced, status: 'error', at: iso(T), message: 'No.' } }), T)).toBeNull();
+    expect(nextDailyFindDue(record({ lastSync: synced, credentialsRejected: true }), T)).toBeNull();
+    expect(nextDailyFindDue(record({ lastSync: synced, auth: { method: 'browser_session', account: null, connectedAt: null, state: 'needs_connect', reason: null } }), T)).toBeNull();
   });
 });

@@ -4,7 +4,8 @@ import { originOf } from '@kineticrouter/upstream-client';
 import { config } from '../config.js';
 import { createBackgroundReader } from './background-reader.js';
 import { createChangeService, type ChangeService, type TestHooks } from './changes.js';
-import { checkUpstreamsSettings, writeKindsOf, writePlatformsOf, writeTrialOf, type UpstreamsSettings } from './config.js';
+import { checkUpstreamsSettings, kindAllowed, platformAllowed, writeKindsOf, writePlatformsOf, writeTrialOf, type UpstreamsSettings } from './config.js';
+import { dailyFindScope, findModelsDaily } from './daily-find.js';
 import { CaptureLimiter, ConnectService } from './connect.js';
 import { UpstreamsError } from './errors.js';
 import { createExecutor, type Executor, type RunWires } from './executor.js';
@@ -174,6 +175,9 @@ export function createUpstreams(settings: UpstreamsSettings, options: { parts?: 
   const live = settings.mode === 'live';
   // Stage 4: the dashboard runs by itself. Live mode with the dashboard on only; demo mode and the dashboard off ignore the switch.
   const background = settings.enabled && live && settings.background === true;
+  // The daily model discovery (daily-find.ts) makes temporary keys on provider panels: only with background work and changes on,
+  // UPSTREAMS_FIND_MODELS_DAILY not off, and price tests and Sub2API panels not left out of the write lists.
+  const dailyFinds = background && settings.writes && settings.findModelsDaily !== false && kindAllowed(settings, 'price_test') && platformAllowed(settings, 'sub2api');
   const meta = (): UpstreamsMeta => ({
     enabled: settings.enabled,
     mode: settings.mode,
@@ -181,7 +185,7 @@ export function createUpstreams(settings: UpstreamsSettings, options: { parts?: 
     writes: live && settings.writes,
     background,
     // Whether the background work also reads your Sub2API (an admin key is set). Said only while background work is on.
-    ...(background ? { backgroundOwn: Boolean(settings.adminApiKey) } : {}),
+    ...(background ? { backgroundOwn: Boolean(settings.adminApiKey), findModelsDaily: dailyFinds } : {}),
   });
   /** GET …/meta (administrators only): also what this server sends (all when unset), and trial mode (UPSTREAMS_WRITE_ALLOW). */
   const fullMeta = (): UpstreamsMeta => ({ ...meta(), writeKinds: writeKindsOf(settings), writePlatforms: writePlatformsOf(settings), trial: writeTrialOf(settings) });
@@ -257,8 +261,18 @@ export function createUpstreams(settings: UpstreamsSettings, options: { parts?: 
     meta,
     startBackground() {
       if (!background || closed) return;
+      // The trial list (UPSTREAMS_WRITE_ALLOW), when set, also limits which providers the daily discovery reaches.
+      const trial = writeTrialOf(settings);
+      const dailyScope = dailyFindScope(own, panelWire);
       scheduler ??= createScheduler({
         service, store: parts.store, now: Date.now,
+        ...(dailyFinds ? {
+          findModels: {
+            // A sign-in kept in Chrome: only while Chrome checks in (relay.ts).
+            allowed: record => (!trial || trial.providers.includes(record.id)) && !service.waitsForChrome(record),
+            run: id => findModelsDaily({ service, changes, scope: dailyScope, now: Date.now }, id),
+          },
+        } : {}),
         // The key stays in the reader's closure: only its three GETs carry it.
         ...(adminApiKey && sub2apiBaseUrl
           ? { reader: (signal: AbortSignal) => createBackgroundReader({ baseUrl: sub2apiBaseUrl, key: adminApiKey, signal, store: parts.store }) }
@@ -284,6 +298,8 @@ export function createUpstreams(settings: UpstreamsSettings, options: { parts?: 
     async close() {
       // Stopped first, so the pool never ends under a running job.
       closed = true;
+      // Chrome's waiting check-ins answer at once, and calls queued for it fail as not sent.
+      service.relay.close();
       await stopBackground();
       await parts.store.close();
     },

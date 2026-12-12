@@ -18,10 +18,11 @@ const kinds: Array<{ id: ChangeKind; label: string }> = [
   { id: 'setup', label: 'Set-ups' },
   { id: 'model_routing', label: 'Who serves a model' },
   { id: 'accounts_route', label: 'Address switches' },
+  { id: 'remove_accounts', label: 'Deleted accounts' },
   { id: 'price_test', label: 'Price tests' },
   { id: 'speed_test', label: 'Speed tests' },
 ];
-export const kindLabel: Record<ChangeKind, string> = { setup: 'Set-up', model_routing: 'Who serves a model', accounts_route: 'Address switch', price_test: 'Price test', speed_test: 'Speed test' };
+export const kindLabel: Record<ChangeKind, string> = { setup: 'Set-up', model_routing: 'Who serves a model', accounts_route: 'Address switch', remove_accounts: 'Accounts deleted', price_test: 'Price test', speed_test: 'Speed test' };
 
 /** Where a change stands, as a badge (13.5). */
 export function StateBadge({ change }: { change: AppliedChange }) {

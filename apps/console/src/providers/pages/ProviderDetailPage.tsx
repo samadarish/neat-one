@@ -1,12 +1,12 @@
 import { Fragment, useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, ArrowLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, FlaskConical, Pencil, PlugZap, RefreshCw, Route, Search } from 'lucide-react';
-import { CHARGED_MISMATCH_PCT, PRICE_MOVE_PCT, platformLabels, type Currency, type GroupModelPrice, type MarginGroup, type MarginRow, type PriceComponents, type Upstream, type UpstreamDetail } from '@kineticrouter/portal-contract/upstreams';
+import { AlertTriangle, ArrowLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, FlaskConical, Pencil, PlugZap, RefreshCw, Route, ScanSearch, Search, Timer } from 'lucide-react';
+import { CHARGED_MISMATCH_PCT, PRICE_MOVE_PCT, platformLabels, type Currency, type GroupModelPrice, type MarginGroup, type MarginRow, type ModelTest, type PriceComponents, type Upstream, type UpstreamDetail } from '@kineticrouter/portal-contract/upstreams';
 import { blended, modelKey, realCost } from '@kineticrouter/upstream-client';
 import { Badge, Button, Card, EmptyState, ErrorState, LoadingState } from '../../components/Ui';
 import { LISTED_ONLY, NO_REQUESTS_YET, PlatformBadge, Segmented, SourceBadge, StateTabs, SyncBadge } from '../components/ProviderUi';
 import { PaidLine, PaidModal } from '../components/PaidPrices';
-import { Fact, FactStrip, SourceLine, Toolbar } from '../components/Layout';
+import { Fact, FactStrip, OpenLink, SourceLine, Toolbar } from '../components/Layout';
 import { ProviderForm } from '../components/ProviderForm';
 import { DerivationModal } from '../components/DerivationModal';
 import { UpstreamIcon } from '../components/UpstreamIcon';
@@ -17,6 +17,7 @@ import { ErrorsSection } from './ErrorsPage';
 import { PriceCompareModal } from '../components/PriceCompareModal';
 import { ModelRoutingModal } from '../components/ModelRoutingModal';
 import { ProbeModal } from '../components/ProbeModal';
+import { QuickTestModal, cacheLabel, msText, speedText, testedTitle } from '../components/QuickTestModal';
 import { ChangesTable } from '../components/ChangesTable';
 import { VerdictCard } from '../components/VerdictCard';
 import { SetupModal, type SetupPreset } from '../components/SetupModal';
@@ -52,6 +53,7 @@ export function ProviderDetailPage() {
   const [editing, setEditing] = useState(false);
   const { notice, notify: setNotice, clear } = useNotice();
   const [testing, setTesting] = useState(false);
+  const [findingModels, setFindingModels] = useState(false);
   const [setup, setSetup] = useState<SetupPreset>();
   const runway = useRunway();
   const justAdded = params.get('new') === '1';
@@ -90,11 +92,13 @@ export function ProviderDetailPage() {
     <header className="page-header pd-detail-header">
       <div>
         <div className="pd-title-row"><UpstreamIcon upstream={upstream} size={34} /><h1>{upstream.name}</h1><PlatformBadge platform={upstream.platform} />{data.platformVersion && <span className="pd-muted mono">{data.platformVersion}</span>}</div>
-        <p className="mono">{upstream.baseUrl}{upstream.website && upstream.website !== upstream.baseUrl && <span className="pd-muted"> · site {upstream.website.replace(/^https:\/\//, '')}</span>}</p>
+        <p className="mono"><OpenLink url={upstream.baseUrl} />{upstream.website && upstream.website !== upstream.baseUrl && <span className="pd-muted"> · site <OpenLink url={upstream.website}>{upstream.website.replace(/^https:\/\//, '')}</OpenLink></span>}</p>
         {upstream.notes && <p>{upstream.notes}</p>}
       </div>
       <div className="page-header-actions pd-actions">
         <Button variant="secondary" onClick={() => setEditing(true)} title="Name, sign-in, website, API addresses and top-ups"><Pencil size={15} /> Edit</Button>
+        <Button variant="secondary" onClick={() => setFindingModels(true)} disabled={failed || !upstream.lastSync.dataFrom || Boolean(testOff) || upstream.platform !== 'sub2api'}
+          title={upstream.platform !== 'sub2api' ? 'Only Sub2API panels can be asked which models a group serves.' : testOff ?? (failed ? 'Fix the sign-in first' : 'Ask the panel which models the groups its price list leaves empty serve. Free.')}><ScanSearch size={15} /> Model discovery</Button>
         <Button variant="secondary" onClick={() => setTesting(true)} disabled={failed || !upstream.lastSync.dataFrom || Boolean(testOff)} title={testOff ?? (failed ? 'Fix the sign-in first' : 'Send a few tiny paid requests to learn prices straight away')}><FlaskConical size={15} /> Test prices</Button>
         <Button onClick={runSync} disabled={sync.isPending || upstream.syncing}><RefreshCw className={sync.isPending || upstream.syncing ? 'spin' : ''} size={15} /> {sync.isPending || upstream.syncing ? 'Syncing…' : 'Sync now'}</Button>
       </div>
@@ -151,6 +155,7 @@ export function ProviderDetailPage() {
       <SourceLine>From comparing this panel’s syncs, and from what its logs show each request was charged at. Logs also catch changes the price list never showed.{changes.data!.some(change => change.average) ? ` On this marketplace every request can cost a different amount, so only moves of ${PRICE_MOVE_PCT}% or more in a model’s 4-hour average are recorded.` : ''}</SourceLine>
     </>)}
     <ProbeModal upstream={upstream} open={testing} onClose={() => setTesting(false)} onDone={message => setNotice(message)} onNotice={setNotice} />
+    <ProbeModal mode="find" upstream={upstream} open={findingModels} onClose={() => setFindingModels(false)} onDone={message => setNotice(message)} onNotice={setNotice} />
 
     <ProviderForm open={editing} upstream={upstream} onClose={() => setEditing(false)} onSaved={saved => {
       setEditing(false);
@@ -180,20 +185,39 @@ function BackLink() {
 }
 
 /**
- * Prices in USD, or (listed) in the panel's own unit: raw units × shown units per raw unit.
- * `listed` is given when the prices are what the logs charge instead: each cell then says the listed price on hover.
+ * Prices in USD, or (listed) in the panel's own unit: raw units × shown units per raw unit, in one
+ * small cell: input and output on the first line, the cache's read and write under them.
+ * `listed` is given when the prices are what the logs charge instead: each part then says the listed price on hover.
  */
-function PriceCells({ prices, listed, empty, currency = 'USD', scale = 1 }: { prices: PriceComponents | null; listed?: PriceComponents | null; empty?: string; currency?: Currency; scale?: number }) {
+function PriceCell({ prices, listed, empty, currency = 'USD', scale = 1 }: { prices: PriceComponents | null; listed?: PriceComponents | null; empty?: string; currency?: Currency; scale?: number }) {
   const show = (value: number | undefined) => amount(value === undefined ? undefined : value * scale, currency);
-  const title = (component: keyof PriceComponents) => listed ? (listed[component] === undefined ? 'Not on the price list' : `Listed at ${show(listed[component])}`) : !prices ? empty : undefined;
+  const title = (component: keyof PriceComponents, name: string) => listed ? (listed[component] === undefined ? `${name}: not on the price list` : `${name} listed at ${show(listed[component])}`) : !prices ? empty : undefined;
   // No cost known (a charged price whose input or output the logs cannot show yet): the list stays on hover.
-  if (!prices) return <>{(['input', 'output', 'cacheRead', 'cacheWrite'] as const).map(component => <td key={component} className="align-right pd-muted" title={title(component)}>—</td>)}</>;
-  if (prices.perRequest !== undefined) return <td colSpan={4} className="align-right mono" title={title('perRequest')}>{show(prices.perRequest)} <span className="pd-muted">per call</span></td>;
+  if (!prices) return <td className="pd-price-cell pd-muted" title={empty ?? title('input', 'Input')}>—</td>;
+  if (prices.perRequest !== undefined) return <td className="pd-price-cell" title={title('perRequest', 'Per call')}><span className="mono">{show(prices.perRequest)}</span> <span className="pd-muted">per call</span></td>;
+  const cached = prices.cacheRead !== undefined || prices.cacheWrite !== undefined;
+  return <td className="pd-price-cell">
+    <span className="pd-price-line"><span title={title('input', 'Input')}><span className="pd-muted">in</span> <span className="mono">{show(prices.input)}</span></span><span title={title('output', 'Output')}><span className="pd-muted">out</span> <span className="mono">{show(prices.output)}</span></span></span>
+    <span className="pd-price-line pd-price-cache">{cached
+      ? <><span title={title('cacheRead', 'Cache read')}><span className="pd-muted">cache r</span> <span className="mono">{show(prices.cacheRead)}</span></span><span title={title('cacheWrite', 'Cache write')}><span className="pd-muted">w</span> <span className="mono">{show(prices.cacheWrite)}</span></span></>
+      : <span className="pd-muted" title="No cache price known yet. A price test with “Also find cache prices” can find it where the panel’s logs show each part’s cost.">no cache price</span>}</span>
+  </td>;
+}
+
+/**
+ * A model's newest quick test in four cells: latency, time to the first
+ * token, the cache, and the speed. Untested: dashes, with how to test it.
+ */
+function TestCells({ test }: { test: ModelTest | undefined }) {
+  if (!test) return <>{['latency', 'ttft', 'cache', 'speed'].map(key => <td key={key} className="align-right pd-muted pd-test-cell" title="Not tested yet: press Test at the right of the row.">—</td>)}</>;
+  const title = testedTitle(test);
+  if (!test.answered) return <><td className="align-right pd-test-cell" title={title}><Badge tone="danger">Failed</Badge></td><td className="align-right pd-muted pd-test-cell" title={title}>—</td><td className="align-right pd-muted pd-test-cell" title={title}>—</td><td className="align-right pd-muted pd-test-cell" title={title}>—</td></>;
+  const cache = cacheLabel(test.cache);
   return <>
-    <td className="align-right mono" title={title('input')}>{show(prices.input)}</td>
-    <td className="align-right mono" title={title('output')}>{show(prices.output)}</td>
-    <td className="align-right mono" title={title('cacheRead')}>{show(prices.cacheRead)}</td>
-    <td className="align-right mono" title={title('cacheWrite')}>{show(prices.cacheWrite)}</td>
+    <td className="align-right mono pd-test-cell" title={title}>{msText(test.latencyMs)}</td>
+    <td className="align-right mono pd-test-cell" title={title}>{msText(test.ttftMs)}</td>
+    <td className="align-right pd-test-cell" title={`${cache.title} ${title}`}><Badge tone={cache.tone}>{cache.text}</Badge></td>
+    <td className="align-right mono pd-test-cell" title={title}>{speedText(test.tokensPerSec)}</td>
   </>;
 }
 
@@ -223,6 +247,9 @@ function PricesSection({ data, initialLayout, onNotice, onSetup }: { data: Upstr
   const [paid, setPaid] = useState<GroupModelPrice>();
   const [compare, setCompare] = useState<GroupModelPrice>();
   const [choosing, setChoosing] = useState<{ group: MarginGroup; row: MarginRow }>();
+  const [testing, setTesting] = useState<GroupModelPrice>();
+  // The newest quick test of each model in each group (the Test button at the right of its row).
+  const tests = new Map((data.modelTests ?? []).map(test => [`${test.group}\u0000${test.model}`, test]));
   // Set-ups off: Use in my groups still opens the dialog to show the preview; its Set up stays off there.
   const setupOff = useChangeOff('setup', [data.upstream.platform]);
   const unit = data.upstream.funding.unit;
@@ -275,20 +302,35 @@ function PricesSection({ data, initialLayout, onNotice, onSetup }: { data: Upstr
   const priceCells = (price: GroupModelPrice) => <>
     {/* The price really used: what the logs charge when they disagree with the list, which shows on hover. */}
     {view === 'real'
-      ? <PriceCells prices={price.real} listed={price.charged && !price.seller ? realCost(price.listed, data.upstream.usdPerRawUnit) : undefined} empty={price.listedOnly ? `${NO_REQUESTS_YET}: the price list here is a placeholder` : undefined} />
-      : <PriceCells prices={price.charged?.prices ?? price.listed} listed={price.charged && !price.seller ? price.listed : undefined} currency={unit} scale={data.upstream.funding.unitsPerRawUnit} />}
+      ? <PriceCell prices={price.real} listed={price.charged && !price.seller ? realCost(price.listed, data.upstream.usdPerRawUnit) : undefined} empty={price.listedOnly ? `${NO_REQUESTS_YET}: the price list here is a placeholder` : undefined} />
+      : <PriceCell prices={price.charged?.prices ?? price.listed} listed={price.charged && !price.seller ? price.listed : undefined} currency={unit} scale={data.upstream.funding.unitsPerRawUnit} />}
+    <TestCells test={tests.get(`${price.group}\u0000${price.model}`)} />
     {yoursCell(price)}
     <td onClick={event => event.stopPropagation()}><SourceBadge price={price} upstreamName={data.upstream.name} onOpen={() => setDerivation(price)} /></td>
+    <td className="pd-row-test" onClick={event => event.stopPropagation()}>
+      <button className="button button-secondary pd-button-sm" onClick={() => setTesting(price)} disabled={Boolean(price.notServed)}
+        title={price.notServed ? 'The panel said it does not serve this model in this group.' : `Quick test of ${price.model}: latency, time to the first token, the cache and the speed, with a few paid requests (how many is set in Settings)`}>
+        <Timer size={13} /> Test
+      </button>
+    </td>
   </>;
   /** Whether a price gets a second line: what sellers charged (never beside “No requests yet”), or how many keys paid it. */
   const hasPaid = (price: GroupModelPrice) => (Boolean(price.seller) && !unpaid(price)) || (price.byKey?.length ?? 0) >= 2;
-  /** The second line, under the four price columns; `lead` empty cells before them. A click opens the same details as the row. */
+  /** The second line, under the price and the test's figures; `lead` empty cells before them. A click opens the same details as the row. */
   const paidRow = (price: GroupModelPrice, lead: number) => hasPaid(price) && <tr className="pd-paid-row pd-clickable" onClick={() => setCompare(price)}>
     {Array.from({ length: lead }, (_, index) => <td key={index} />)}
-    <td colSpan={4}><PaidLine price={price} groupMultiplier={multipliers.get(price.group)} showListed={showListed} onOpen={() => setPaid(price)} /></td>
-    <td /><td />
+    <td colSpan={5}><PaidLine price={price} groupMultiplier={multipliers.get(price.group)} showListed={showListed} onOpen={() => setPaid(price)} /></td>
+    <td /><td /><td />
   </tr>;
-  const priceHead = <><th className="align-right">Input</th><th className="align-right">Output</th><th className="align-right">Cache read</th><th className="align-right">Cache write</th><th title="Your groups that sell this model, with the margin this price gives them. A route mark means it serves that group now.">In your groups</th><th>Price from</th></>;
+  const priceHead = <>
+    <th title={view === 'real' ? 'Per 1M tokens, what you really pay: input and output, then the cache’s read and write.' : 'Per 1M tokens, the panel’s own prices: input and output, then the cache’s read and write.'}>Price per 1M</th>
+    <th className="align-right" title="Your newest quick test: the middle time from sending to the end of the reply.">Latency</th>
+    <th className="align-right" title="Your newest quick test: the middle time from sending to the first token.">TTFT</th>
+    <th className="align-right" title="Your newest quick test: how much of the repeated prompt the provider served from its cache.">Cache</th>
+    <th className="align-right" title="Your newest quick test: output tokens a second after the first token.">Speed</th>
+    <th title="Your groups that sell this model, with the margin this price gives them. A route mark means it serves that group now.">In your groups</th><th>Price from</th>
+    <th className="pd-row-test"><span className="sr-only">Quick test</span></th>
+  </>;
 
   // By model: one block per model, its groups cheapest first.
   const byModel = [...new Set(visible.map(price => price.model))].sort((left, right) => left.localeCompare(right)).map(model => {
@@ -314,7 +356,7 @@ function PricesSection({ data, initialLayout, onNotice, onSetup }: { data: Upstr
     </Card>
     <p className="pd-hint pd-table-hint">{view === 'real'
       ? `Per 1M tokens, what you really pay: the panel’s price × ${usd(data.upstream.usdPerUnit)} per ${symbol(unit)}1 of balance (your top-ups).`
-      : `Per 1M tokens, the panel’s own prices, group multiplier included, in ${unit === 'CNY' ? '¥' : '$'}.`}{data.prices.some(price => price.seller) ? ' On this marketplace every request can cost a different amount, so a price is the average of what your requests paid in the last 4 hours, and “paid ×” is the sellers’ multiplier of the official price: click it for each channel.' : data.prices.some(price => price.charged) ? ` Where its logs charge ${CHARGED_MISMATCH_PCT}% or more away from its price list, the price shown is what the logs charge: the average of the last 4 hours of requests.` : ''} Click a model for its price history and the full sum against your own price.</p>
+      : `Per 1M tokens, the panel’s own prices, group multiplier included, in ${unit === 'CNY' ? '¥' : '$'}.`}{data.prices.some(price => price.seller) ? ' On this marketplace every request can cost a different amount, so a price is the average of what your requests paid in the last 4 hours, and “paid ×” is the sellers’ multiplier of the official price: click it for each channel.' : data.prices.some(price => price.charged) ? ` Where its logs charge ${CHARGED_MISMATCH_PCT}% or more away from its price list, the price shown is what the logs charge: the average of the last 4 hours of requests.` : ''} Latency, TTFT, Cache and Speed are from your newest quick test of each model: Test, at the right of its row. Click a model for its price history and the full sum against your own price.</p>
 
     {!visible.length ? <EmptyState title="No models match" description="Change the search or the Show filter." />
     : layout === 'models' ? <Card className="table-card"><div className="data-table-wrap"><table className="data-table pd-by-model">
@@ -356,6 +398,7 @@ function PricesSection({ data, initialLayout, onNotice, onSetup }: { data: Upstr
         </table></div>}
       </Card>;
     })}</div>}
+    <QuickTestModal upstream={data.upstream} item={testing} onClose={() => setTesting(undefined)} onNotice={onNotice} />
     <PaidModal price={paid} upstreamName={data.upstream.name} groupMultiplier={paid ? multipliers.get(paid.group) : null} show={showPrice} showListed={showListed} real={view === 'real'} onClose={() => setPaid(undefined)} />
     <DerivationModal price={derivation} upstreamName={data.upstream.name} onClose={() => setDerivation(undefined)} currency={unit} scale={data.upstream.funding.unitsPerRawUnit} />
     <PriceCompareModal price={compare} data={data} onClose={() => setCompare(undefined)} onChoose={(group, row) => { setCompare(undefined); setChoosing({ group, row }); }} />

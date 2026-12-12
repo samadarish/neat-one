@@ -32,7 +32,11 @@ import type { DemoPanels } from './panels.js';
  *   the sample panel's prices (demo.ts probeTruth), charge the balance and
  *   the key's counter, and write real-shaped log rows. Streamed replies call
  *   `onFirstByte` and come as server-sent events to their end (`message_stop`,
- *   `[DONE]`).
+ *   `[DONE]`). On Sub2API the key's group type decides, as Sub2API's gateway
+ *   does: an OpenAI group refuses `/v1/messages` with 403 (no group here
+ *   allows it), a TypeSafe group refuses both with 404 (it answers only its
+ *   own `/v1/systemone`), and a Claude Code only group refuses both with 403
+ *   (no fallback group).
  * - `failNext` makes the next matching request fail; `applied` makes the
  *   write happen all the same, and `appearAfterMs` hides what it made from
  *   reads until that much later (a key that appears after the read-back).
@@ -41,14 +45,16 @@ import type { DemoPanels } from './panels.js';
  *   never arrives (its log row, and the key's used counter with it, hidden
  *   for `appearAfterMs`: real panels write both in the same billing step
  *   after the reply); `model_404` is
- *   Sub2API's refusal of a model no account of the group serves.
+ *   Sub2API's refusal of a model no account of the group serves;
+ *   `balance_403` a panel's "insufficient balance" refusal of a test
+ *   request (strova's words for gemini-3.6-flash, 9 Dec 2026).
  *
  * Nothing here contacts anything. Keys it makes are random sample strings;
  * `requests` keeps every request without its key.
  */
 
 /** A fault for the next matching panel request. */
-export type FakePanelFault = { upstreamId: string; method?: HttpMethod; path: string | RegExp; as: 'timeout' | '500' | '401' | '429' | 'html404' | 'success_false' | 'no_reply' | 'charged_no_reply' | 'model_404'; applied: boolean; appearAfterMs?: number };
+export type FakePanelFault = { upstreamId: string; method?: HttpMethod; path: string | RegExp; as: 'timeout' | '500' | '401' | '429' | 'html404' | 'success_false' | 'no_reply' | 'charged_no_reply' | 'model_404' | 'balance_403'; applied: boolean; appearAfterMs?: number };
 
 /** A request a sample panel received: no key, no Authorization value. */
 export type FakePanelRequest = { upstreamId: string; method: HttpMethod; path: string; body?: unknown; headers: Record<string, string>; at: number };
@@ -93,6 +99,22 @@ const atLeast = (version: number[], than: number[]) => {
 /** A Sub2API error reply as the wire hands it over: its status, its word and its message. */
 const sub2apiError = (status: number, reason: string | null, message: string) => new WireError('http', status, reason, message);
 
+/**
+ * What Sub2API's gateway answers before it serves a test request in a group
+ * of this type, or null when it serves it: a TypeSafe group answers only
+ * `/v1/systemone` (handler/gateway_systemone.go:19-36), a Claude Code only
+ * group with no fallback group refuses other clients
+ * (service/gateway_scheduling.go:966-996), and an OpenAI group refuses
+ * `/v1/messages` unless it allows it (handler/openai_gateway_handler.go:322-359).
+ */
+function sub2apiGatewayRefusal(group: { platform: string; claudeCodeOnly?: boolean } | undefined, api: 'messages' | 'chat'): { status: number; body: unknown } | null {
+  if (!group) return null;
+  if (group.platform === 'typesafe') return { status: 404, body: { type: 'error', error: { type: 'not_found_error', message: 'TypeSafe models are only available through POST /v1/systemone' } } };
+  if (group.claudeCodeOnly) return { status: 403, body: { type: 'error', error: { type: 'permission_error', message: 'this group only allows Claude Code clients' } } };
+  if (group.platform === 'openai' && api === 'messages') return { status: 403, body: { type: 'error', error: { type: 'permission_error', message: 'This group does not allow /v1/messages dispatch' } } };
+  return null;
+}
+
 export class FakePanels {
   /** Every request, oldest first. */
   readonly requests: FakePanelRequest[] = [];
@@ -102,10 +124,16 @@ export class FakePanels {
   private readonly logsOff = new Set<string>();
   /** New API panels whose log rows' `id` is their position in the reply (a6api). */
   private readonly positional = new Set<string>();
+  /** Panels whose provider caches no prompt (tests: a quick test sees a miss). */
+  private readonly cacheOff = new Set<string>();
+  /** Prompts cached, per panel and model: when each expires (CACHE_TTL_MS after its last use). */
+  private readonly promptCache = new Map<string, number>();
   private readonly now: () => number;
   private readonly platforms: Record<string, Platform>;
   private readonly demo?: DemoPanels;
   private readonly firstByteMs?: (url: string) => number;
+  /** How fast a streamed reply's tokens come after its first one (with `wait`): left out, all at once. */
+  private readonly tokensPerSec?: number;
   private readonly pause?: (ms: number) => Promise<void>;
 
   /**
@@ -114,12 +142,13 @@ export class FakePanels {
    * plausible panel of it answers. `firstByteMs` and `wait`: how long a
    * streamed reply takes to its first byte (left out: at once).
    */
-  constructor(options: { now?: () => number; platforms?: Record<string, Platform>; demo?: DemoPanels; firstByteMs?: (url: string) => number; wait?: (ms: number) => Promise<void> } = {}) {
+  constructor(options: { now?: () => number; platforms?: Record<string, Platform>; demo?: DemoPanels; firstByteMs?: (url: string) => number; wait?: (ms: number) => Promise<void>; tokensPerSec?: number } = {}) {
     this.now = options.now ?? Date.now;
     this.platforms = options.platforms ?? {};
     if (options.demo) this.demo = options.demo;
     if (options.firstByteMs) this.firstByteMs = options.firstByteMs;
     if (options.wait) this.pause = options.wait;
+    if (options.tokensPerSec) this.tokensPerSec = options.tokensPerSec;
   }
 
   private panelOf(upstreamId: string, platform?: Platform): Panel {
@@ -214,6 +243,11 @@ export class FakePanels {
     if (on) this.logsOff.delete(upstreamId); else this.logsOff.add(upstreamId);
   }
 
+  /** Tests: the provider caches prompts (the default), or caches none. */
+  promptCaching(upstreamId: string, on: boolean): void {
+    if (on) this.cacheOff.delete(upstreamId); else this.cacheOff.add(upstreamId);
+  }
+
   /** Tests: a New API panel numbers its log rows by their position in each reply, 1 = newest (a6api, 6 Dec 2026), or by their own id again. */
   positionalLogIds(upstreamId: string, on: boolean): void {
     if (on) this.positional.add(upstreamId); else this.positional.delete(upstreamId);
@@ -252,6 +286,7 @@ export class FakePanels {
       case 'success_false': return { success: false, message: '系统繁忙，请稍后再试' } as T;
       case 'no_reply': case 'charged_no_reply': throw new WireError('timeout', null, null, 'No reply within 15 s.');
       case 'model_404': throw new WireError('http', 404, null, 'The panel answered with HTTP 404.');
+      case 'balance_403': throw new WireError('http', 403, null, 'The panel answered with HTTP 403.');
     }
   }
 
@@ -298,7 +333,7 @@ export class FakePanels {
     const kind = panel.kind;
     if (kind.platform !== 'sub2api') throw sub2apiError(404, null, 'Not found.');
     if (method === 'GET' && route === 'groups/available') {
-      return kind.fixture.groups.map(group => ({ id: group.id, name: group.name, description: group.description, platform: group.platform, rate_multiplier: group.rate, status: 'active' }));
+      return kind.fixture.groups.map(group => ({ id: group.id, name: group.name, description: group.description, platform: group.platform, rate_multiplier: group.rate, status: 'active', claude_code_only: group.claudeCodeOnly ?? false }));
     }
     if (method === 'GET' && route === 'user/profile') {
       const profile = (payloadsFor(kind, this.now()).profile as { data: Record<string, unknown> }).data;
@@ -452,7 +487,7 @@ export class FakePanels {
       if (this.pause) await this.pause(input.firstByteTimeoutMs ?? input.timeoutMs ?? 15_000);
       throw noReply();
     }
-    if (fault && fault.as !== 'charged_no_reply' && fault.as !== 'model_404') this.faulted(panel, { ...fault, applied: false }, () => undefined);
+    if (fault && fault.as !== 'charged_no_reply' && fault.as !== 'model_404' && fault.as !== 'balance_403') this.faulted(panel, { ...fault, applied: false }, () => undefined);
     const json = (status: number, body: unknown, headers: Record<string, string> = {}): KeyedReply => ({ status, headers: { 'content-type': 'application/json', ...headers }, body });
     const raw = input.key.replace(/^sk-/, '');
     const key = this.visible(panel).find(item => item.key === input.key || item.key.replace(/^sk-/, '') === raw);
@@ -467,25 +502,48 @@ export class FakePanels {
         peak_rate_enabled: false, observed_at: new Date(this.now()).toISOString(), ...(url.searchParams.get('include') === 'group' ? { group_name: group.name, group_description: group.description } : {}),
       });
     }
+    // Sub2API's model list for the key's group: what its accounts are set up for (handler/gateway_handler.go Models). It calls no model.
+    if (url.pathname === '/v1/models' && input.method === 'GET' && panel.kind.platform === 'sub2api') {
+      const group = panel.kind.fixture.groups.find(item => item.id === key.groupId);
+      const models = group?.models ?? panel.kind.fixture.plaza?.find(entry => entry.groupId === key.groupId)?.models.map(model => model.name) ?? [];
+      return json(200, { object: 'list', data: models.map(id => ({ id, object: 'model', created: 0, owned_by: group?.platform ?? 'sub2api' })) });
+    }
     const api = url.pathname === '/v1/messages' ? 'messages' : url.pathname === '/v1/chat/completions' ? 'chat' : null;
     if (!api || input.method !== 'POST') return json(404, { error: { message: 'Not found' } });
     const request = (input.body && typeof input.body === 'object' ? input.body : {}) as Record<string, unknown>;
     const model = typeof request.model === 'string' ? request.model : '';
     const maxTokens = Number.isSafeInteger(request.max_tokens) ? request.max_tokens as number : 0;
     if (maxTokens < 1) return json(400, { error: { message: 'max_tokens is required' } });
+    const refusal = panel.kind.platform === 'sub2api' ? sub2apiGatewayRefusal(panel.kind.fixture.groups.find(item => item.id === key.groupId), api) : null;
+    if (refusal) return json(refusal.status, refusal.body);
+    if (fault?.as === 'balance_403') return json(403, { error: { message: 'Insufficient user balance. Please top up your user balance.', type: 'new_api_error' } });
     if (fault?.as === 'model_404') return json(404, { type: 'error', error: { type: 'not_found_error', message: `Model "${model}" is not supported by any configured account in this group` } });
     const group = panel.kind.platform === 'oneapi' ? panel.kind.fixture.group : key.group ?? 'default';
     if (panel.kind.platform === 'newapi' && !(group in panel.kind.fixture.groups)) return json(403, { error: { message: `该令牌无权使用分组 ${group}`, type: 'new_api_error' } });
     const truth = probeTruth(panel.kind, group, model);
     if (!truth) return json(503, { error: { message: `No available channel for model ${model} under group ${group}`, type: 'new_api_error' } });
     const messages = Array.isArray(request.messages) ? request.messages as Array<{ content?: unknown }> : [];
-    const words = messages.map(message => typeof message.content === 'string' ? message.content : '').join(' ').split(/\s+/).filter(Boolean).length;
+    // A message's text: a string, or text blocks (one marked for the cache by `cache_control`).
+    const parts = messages.map(message => promptPart(message.content));
+    const prompt = parts.map(part => part.text).join(' ');
+    const words = prompt.split(/\s+/).filter(Boolean).length;
     const inputTokens = Math.max(1, words + 8), outputTokens = maxTokens;
+    // The prompt cache: a prompt of CACHE_MIN_TOKENS or more is cached, OpenAI-style by itself, Claude-format only when marked.
+    // Its text is read from the cache when the same model was sent it within CACHE_TTL_MS; else a Claude-format one writes it.
+    // One API keeps no cache figures, so it shows none.
+    const cacheKey = `${panel.id}\u0000${model}\u0000${prompt}`;
+    const caches = panel.platform !== 'oneapi' && !this.cacheOff.has(panel.id) && words >= CACHE_MIN_TOKENS && (api === 'chat' || parts.some(part => part.marked));
+    const hit = caches && (this.promptCache.get(cacheKey) ?? 0) > this.now();
+    const cacheRead = hit ? words : 0, cacheWrite = caches && !hit && api === 'messages' ? words : 0;
+    const fresh = inputTokens - cacheRead - cacheWrite;
     // What the request costs in the panel's raw unit (Sub2API: balance; New API and One API: quota dollars), and in raw quota.
     let rawCost: number, quota = 0;
-    if (truth.platform === 'sub2api') rawCost = (inputTokens * truth.base.input + outputTokens * truth.base.output) / 1e6 * truth.multiplier;
+    const base = truth.platform === 'sub2api' ? truth.base as { input: number; output: number; cacheRead?: number; cacheWrite?: number } : undefined;
+    const cachePrices = base ? { read: base.cacheRead ?? base.input * FAKE_CACHE_RATIO, write: base.cacheWrite ?? base.input * FAKE_CREATE_CACHE_RATIO } : undefined;
+    if (truth.platform === 'sub2api') rawCost = (fresh * truth.base.input + cacheRead * cachePrices!.read + cacheWrite * cachePrices!.write + outputTokens * truth.base.output) / 1e6 * truth.multiplier;
     else if (truth.platform === 'newapi') {
-      quota = truth.perCall ? Math.round(truth.perCall * truth.group * QUOTA_PER_UNIT) : Math.round((inputTokens + outputTokens * truth.completion) * truth.ratio * truth.group);
+      quota = truth.perCall ? Math.round(truth.perCall * truth.group * QUOTA_PER_UNIT)
+        : Math.round((fresh + cacheRead * FAKE_CACHE_RATIO + cacheWrite * FAKE_CREATE_CACHE_RATIO + outputTokens * truth.completion) * truth.ratio * truth.group);
       rawCost = quota / QUOTA_PER_UNIT;
     } else {
       quota = Math.ceil((inputTokens + outputTokens * truth.completion) * truth.ratio * truth.group);
@@ -497,6 +555,11 @@ export class FakePanels {
     if (this.firstByteMs && this.pause) await this.pause(this.firstByteMs(input.url));
     if (fault?.as !== 'charged_no_reply') input.onFirstByte?.();
     panel.spentRaw += rawCost;
+    if (caches) {
+      // Expired prompts are dropped as new ones come, so a long demo session does not keep every prompt it was sent.
+      for (const [key, until] of this.promptCache) if (until <= this.now()) this.promptCache.delete(key);
+      this.promptCache.set(cacheKey, this.now() + CACHE_TTL_MS);
+    }
     const requestId = randomUUID();
     const at = this.now();
     // A row that shows only later: the key's counter moves with it.
@@ -504,18 +567,27 @@ export class FakePanels {
     if (fault?.appearAfterMs) panel.lateUse.push({ keyId: key.id, amount: use, at: at + fault.appearAfterMs }); else key.used += use;
     const rowId = panel.nextLog++;
     if (this.logsOff.has(panel.id)) { /* Charged, but no row is written. */ } else if (truth.platform === 'sub2api') {
-      const inputCost = inputTokens * truth.base.input / 1e6, outputCost = outputTokens * truth.base.output / 1e6;
+      const inputCost = fresh * truth.base.input / 1e6, outputCost = outputTokens * truth.base.output / 1e6;
+      const readCost = cacheRead * cachePrices!.read / 1e6, writeCost = cacheWrite * cachePrices!.write / 1e6;
       panel.logs.unshift({
         id: rowId, api_key_id: key.id, request_id: `client:${requestId}`, model, group_id: key.groupId, group: { id: key.groupId, name: group },
-        api_key: { id: key.id, name: key.name }, input_tokens: inputTokens, output_tokens: outputTokens, cache_creation_tokens: 0, cache_read_tokens: 0,
-        input_cost: inputCost, output_cost: outputCost, cache_creation_cost: 0, cache_read_cost: 0, total_cost: inputCost + outputCost,
+        api_key: { id: key.id, name: key.name }, input_tokens: fresh, output_tokens: outputTokens, cache_creation_tokens: cacheWrite, cache_read_tokens: cacheRead,
+        input_cost: inputCost, output_cost: outputCost, cache_creation_cost: writeCost, cache_read_cost: readCost, total_cost: inputCost + outputCost + readCost + writeCost,
         actual_cost: rawCost, rate_multiplier: truth.multiplier, billing_mode: 'token', stream: request.stream === true, created_at: new Date(at).toISOString(),
+        // The path the request came in through, as Sub2API's own usage rows give it (dto/types.go UsageLog).
+        inbound_endpoint: url.pathname,
       });
     } else if (truth.platform === 'newapi') {
       panel.logs.unshift({
         id: rowId, created_at: Math.floor(at / 1000), type: 2, content: '', token_name: key.name, token_id: key.id, model_name: model, quota,
-        prompt_tokens: inputTokens, completion_tokens: outputTokens, group, request_id: `req_${rowId.toString(36)}`, is_stream: request.stream === true,
-        other: JSON.stringify(truth.perCall ? { model_ratio: 0, group_ratio: truth.group, completion_ratio: 0, model_price: truth.perCall } : { model_ratio: truth.ratio, group_ratio: truth.group, completion_ratio: truth.completion, model_price: -1 }),
+        // Cached tokens count inside `prompt_tokens`, except on Claude-format requests (`claude`), as New API logs them.
+        prompt_tokens: api === 'messages' ? fresh : inputTokens, completion_tokens: outputTokens, group, request_id: `req_${rowId.toString(36)}`, is_stream: request.stream === true,
+        other: JSON.stringify({
+          ...(truth.perCall ? { model_ratio: 0, group_ratio: truth.group, completion_ratio: 0, model_price: truth.perCall } : { model_ratio: truth.ratio, group_ratio: truth.group, completion_ratio: truth.completion, model_price: -1 }),
+          ...(cacheRead ? { cache_tokens: cacheRead, cache_ratio: FAKE_CACHE_RATIO } : {}),
+          ...(cacheWrite ? { cache_creation_tokens: cacheWrite, cache_creation_ratio: FAKE_CREATE_CACHE_RATIO } : {}),
+          ...(api === 'messages' ? { claude: true } : {}),
+        }),
       });
     } else {
       const two = (value: number) => value.toFixed(2);
@@ -528,18 +600,45 @@ export class FakePanels {
     if (fault?.appearAfterMs) panel.hiddenUntil.set(rowId, at + fault.appearAfterMs);
     if (fault?.as === 'charged_no_reply') throw noReply();
     const headers: Record<string, string> = panel.platform === 'sub2api' ? { 'x-client-request-id': requestId } : {};
+    // The usage a reply gives: Claude's input leaves the cache out and names it apart; OpenAI's counts it in and names what was cached.
+    const claudeUsage = `"input_tokens":${fresh},"cache_read_input_tokens":${cacheRead},"cache_creation_input_tokens":${cacheWrite}`;
+    const chatUsage = { prompt_tokens: inputTokens, completion_tokens: outputTokens, total_tokens: inputTokens + outputTokens, ...(caches ? { prompt_tokens_details: { cached_tokens: cacheRead } } : {}) };
     if (request.stream === true) {
       const text = api === 'messages'
-        ? `event: message_start\ndata: {"type":"message_start","message":{"model":"${model}","usage":{"input_tokens":${inputTokens},"output_tokens":1}}}\n\n`
+        ? `event: message_start\ndata: {"type":"message_start","message":{"model":"${model}","usage":{${claudeUsage},"output_tokens":1}}}\n\n`
           + 'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n'
           + 'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}\n\n'
           + `event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":${outputTokens}}}\n\n`
           + 'event: message_stop\ndata: {"type":"message_stop"}\n\n'
-        : `data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":${inputTokens},"completion_tokens":${outputTokens}}}\n\ndata: [DONE]\n\n`;
+        : `data: {"choices":[{"delta":{"role":"assistant","content":""}}]}\n\ndata: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[],"usage":${JSON.stringify(chatUsage)}}\n\ndata: [DONE]\n\n`;
+      // The first token arrives, then the rest at the panel's speed.
+      const cut = text.indexOf(api === 'messages' ? 'event: message_delta' : 'data: {"choices":[]');
+      input.onChunk?.(text.slice(0, cut));
+      if (this.tokensPerSec && this.pause) await this.pause(outputTokens / this.tokensPerSec * 1000);
+      input.onChunk?.(text.slice(cut));
       return { status: 200, headers: { 'content-type': 'text/event-stream', ...headers }, body: text };
     }
     return json(200, api === 'messages'
-      ? { id: `msg_${rowId}`, type: 'message', role: 'assistant', model, content: [{ type: 'text', text: 'ok' }], stop_reason: 'max_tokens', usage: { input_tokens: inputTokens, output_tokens: outputTokens } }
-      : { id: `chatcmpl-${rowId}`, object: 'chat.completion', model, choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'length' }], usage: { prompt_tokens: inputTokens, completion_tokens: outputTokens, total_tokens: inputTokens + outputTokens } }, headers);
+      ? { id: `msg_${rowId}`, type: 'message', role: 'assistant', model, content: [{ type: 'text', text: 'ok' }], stop_reason: 'max_tokens', usage: { input_tokens: fresh, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: cacheWrite, output_tokens: outputTokens } }
+      : { id: `chatcmpl-${rowId}`, object: 'chat.completion', model, choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'length' }], usage: chatUsage }, headers);
   }
+}
+
+/** The fake providers cache a prompt of this many tokens or more (OpenAI's minimum; Claude's is 512 to 4,096 by model). */
+const CACHE_MIN_TOKENS = 1_024;
+/** A cached prompt is kept this long after its last use (Claude's 5-minute cache). */
+const CACHE_TTL_MS = 5 * 60_000;
+/** What a cache read and a cache write cost against the input price, where the fixture names no cache price (Claude's 0.1× and 1.25×). */
+const FAKE_CACHE_RATIO = 0.1;
+const FAKE_CREATE_CACHE_RATIO = 1.25;
+
+/** A message's text, and whether a block of it is marked for the cache: a string, or Claude-style text blocks. */
+function promptPart(content: unknown): { text: string; marked: boolean } {
+  if (typeof content === 'string') return { text: content, marked: false };
+  if (!Array.isArray(content)) return { text: '', marked: false };
+  const blocks = content.filter((block): block is { type?: unknown; text?: unknown; cache_control?: unknown } => Boolean(block) && typeof block === 'object');
+  return {
+    text: blocks.map(block => typeof block.text === 'string' ? block.text : '').join(' '),
+    marked: blocks.some(block => Boolean(block.cache_control)),
+  };
 }

@@ -5,11 +5,12 @@ import type { AppliedChange, ConfirmKind, NeedsConfirm, UndoPlan } from '@kineti
 import { Modal } from '../../components/Modal';
 import { LoadingState } from '../../components/Ui';
 import { WritesOffNote } from './Layout';
-import { ChangeSteps, ConfirmChecks, EffectsTable, PlanPreview, TrialNote } from './ChangeSteps';
+import { ConfirmChecks, StepsFold, EffectsTable, PlanPreview, TrialNote } from './ChangeSteps';
 import { ChangeResult, FlowOutcome, FlowPreview, TrackedStatus, type FollowUp } from './ChangeRun';
 import type { Notify } from './Toast';
 import { canUndo, errorDetails, planStartsAt, requestOf, useChangeFlow, useTrackedSend } from '../lib/changes';
 import { changesApi, errorCode, useDashboardMode, useRetryPlan, useUndoPlan, writeKindOf } from '../lib/upstreams';
+import { SendProgress } from './SendProgress';
 
 /** The message after a change applied, with Undo when it can be undone. */
 export const appliedNotice = (change: AppliedChange, onNotice: Notify) => onNotice(`${change.title}. ${change.detail}`, canUndo(change) ? change.id : undefined);
@@ -88,6 +89,7 @@ export function UndoModal({ change, onClose, onNotice }: { change: Pick<AppliedC
   return <Modal open wide title={`${label} “${plan.data?.title ?? change.title}”?`} description={label === 'Clean up' ? 'Removes what this change made before it stopped. Each request is checked against a fresh read first.' : 'Puts back what this change set, and only that. Each request is checked against a fresh read first.'}
     onClose={onClose} dismissDisabled={tracked.busy}
     footer={outcome ? <button className="button button-secondary" onClick={onClose}>Close</button> : <>
+      <SendProgress tracking={tracked} />
       <button className="button button-secondary" onClick={onClose} disabled={tracked.busy}>Cancel</button>
       <button className="button button-primary" onClick={send} disabled={!ready} title={off}><Icon size={14} /> {tracked.busy ? (label === 'Clean up' ? 'Cleaning up…' : 'Undoing…') : label}</button>
     </>}>
@@ -101,8 +103,9 @@ export function UndoModal({ change, onClose, onNotice }: { change: Pick<AppliedC
         <RefusedTable refused={refused} />
         <ConfirmChecks items={asks} ticked={ticked} onTick={(kind, on) => setTicked(current => { const next = new Set(current); if (on) next.add(kind); else next.delete(kind); return next; })} disabled={tracked.busy} />
         <EffectsTable effects={plan.data.effects} />
-        <div className="pd-plan-head"><h3>What {label} will do</h3><span className="pd-muted">{plan.data.steps.length ? `${plan.data.steps.length} request${plan.data.steps.length === 1 ? '' : 's'}, newest first: each shows the value now and after.` : 'Nothing to send.'}</span></div>
-        {plan.data.steps.length > 0 && <ChangeSteps steps={plan.data.steps} />}
+        {plan.data.steps.length > 0
+          ? <StepsFold title={`What ${label} will do`} summary={`${plan.data.steps.length} request${plan.data.steps.length === 1 ? '' : 's'}, newest first: each shows the value now and after.`} steps={plan.data.steps} />
+          : <div className="pd-plan-head"><h3>What {label} will do</h3><span className="pd-muted">Nothing to send.</span></div>}
         {plan.data.warnings.map(warning => <p key={warning} className="pd-plan-warning"><AlertTriangle size={14} /><span>{warning}</span></p>)}
         {plan.data.steps.length > 0 && !live && <p className="pd-hint">In this demo nothing is sent: the undo is simulated, as the change was.</p>}
       </section>}
@@ -139,6 +142,7 @@ export function RetryModal({ change, onClose, onNotice }: { change: AppliedChang
   const again = () => { setOutcome(undefined); tracked.reset(); void plan.refetch(); };
   return <Modal open wide title={`Retry “${change.title}”?`} description="Sends the requests that were not made, exactly as you approved them. Each is checked against a fresh read first; one already done counts as done." onClose={onClose} dismissDisabled={tracked.busy}
     footer={outcome ? <button className="button button-secondary" onClick={onClose}>Close</button> : <>
+      <SendProgress tracking={tracked} />
       <button className="button button-secondary" onClick={onClose} disabled={tracked.busy}>Cancel</button>
       <button className="button button-primary" onClick={send} disabled={!ready} title={off}><RefreshCw size={14} /> {tracked.busy ? 'Retrying…' : from ? `Retry from step ${from}` : 'Retry'}</button>
     </>}>
@@ -164,6 +168,7 @@ export function TryAgainModal({ change, onClose, onNotice }: { change: AppliedCh
   const where = change.upstreamIds[0] ? `/admin/providers/${encodeURIComponent(change.upstreamIds[0])}` : '/admin/providers/margins';
   return <Modal open wide title={`Try “${change.title}” again?`} description="Nothing was changed the first time. This is a fresh preview of the same change." onClose={onClose} dismissDisabled={flow.tracked.busy}
     footer={flow.outcome || !request ? <button className="button button-secondary" onClick={onClose}>Close</button> : <>
+      <SendProgress tracking={flow.tracked} />
       <button className="button button-secondary" onClick={onClose} disabled={flow.tracked.busy}>Cancel</button>
       <button className="button button-primary" onClick={flow.apply} disabled={!flow.ready || Boolean(off)} title={off}>{flow.tracked.busy ? 'Applying…' : 'Apply'}</button>
     </>}>

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { AlertTriangle, ArrowRight, CheckCircle2, Circle, CircleHelp, CircleMinus, LoaderCircle, Server, XCircle } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CheckCircle2, ChevronRight, Circle, CircleHelp, CircleMinus, LoaderCircle, Server, XCircle } from 'lucide-react';
 import type { ChangeEffect, ChangePlan, ChangeStep, ConfirmKind, Difference, NeedsConfirm } from '@kineticrouter/portal-contract/upstreams';
 import { LoadingState } from '../../components/Ui';
 import { MarginBadge } from './ProviderUi';
@@ -62,6 +62,41 @@ export function ChangeSteps({ steps }: { steps: ChangeStep[] }) {
       </div>
     </li>;
   })}</ol>;
+}
+
+/** How far a step got, in a few words, for a folded list's summary. */
+const shortState = (step: ChangeStep) => step.notNeeded ? 'not needed' : step.state === 'done' ? 'done' : step.state === 'failed' ? 'failed'
+  : step.state === 'planned' ? 'not sent' : step.state === 'sent' ? 'waiting for a reply' : 'result not known';
+
+/** "5 requests: 4 done, 1 failed." for a change being or already applied. */
+export function stepsOutcomeText(steps: ChangeStep[]): string {
+  const counts = new Map<string, number>();
+  for (const step of steps) counts.set(shortState(step), (counts.get(shortState(step)) ?? 0) + 1);
+  return `${steps.length} request${steps.length === 1 ? '' : 's'}: ${[...counts].map(([state, count]) => `${count} ${state}`).join(', ')}.`;
+}
+
+/** Whether a list of requests should start unfolded: one failed, has no known result, or is still waiting for its reply. */
+export const stepsNeedALook = (steps: ChangeStep[]) => steps.some(step => !step.notNeeded && (step.state === 'failed' || step.state === 'unknown' || step.state === 'interrupted' || step.state === 'sent'));
+
+/**
+ * A list of requests folded under its heading (the owner's ask, 12 Dec 2026):
+ * the heading and its one-line summary stay in view, and a click on them
+ * shows every request. `open` starts it unfolded. `children` (notes about
+ * the list) fold with it.
+ */
+export function StepsFold({ title, summary, steps, open = false, children }: { title: string; summary?: string; steps: ChangeStep[]; open?: boolean; children?: ReactNode }) {
+  return <details className="pd-steps-fold" open={open}>
+    <summary>
+      <ChevronRight size={14} className="pd-steps-fold-chev" aria-hidden="true" />
+      <h3>{title}</h3>
+      {summary && <span className="pd-muted pd-steps-fold-summary">{summary}</span>}
+      <span className="pd-steps-fold-toggle" aria-hidden="true"><span className="pd-fold-show">Show the request{steps.length === 1 ? '' : 's'}</span><span className="pd-fold-hide">Hide</span></span>
+    </summary>
+    <div className="pd-steps-fold-body">
+      <ChangeSteps steps={steps} />
+      {children}
+    </div>
+  </details>;
 }
 
 /** A side of a change (or what serves a model now): its cost and margin, and what that cost would leave out. */
@@ -138,9 +173,14 @@ export function PlanPreview({ plan, error, loading, verb, summary = false, confi
       <span>Served by <b>{effect.after.servedBy.join(', ') || 'no known provider'}</b>{effect.after.backup.length > 0 && <>, backup {effect.after.backup.join(', ')}</>}</span>
     </p>}
     {effects && <EffectsTable effects={plan.effects} />}
-    <div className="pd-plan-head"><h3>What {verb} will do</h3><span className="pd-muted">{plan.steps.length ? `${plan.steps.length} request${plan.steps.length === 1 ? '' : 's'}, sent in this order. It stops at the first one that fails.` : 'Nothing to send.'}</span></div>
-    {plan.steps.length > 0 ? <ChangeSteps steps={plan.steps} /> : !plan.blocked && !plan.warnings.length && <p className="pd-muted pd-plan-empty">It is already set this way.</p>}
-    {symbolic(plan.steps) && <p className="pd-hint">Names ending in … are completed when it is applied: the end is this change’s own id.</p>}
+    {plan.steps.length > 0
+      ? <StepsFold title={`What ${verb} will do`} summary={`${plan.steps.length} request${plan.steps.length === 1 ? '' : 's'}, sent in this order. It stops at the first one that fails.`} steps={plan.steps}>
+        {symbolic(plan.steps) && <p className="pd-hint">Names ending in … are completed when it is applied: the end is this change’s own id.</p>}
+      </StepsFold>
+      : <>
+        <div className="pd-plan-head"><h3>What {verb} will do</h3><span className="pd-muted">Nothing to send.</span></div>
+        {!plan.blocked && !plan.warnings.length && <p className="pd-muted pd-plan-empty">It is already set this way.</p>}
+      </>}
     {plan.warnings.map(warning => <p key={warning} className="pd-plan-warning"><AlertTriangle size={14} /><span>{warning}</span></p>)}
     {plan.steps.length > 0 && !live && <p className="pd-hint">In this demo nothing is sent. In the real dashboard these requests go out as listed, the change is added to the change log, and one click there undoes it.</p>}
   </section>;

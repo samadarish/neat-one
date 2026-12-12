@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { Platform } from '@kineticrouter/portal-contract/upstreams';
 import { FakePanels } from '../apps/bff/src/upstreams/fixtures/fake-panels';
+import { PANEL_LIMIT_WAITS_MS, STOP, createExecutor, latestSteps, type RunWires } from '../apps/bff/src/upstreams/executor';
+import { MemoryUpstreamStore, type ChangeRecord } from '../apps/bff/src/upstreams/store';
 import {
-  AllowList, isRef, refTo, testKeyNameFor, keyNameFor, idempotencyKeyFor,
+  AllowList, isRef, newChangeId, refTo, testKeyNameFor, keyNameFor, idempotencyKeyFor,
   type HandlerRegistry, type KeyBox, type Op, type OpHandler, type OpOutcome, type ProviderCreateKeyOp, type RunContext, type StepRecord,
 } from '../apps/bff/src/upstreams/ops';
 import { createPanelKeyHandlers, createdKeyOf, outcomeOfFailure, readKey, type PanelKeyHandlers } from '../apps/bff/src/upstreams/panel-keys';
@@ -385,10 +387,9 @@ describe('New API panel keys', () => {
       // A busy database ("系统繁忙") says nothing about the key.
       busy();
       await expect(readKey(w.panels.panel(id), platform, keyId)).rejects.toBeInstanceOf(WireError);
-      // Before the delete: the check stops with what it read, and nothing is sent.
+      // Before the delete: the check stops with what the panel said (not as if the key had changed), and nothing is sent.
       busy();
-      const checked = await w.handlers['provider.deleteKey'].check(op, ctxFor(w));
-      expect(checked).toEqual([expect.objectContaining({ field: 'name', now: expect.stringContaining('系统繁忙') })]);
+      await expect(w.handlers['provider.deleteKey'].check(op, ctxFor(w))).rejects.toThrow(/^The key could not be read first, so nothing was sent: .*系统繁忙/);
       expect(w.panels.requests.some(request => request.method === 'DELETE')).toBe(false);
       // After the delete: its result is not known, never done.
       busy();
@@ -439,5 +440,93 @@ describe('the handler registry', () => {
   it('covers the three key ops', () => {
     const handlers: PanelKeyHandlers = world().handlers;
     expect(Object.keys(handlers).sort()).toEqual(['provider.checkKey', 'provider.createKey', 'provider.deleteKey']);
+  });
+});
+
+describe('a panel that answers “too many requests” (dafeiai, 9 Dec 2026)', () => {
+  /** The real executor over these handlers and sample panels: one change of `ops`, with every wait it made. */
+  async function execute(w: World, ops: Op[], options: { windowMs?: number } = {}) {
+    const store = new MemoryUpstreamStore();
+    const waits: number[] = [];
+    const executor = createExecutor({ store, handlers: w.handlers as unknown as HandlerRegistry, keys: w.keys as KeyBox, now: () => w.clock.now, wait: async ms => { waits.push(ms); w.clock.now += ms; }, ...(options.windowMs ? { windowMs: options.windowMs } : {}) });
+    const at = new Date(w.clock.now).toISOString();
+    const change: ChangeRecord = {
+      id: newChangeId(), runId: 'run-1', clientToken: null, adminId: '1', adminName: 'Admin', kind: 'price_test', state: 'applying', at, updatedAt: at,
+      title: 'A test', detail: '', request: {}, hash: '0'.repeat(64), warnings: [], upstreamIds: ['s2'], groupIds: [], targets: [], undoneAt: null,
+      steps: ops.map((op, position) => ({ position, op, state: 'planned', updatedAt: at, run: 'apply', attempt: 1 })),
+    };
+    await store.createChange(change);
+    const lease = (await store.tryWriteLock({ adminId: '1', adminName: 'Admin', title: 'A test', since: at }))!;
+    const wires: RunWires = { own: { request: async () => { throw new Error('No Sub2API wire here.'); } }, panel: id => w.panels.panel(id) };
+    try {
+      const done = await executor.run({ change, runId: 'run-1', run: 'apply', attempt: 1, steps: ops.map((op, position) => ({ position, op })), allow: new AllowList(), lease }, wires);
+      return { steps: latestSteps(done, 'apply'), waits, executor, change: done, wires };
+    } finally { await lease.release(); }
+  }
+  /** A Sub2API key made outside the change, and its delete (always, as a test key's is). */
+  async function madeKey(w: World) {
+    const create = setupKey('s2', 'sub2api', 'pro');
+    const keyId = (await run(w, [create])).steps[0]!.result!.id!;
+    return { create, keyId, remove: { ...deleteOf(create, keyId, NAME), always: true } as Op };
+  }
+  const limited = (w: World, method: 'GET' | 'DELETE' | 'POST', path: string, times = 1) => {
+    for (let index = 0; index < times; index++) w.panels.failNext({ upstreamId: 's2', method, path, as: '429', applied: false });
+  };
+  const gone = async (w: World, create: ProviderCreateKeyOp, keyId: string) => w.handlers['provider.deleteKey'].check(deleteOf(create, keyId, NAME) as Extract<Op, { kind: 'provider.deleteKey' }>, ctxFor(w));
+
+  it('waits a few seconds and asks again, for the read before a delete and for the delete itself', async () => {
+    const w = world();
+    const { create, keyId, remove } = await madeKey(w);
+    limited(w, 'GET', `/api/v1/keys/${keyId}`, 2);
+    limited(w, 'DELETE', `/api/v1/keys/${keyId}`);
+    const { steps, waits } = await execute(w, [remove]);
+    expect(PANEL_LIMIT_WAITS_MS).toEqual([5_000, 10_000, 20_000]);
+    expect(waits).toEqual([5_000, 10_000, 5_000]);
+    expect(steps.get(0)).toMatchObject({ state: 'done' });
+    expect(await gone(w, create, keyId)).toBe('already');
+  });
+
+  it('says so plainly when the panel still refuses after 35 s, sends nothing, and leaves the key for Clean up', async () => {
+    const w = world();
+    const { create, keyId, remove } = await madeKey(w);
+    limited(w, 'GET', `/api/v1/keys/${keyId}`, 4);
+    const { steps, waits } = await execute(w, [remove]);
+    expect(waits).toEqual([5_000, 10_000, 20_000]);
+    const step = steps.get(0)!;
+    expect(step).toMatchObject({ state: 'failed', notSent: true, message: 'The panel kept answering “too many requests” for 35 s, so nothing was sent. Try again in a minute. (The panel said: The panel is limiting requests.)' });
+    expect(step.message).not.toBe(STOP.moved);
+    expect(step.difference).toBeUndefined();
+    expect(w.panels.requests.filter(request => request.method === 'DELETE')).toHaveLength(0);
+    expect(await gone(w, create, keyId)).toBe('send');
+  });
+
+  it('never sends a create twice, and a step that is not always does not wait past the run’s time limit', async () => {
+    const w = world();
+    const create = setupKey('s2', 'sub2api', 'pro');
+    limited(w, 'POST', '/api/v1/keys');
+    const first = await execute(w, [create]);
+    expect(first.waits).toEqual([]);
+    expect(first.steps.get(0)).toMatchObject({ state: 'failed', notSent: true, message: expect.stringMatching(/^The panel answered “too many requests”, so nothing was sent\. Try again in a minute\./) });
+    expect(w.panels.requests.filter(request => request.method === 'POST')).toHaveLength(1);
+
+    const { keyId } = await madeKey(w);
+    limited(w, 'GET', `/api/v1/keys/${keyId}`);
+    const second = await execute(w, [deleteOf(create, keyId, NAME)], { windowMs: 3_000 });
+    expect(second.waits).toEqual([]);
+    expect(second.steps.get(0)).toMatchObject({ state: 'failed', message: expect.stringMatching(/^The panel answered “too many requests”/) });
+  });
+
+  it('a read before a delete that fails otherwise says why, rather than that the key changed; a preview does not wait', async () => {
+    const w = world();
+    const { keyId, remove } = await madeKey(w);
+    w.panels.failNext({ upstreamId: 's2', method: 'GET', path: `/api/v1/keys/${keyId}`, as: '500', applied: false });
+    const { steps, waits, executor, change, wires } = await execute(w, [remove]);
+    expect(waits).toEqual([]);
+    expect(steps.get(0)).toMatchObject({ state: 'failed', notSent: true, message: expect.stringMatching(/^The key could not be read first, so nothing was sent: /) });
+    expect(steps.get(0)!.difference).toBeUndefined();
+    // The Clean up preview reads it with no wait, and a refusal there blocks nothing.
+    limited(w, 'GET', `/api/v1/keys/${keyId}`);
+    expect(await executor.probe(change, remove, wires, new AllowList())).toBeUndefined();
+    expect(waits).toEqual([]);
   });
 });

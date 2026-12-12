@@ -308,7 +308,7 @@ describe('Sub2API panels', () => {
     const saved: StoredAuth[] = [];
     const payloads = await transport(fake.fetch).readAll({ record: recordOf('sub2api'), auth: passwordAuth(), saveAuth: async auth => { saved.push(auth); } }, sub2apiAdapter, NOW);
     expect(fake.calls.map(call => call.path.replace('/api/v1/', ''))).toEqual([
-      'settings/public', 'auth/login', 'user/profile', 'groups/available', 'groups/available', 'groups/rates', 'model-plaza', 'usage', 'usage', 'usage', 'usage/errors',
+      'settings/public', 'auth/login', 'user/profile', 'groups/available', 'groups/available', 'groups/rates', 'model-plaza', 'channels/available', 'usage', 'usage', 'usage', 'usage/errors',
     ]);
     // Groups in English, as every read, then again untranslated: Sub2API's group check of a key answers with a group's own name.
     expect(fake.calls.filter(call => call.path === '/api/v1/groups/available').map(call => call.language)).toEqual(['en', '']);
@@ -317,6 +317,8 @@ describe('Sub2API panels', () => {
     expect(fake.calls.filter(call => call.method === 'GET').every(call => call.query.timezone === 'UTC')).toBe(true);
     expect(fake.calls.slice(2).every(call => call.authorization === 'Bearer access-1')).toBe(true);
     expect(payloads.plaza).toEqual({ code: 404, message: 'Not available on this panel.' });
+    // The channel list is read too (9 Dec 2026); a panel without it gives nothing and the sync goes on.
+    expect(sub2apiAdapter.normalize(payloads, 'x').unpricedModels.every(item => typeof item.model === 'string')).toBe(true);
     expect(payloads.errors).toBeUndefined();
     expect((payloads.usage as { data: { items: unknown[]; pages: number } }).data).toMatchObject({ pages: 1 });
     expect((payloads.usage as { data: { items: unknown[] } }).data.items).toHaveLength(1_200);

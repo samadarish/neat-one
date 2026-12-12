@@ -33,6 +33,8 @@ const full: CompareReport = {
   rows: [
     { catalogModelId: SONNET, name: 'Claude Sonnet 5.5', vendor: 'anthropic', lifecycle: 'active', sell: { input: 4.5, output: 22.5 }, sellBlended: 9, sources, cheapest: 0 },
     { catalogModelId: 'anthropic/claude-haiku-5', name: 'Claude Haiku 5', vendor: 'anthropic', lifecycle: 'active', sell: { input: 1.5, output: 7.5 }, sellBlended: 3, sources: sources.slice(0, 3).map(item => ({ ...item, model: 'claude-haiku-5' })), cheapest: 0 },
+    // Sold by the selling group, not in the catalog: matched to providers by name (9 Dec 2026).
+    { catalogModelId: 'raw:house-sold', name: 'house-sold', vendor: 'unknown', lifecycle: 'active', notInCatalog: true, sell: { input: 1, output: 4 }, sellBlended: 1.75, sources: sources.slice(10, 17).map(item => ({ ...item, model: 'House-Sold' })), cheapest: 0 },
   ],
   unmatched,
 };
@@ -131,6 +133,19 @@ describe('Compare prices with hundreds of providers', () => {
     await choose(host.querySelector<HTMLSelectElement>('select[aria-label="Provider"]')!, 'all');
     await type(host.querySelector<HTMLInputElement>('input[aria-label="Search models"]')!, 'haiku');
     expect([...host.querySelectorAll('.pd-compare tbody tr')].map(row => row.querySelector('.pd-model')?.textContent)).toEqual(['Claude Haiku 5']);
+  });
+
+  it('lists a model the group sells that is not in the catalog, marked so, with Show all by its name key', async () => {
+    await show(<Compare onNotice={() => undefined} />);
+    const sold = rowOf('house-sold');
+    expect(sold.textContent).toContain('Not in your catalog');
+    expect(rowOf('Claude Sonnet 5.5').textContent).not.toContain('Not in your catalog');
+    expect(offers(sold)).toEqual(['Provider 10', 'Provider 11', 'Provider 12', 'Provider 13', 'Provider 14']);
+    expect(host.textContent).toContain('Models claude sells that are not in your catalog come last, matched to providers by name.');
+    await click(sold.querySelector('.pd-show-all')!);
+    await flush(); await flush();
+    expect(reads()).toContain(`/admin/upstreams/compare?group=11&model=${encodeURIComponent('raw:house-sold')}`);
+    expect(document.querySelectorAll('.pd-show-all-table tbody tr')).toHaveLength(7);
   });
 
   it('lists the models to match that the most providers list, and counts the rest', async () => {

@@ -1,12 +1,18 @@
 import { useEffect, useState } from 'react';
 import { Trash2 } from 'lucide-react';
-import { MAX_TEST_SPEND_USD, spendLimitsOf, type Currency, type DashboardSettings, type SpendLimits } from '@kineticrouter/portal-contract/upstreams';
+import { MAX_QUICK_TEST_REQUESTS, MAX_TEST_SPEND_USD, quickTestRequestsOf, spendLimitsOf, type Currency, type DashboardSettings, type SpendLimits } from '@kineticrouter/portal-contract/upstreams';
 import { Modal } from '../../components/Modal';
 import { errorCode, useCatalog, useSaveSettings, useSettings } from '../lib/upstreams';
 import { usd } from '../lib/format';
 
 type SpendText = Record<keyof SpendLimits, string>;
 const spendText = (limits: SpendLimits): SpendText => ({ perTestUsd: limits.perTestUsd.toFixed(2), perProviderDayUsd: limits.perProviderDayUsd.toFixed(2), globalDayUsd: limits.globalDayUsd.toFixed(2) });
+
+/** What is wrong with the number of requests per quick test typed, or undefined. */
+export function quickProblem(text: string): string | undefined {
+  const value = Number(text);
+  return text && Number.isInteger(value) && value >= 1 && value <= MAX_QUICK_TEST_REQUESTS ? undefined : `A quick test sends 1 to ${MAX_QUICK_TEST_REQUESTS} requests.`;
+}
 
 /** What is wrong with the spend limits typed, checked as the server checks them, or undefined. */
 export function spendProblem(text: SpendText): string | undefined {
@@ -27,6 +33,7 @@ export function SettingsModal({ open, onClose, focus }: { open: boolean; onClose
   const [sell, setSell] = useState<{ amount: string; currency: Currency; credits: string }>({ amount: '15', currency: 'USD', credits: '200' });
   const [mappings, setMappings] = useState<Record<string, string>>({});
   const [spend, setSpend] = useState<SpendText>(spendText(spendLimitsOf({})));
+  const [quick, setQuick] = useState(String(quickTestRequestsOf({})));
   // The revision the fields were loaded from, which may be older than the settings read since.
   const [revision, setRevision] = useState<number>();
   const [error, setError] = useState<string>();
@@ -38,6 +45,7 @@ export function SettingsModal({ open, onClose, focus }: { open: boolean; onClose
     setSell({ amount: String(values.sell.paid.amount), currency: values.sell.paid.currency, credits: String(values.sell.credits) });
     setMappings(values.mappings);
     setSpend(spendText(spendLimitsOf(values)));
+    setQuick(String(quickTestRequestsOf(values)));
   };
   useEffect(() => {
     if (!open || !settings.data) return;
@@ -48,7 +56,7 @@ export function SettingsModal({ open, onClose, focus }: { open: boolean; onClose
 
   const submit = async () => {
     if (!settings.data || revision === undefined) return;
-    const problem = spendProblem(spend);
+    const problem = spendProblem(spend) ?? quickProblem(quick);
     if (problem) { setError(problem); return; }
     try {
       await save.mutateAsync({
@@ -57,6 +65,7 @@ export function SettingsModal({ open, onClose, focus }: { open: boolean; onClose
         usdPerCny: Number(rate), blend: { input: Number(blend.input), output: Number(blend.output) },
         sell: { paid: { amount: Number(sell.amount), currency: sell.currency }, credits: Number(sell.credits) }, mappings,
         spend: { perTestUsd: Number(spend.perTestUsd), perProviderDayUsd: Number(spend.perProviderDayUsd), globalDayUsd: Number(spend.globalDayUsd) },
+        quickTestRequests: Number(quick),
       });
       onClose();
     } catch (failure) {
@@ -109,6 +118,12 @@ export function SettingsModal({ open, onClose, focus }: { open: boolean; onClose
             <span>in all per day</span>
           </div>
           <small className="pd-hint">Each test key gets a spending cap: the limit, or less when today’s budgets have less left (UTC days). A test that cannot afford its first request is not started.</small>
+          <div className="pd-spend">
+            <span>Quick tests send</span>
+            <input className="field-input pd-quick-count" value={quick} onChange={event => setQuick(event.target.value.replace(/\D/g, '').slice(0, 2))} inputMode="numeric" aria-label="Requests per quick test" />
+            <span>requests (1 to {MAX_QUICK_TEST_REQUESTS})</span>
+          </div>
+          <small className="pd-hint">The Test button on a model’s price row sends this many streamed requests of the same long prompt and times each one. The first writes the provider’s cache and the rest read it, so 2 or more also test the cache; 3 gives a steadier middle figure.</small>
         </div>
         <div className="field"><span>Model mappings</span>
           {Object.keys(mappings).length === 0 ? <small className="pd-hint">None yet. Match a provider’s model name to a catalog model in Prices → Compare prices → Models to match.</small>

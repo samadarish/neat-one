@@ -138,6 +138,8 @@ describe('live mode refuses every change while ENABLE_UPSTREAM_WRITES is off', (
       ['send price tests to an unknown provider', 'POST', '/no-such-provider/probe', {}],
       ['time addresses with a model request', 'POST', `/${f.id}/routes/test`, { mode: 'model' }],
       ['time an unknown provider with a model request', 'POST', '/no-such-provider/routes/test', { mode: 'model' }],
+      ['quick-test a model', 'POST', `/${f.id}/model-test`, { group: 'default', model: 'claude-sonnet-5-5', maxSpendUsd: 0.5, planHash: 'a'.repeat(64), clientToken: 'a-click-token-0003' }],
+      ['quick-test with a broken body', 'POST', `/${f.id}/model-test`, '{"group":'],
     ];
     for (const [what, method, path, body] of refused) {
       const response = await f.request(path, { method, ...(body === undefined ? {} : { body: typeof body === 'string' ? body : JSON.stringify(body) }) });
@@ -302,8 +304,13 @@ describe('settings keep the test spend limits', () => {
     const again = await f.request('/settings', { method: 'PUT', body: JSON.stringify({ ...values, revision: saved.revision }) });
     expect(again.status).toBe(200);
     expect(await dataOf(again)).toMatchObject({ spend });
+    // The quick test's request count is kept the same way, and held to 1–10.
+    const counted = await dataOf<{ revision: number }>(await f.request('/settings', { method: 'PUT', body: JSON.stringify({ ...values, revision: saved.revision + 1, quickTestRequests: 5 }) }));
+    const kept = await f.request('/settings', { method: 'PUT', body: JSON.stringify({ ...values, revision: counted.revision }) });
+    expect(await dataOf(kept)).toMatchObject({ spend, quickTestRequests: 5 });
+    expect((await f.request('/settings', { method: 'PUT', body: JSON.stringify({ ...values, revision: counted.revision + 1, quickTestRequests: 11 }) })).status).toBe(400);
     // A test above $5 is refused by the settings form too.
-    const tooMuch = await f.request('/settings', { method: 'PUT', body: JSON.stringify({ ...values, revision: saved.revision + 1, spend: { ...spend, perTestUsd: 6 } }) });
+    const tooMuch = await f.request('/settings', { method: 'PUT', body: JSON.stringify({ ...values, revision: counted.revision + 1, spend: { ...spend, perTestUsd: 6 } }) });
     expect(tooMuch.status).toBe(400);
   }, 20_000);
 });

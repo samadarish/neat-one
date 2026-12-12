@@ -123,6 +123,26 @@ export const STOP = {
 const isTest = (kind: ChangeKind) => kind === 'price_test' || kind === 'speed_test';
 
 /**
+ * How long a step waits before asking a panel again after it answered 429
+ * (its limiter: the request was not handled), 35 s in all. Asked for by the
+ * owner on 9 Dec 2026, after dafeiai refused three key deletes a minute into
+ * a Model discovery run. Reads and key deletes only: a create or an edit is never
+ * sent twice. Only while a change runs, never for a preview or Check again,
+ * and a step that is not `always` waits only within the run's time limit.
+ */
+export const PANEL_LIMIT_WAITS_MS = [5_000, 10_000, 20_000] as const;
+
+/** A panel's limiter refused the request (not a key's spending cap running out). */
+const limitedByPanel = (error: unknown): error is WireError => error instanceof WireError && error.kind === 'http' && error.status === 429 && !/QUOTA/i.test(error.reason ?? '');
+
+/** What a step says when a panel limits requests: plainly, with the panel's own words after. */
+export function panelLimitedText(waitedMs: number, said: string): string {
+  const words = scrub(said).trim();
+  const what = waitedMs ? `The panel kept answering “too many requests” for ${Math.round(waitedMs / 1000)} s` : 'The panel answered “too many requests”';
+  return `${what}, so nothing was sent. Try again in a minute.${words ? ` (The panel said: ${words})` : ''}`;
+}
+
+/**
  * Why a change recovered after a restart stopped: a step cut off while it
  * was sent is not known (Check again reads it back); a step that had already
  * failed or was not known keeps its own words; otherwise nothing was being
@@ -264,7 +284,28 @@ export function createExecutor(options: ExecutorOptions): Executor {
 
   const refused = () => Promise.reject(new UpstreamsError(403, 'READ_ONLY', 'A preview sends nothing.'));
 
-  function contextOf(change: ChangeRecord, runId: string, latest: Map<number, StepRecord>, wires: RunWires, allow: AllowList, deadline: number, position: number, readOnly = false): RunContext {
+  /** A panel's wire that asks again after a 429 (PANEL_LIMIT_WAITS_MS), for reads and deletes, while `until` (ms) allows. */
+  function patient(panel: PanelWire, until: number): PanelWire {
+    return {
+      upstreamId: panel.upstreamId, platform: panel.platform,
+      withKey: input => panel.withKey(input),
+      request: async (method, path, body, headers) => {
+        let waited = 0;
+        for (let attempt = 0; ; attempt++) {
+          try { return await panel.request(method, path, body, headers); } catch (error) {
+            if (!limitedByPanel(error)) throw error;
+            const pause = method === 'GET' || method === 'DELETE' ? PANEL_LIMIT_WAITS_MS[attempt] : undefined;
+            if (pause === undefined || draining || now() + pause > until) throw new WireError(error.kind, error.status, error.reason, panelLimitedText(waited, error.message));
+            await wait(pause);
+            waited += pause;
+          }
+        }
+      },
+    };
+  }
+
+  /** `patientUntil`: a running step's panel requests ask again after a 429 until then (ms); without it (previews, Check again), never. */
+  function contextOf(change: ChangeRecord, runId: string, latest: Map<number, StepRecord>, wires: RunWires, allow: AllowList, deadline: number, position: number, readOnly = false, patientUntil?: number): RunContext {
     const known = () => [...latest.values()].map(step => ({ position: step.position, result: step.result?.id ? step.result : step.foundId ? { id: step.foundId } : undefined }));
     const own: OwnWire = readOnly ? { request: (method, path, body, headers) => method === 'GET' ? wires.own.request(method, path, body, headers) : refused() } : wires.own;
     return {
@@ -276,7 +317,7 @@ export function createExecutor(options: ExecutorOptions): Executor {
       },
       own,
       panel: (upstreamId: string) => {
-        const panel = wires.panel(upstreamId);
+        const panel = patientUntil === undefined ? wires.panel(upstreamId) : patient(wires.panel(upstreamId), patientUntil);
         if (!readOnly) return panel;
         return { upstreamId: panel.upstreamId, platform: panel.platform, request: (method, path, body, headers) => method === 'GET' ? panel.request(method, path, body, headers) : refused(), withKey: () => refused() };
       },
@@ -482,7 +523,9 @@ export function createExecutor(options: ExecutorOptions): Executor {
 
     /** Runs one step: true when done, false when it stopped the run, 'halt' when it was not sent (left planned) because the server began draining or the lock was lost meanwhile. */
     const runOne = async (position: number, op: Op, always = false): Promise<boolean | 'halt'> => {
-      const ctx: RunContext & { capUsd?: number } = Object.assign(contextOf(change, runId, latest, wires, allow, deadline, position), input.capUsd !== undefined ? { capUsd: input.capUsd } : {});
+      // An `always` step (a test key's delete) may wait out a panel's limiter past the run's time limit; others stop at it.
+      const patientUntil = always || op.always ? Number.POSITIVE_INFINITY : deadline;
+      const ctx: RunContext & { capUsd?: number } = Object.assign(contextOf(change, runId, latest, wires, allow, deadline, position, false, patientUntil), input.capUsd !== undefined ? { capUsd: input.capUsd } : {});
       const base: StepRecord = latest.get(position) ?? { position, op, state: 'planned', updatedAt: '' };
       const handler = handlerOf(op);
       const fail = async (failure: { message: string; difference?: Difference[]; status?: number | null }) => {

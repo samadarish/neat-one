@@ -144,7 +144,7 @@ describe('the provider form: sign-in choices', () => {
     await show(<ProviderForm open onClose={() => undefined} onSaved={() => undefined} />);
     await click(host.querySelector<HTMLInputElement>('input[name="platform"][value="sub2api"]')!);
     const methods = host.querySelector('[aria-label="Sign-in method"]')!;
-    expect(buttons(methods).map(item => item.textContent)).toEqual(['Email and password', 'Sign in through your browser']);
+    expect(buttons(methods).map(item => item.textContent)).toEqual(['Email and password', 'Sign in through your browser', 'Use my Chrome']);
     expect(host.querySelector('input[type="password"]')).not.toBeNull();
     expect(host.textContent).toContain('If the panel shows a captcha or asks for a two-step code when you sign in, choose Sign in through your browser instead.');
 
@@ -206,6 +206,51 @@ describe('the provider form: sign-in choices', () => {
     expect((sent as { auth: unknown }).auth).toEqual({ method: 'browser_session' });
     expect(dialogTitles()).toContain('Connect Gamma Relay');
     expect(host.textContent).toContain('Open the sign-in page');
+  });
+
+  it('keeps the sign-in in Chrome when asked: the form sends keptIn, and Connect asks for an extension that can (9 Dec 2026)', async () => {
+    let sent: unknown;
+    const chromeFresh: Upstream = { ...fresh, auth: { ...fresh.auth, keptIn: 'chrome' } as Upstream['auth'] };
+    vi.mocked(portalApi).mockReset().mockImplementation(api(liveMeta, {
+      '/admin/upstreams': [sub2api],
+      [`/admin/upstreams/${id}`]: (init?: RequestInit) => {
+        if (init?.method !== 'PATCH') return detailOf(sent ? chromeFresh : sub2api);
+        sent = JSON.parse(String(init.body));
+        return chromeFresh;
+      },
+    }, 'fail'));
+    installExtension();
+    await page(`/admin/providers/${id}`);
+    await click(button('Edit'));
+    await click(button('Use my Chrome', host.querySelector('[aria-label="Sign-in method"]')!));
+    expect(host.querySelector('input[type="password"]')).toBeNull();
+    expect(host.textContent).toContain('tie each sign-in to one browser (session binding)');
+    expect(host.textContent).toContain('choose Allow when Chrome asks');
+    expect(host.textContent).toContain('Works only while Chrome is open on this computer.');
+    await click(button('Save changes'));
+    await flush(); await flush();
+    expect((sent as { auth: unknown }).auth).toEqual({ method: 'browser_session', keptIn: 'chrome' });
+    // The installed extension (0.1.0) cannot keep a sign-in in Chrome: Connect says how to update it, and opens nothing.
+    expect(dialogTitles()).toContain('Connect Gamma Relay');
+    await until(() => (host.textContent ?? '').includes('Update the kineticRouter Connect extension'));
+    expect(host.textContent).toContain('needs version 0.2.0 or later; this Chrome has 0.1.0');
+    expect(buttons().some(item => item.textContent?.includes('Open the sign-in page'))).toBe(false);
+  });
+
+  it('shows a sign-in kept in Chrome, and whether Chrome is checking in', async () => {
+    const base = { method: 'browser_session', account: 'owner@example.com', connectedAt: new Date(Date.now() - 3_600_000).toISOString(), state: 'connected', reason: null, keptIn: 'chrome' } as const;
+    const online: Upstream = { ...sub2api, auth: { ...base, chrome: { online: true, lastSeenAt: new Date().toISOString() } } };
+    vi.mocked(portalApi).mockReset().mockImplementation(api(liveMeta, { '/admin/upstreams': [online], [`/admin/upstreams/${id}`]: () => detailOf(online) }, 'fail'));
+    await page(`/admin/providers/${id}`);
+    expect(host.textContent).toContain('Kept in Chrome');
+    expect(host.textContent).toContain('Chrome connected');
+    await act(async () => root.unmount());
+    host.remove(); host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host); client.clear();
+    const offline: Upstream = { ...sub2api, auth: { ...base, chrome: { online: false, lastSeenAt: new Date(Date.now() - 2 * 3_600_000).toISOString() } } };
+    vi.mocked(portalApi).mockReset().mockImplementation(api(liveMeta, { '/admin/upstreams': [offline], [`/admin/upstreams/${id}`]: () => detailOf(offline) }, 'fail'));
+    await page(`/admin/providers/${id}`);
+    expect(host.textContent).toContain('Chrome last seen');
+    expect(host.querySelector('.pd-text-warning')?.textContent).toContain('Chrome last seen');
   });
 
   it('needs no user ID for a New API nap_ token, but does for an older one', async () => {
@@ -472,15 +517,16 @@ describe('a browser sign-in on the provider page and in the list', () => {
     expect(button('Connect', signInFact())).toBeDefined();
   });
 
-  it('marks it in the provider list, which offers Connect again from the row menu', async () => {
+  it('marks it in the provider list, which offers Connect again from the card’s menu', async () => {
     vi.mocked(portalApi).mockReset().mockImplementation(api(liveMeta, { '/admin/upstreams': [needing, { ...connected, id: 'omega-0a0b0c', name: 'Omega Cloud' }] }));
     await page('/admin/providers/list');
-    const rows = [...host.querySelectorAll<HTMLTableRowElement>('.pd-providers-table tbody tr')];
+    const rows = [...host.querySelectorAll<HTMLElement>('.pd-pcard')];
     const ended = rows[0]!.querySelector<HTMLElement>('.pd-text-danger')!;
     expect(ended.textContent).toBe('Sign in again');
     expect(ended.title).toBe(reason);
     expect(rows[1]!.textContent).toContain('Browser sign-in · owner@example.test · connected 3 h ago');
-    expect(host.textContent).toContain('Only with problems (1)');
+    expect(rows[0]!.className).toContain('pd-pcard-danger');
+    expect(host.querySelector('.pd-plist-chip-signin')?.textContent).toBe('Sign-in or sync failing 1');
   });
 });
 

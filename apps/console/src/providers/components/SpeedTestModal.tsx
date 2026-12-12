@@ -13,6 +13,7 @@ import type { Notify } from './Toast';
 import { useTrackedSend } from '../lib/changes';
 import { changesApi, useChangeOff, useDashboardMode, useSpeedTestPlan, useUpstream } from '../lib/upstreams';
 import { hostLabel } from '../lib/addresses';
+import { SendProgress } from './SendProgress';
 
 /** Cheapest first, so the default model costs least. Unpriced models last. */
 const costOf = (price: GroupModelPrice): number => (price.real ? price.real.perRequest ?? blended(price.real, { input: 3, output: 1 }) : null) ?? Infinity;
@@ -80,6 +81,7 @@ export function SpeedTestModal({ upstream, open, onClose, onNotice }: { upstream
   if (open && followUp) return <FollowUpModal followUp={followUp} onClose={onClose} onNotice={onNotice} />;
   return <Modal open={open} wide title={`Test the speed of ${upstream.name} with a model`} description={`Three one-token requests to each of its ${upstream.routes.length} API address${upstream.routes.length === 1 ? '' : 'es'}, timed to the first token, through a temporary key with a spending cap.`} onClose={onClose} dismissDisabled={busy}
     footer={outcome || finished ? <button className="button button-primary" onClick={onClose}>Done</button> : <>
+      <SendProgress tracking={tracked} {...(shown ? { aboutSeconds: shown.aboutSeconds } : {})} />
       <button className="button button-secondary" onClick={onClose} disabled={busy}>Cancel</button>
       <button className="button button-primary" onClick={run} disabled={!ready || Boolean(off)} title={off}><Gauge size={15} /> {busy ? 'Testing…' : 'Send'}</button>
     </>}>

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { AlertTriangle, ArrowRight, Info, KeyRound, Pencil, RefreshCw, Search, SlidersHorizontal } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Info, KeyRound, Pencil, RefreshCw, Search, SlidersHorizontal, Trash2 } from 'lucide-react';
 import type { MarginGroup, MarginRow, OwnAccount, OwnPlatform, ProviderKey } from '@kineticrouter/portal-contract/upstreams';
 import { Badge, Button, Card, EmptyState, ErrorState, LoadingState } from '../../components/Ui';
 import { MarginBadge } from '../components/ProviderUi';
@@ -17,6 +17,7 @@ import { domainOnly, hostLabel, originOrNull } from '../lib/addresses';
 import { balance, count, money, multiplier, percent, relative, unknownCostText, usd } from '../lib/format';
 import { EffectMargin } from '../components/ChangeSteps';
 import { keyName } from '../lib/paid';
+import { RemoveAccountsModal, pausedAccounts } from '../components/RemoveAccountsModal';
 
 const priceSourceLabels = { group: 'Group price', channel: 'Channel price', catalogue: 'Catalogue price' } as const;
 const needsGroup = (account: OwnAccount) => Boolean(account.match.upstreamId && !account.match.group);
@@ -236,6 +237,8 @@ export function AccountsSection({ onNotice }: { onNotice(message: string): void 
   const [changing, setChanging] = useState<string>();
   const [search, setSearch] = useState('');
   const [only, setOnly] = useState(false);
+  // Delete paused accounts (asked for on 12 Dec 2026).
+  const [removing, setRemoving] = useState(false);
   const status = (account: OwnAccount) => !account.match.upstreamId ? 'unknown' : !account.match.group ? 'group' : 'ok';
   const sorted = useMemo(() => [...(own.data?.accounts ?? [])].sort((left, right) => ({ group: 0, unknown: 1, ok: 2 })[status(left)] - ({ group: 0, unknown: 1, ok: 2 })[status(right)] || right.requests - left.requests), [own.data]);
   if (own.isLoading) return <><SectionBar view="accounts" /><LoadingState shape="table" /></>;
@@ -246,6 +249,7 @@ export function AccountsSection({ onNotice }: { onNotice(message: string): void 
   const ownGroups = new Map(platform.groups.map(group => [group.id, group.name]));
   const term = search.trim().toLowerCase();
   const open = sorted.filter(account => status(account) !== 'ok').length;
+  const paused = pausedAccounts(sorted);
   const rows = sorted.filter(account => (!only || status(account) !== 'ok') && (!term || `${account.name} ${account.baseUrl ?? ''} ${account.match.upstreamName ?? ''} ${account.key?.name ?? ''}`.toLowerCase().includes(term)));
   /** The group picker: Choose… for an account with no group, or Change group's, which can be cancelled. */
   const picker = (account: OwnAccount, again: boolean) => <div className="pd-account-pick">
@@ -259,7 +263,10 @@ export function AccountsSection({ onNotice }: { onNotice(message: string): void 
   return <>
     <SectionBar view="accounts"><OwnSource platform={platform} onNotice={onNotice} /></SectionBar>
     <Card className="table-card pd-accounts">
-      <Toolbar end={<span className="pd-muted pd-toolbar-note">{rows.length === sorted.length ? `${sorted.length} accounts` : `${rows.length} of ${sorted.length} accounts`}</span>}>
+      <Toolbar end={<>
+        <span className="pd-muted pd-toolbar-note">{rows.length === sorted.length ? `${sorted.length} accounts` : `${rows.length} of ${sorted.length} accounts`}</span>
+        {paused.length > 0 && <Button variant="secondary" onClick={() => setRemoving(true)} title="Paused accounts get no requests: delete the ones you no longer need"><Trash2 size={14} /> Delete paused ({paused.length})</Button>}
+      </>}>
         <label className="search-field pd-search"><Search size={15} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search accounts or providers" aria-label="Search accounts" /></label>
         <label className="pd-check"><input type="checkbox" checked={only} onChange={event => setOnly(event.target.checked)} /> Only ones to finish ({open})</label>
       </Toolbar>
@@ -293,6 +300,7 @@ export function AccountsSection({ onNotice }: { onNotice(message: string): void 
         })}</tbody>
       </table></div>}
     </Card>
+    <RemoveAccountsModal open={removing} accounts={paused} onClose={() => setRemoving(false)} onNotice={onNotice} />
     <p className="pd-hint pd-source-line">Each account is matched to a provider by its base URL. Sub2API never shows account keys, so the provider group comes, in this order, from what the key itself says (Sub2API’s billing snapshot, or Sub2API asking a Sub2API provider with the account’s key, at most 10 accounts each time it is read), from you, from the key’s requests in the provider’s logs (Change group overrides them), or from the panel having only one group. Accounts made here are known for sure: the dashboard made their key. The provider key each account uses is matched from the same requests in your Sub2API and in the provider’s logs, or set by you; its costs then use that key’s prices, and its group fills in from that key’s requests. To add an account, open a provider and choose Use in my groups.</p>
   </>;
 }

@@ -12,7 +12,9 @@ import {
  * - pointing accounts at another of their provider's API addresses;
  * - choosing which providers serve a model (on, backup or off);
  * - setting a provider up in one of your groups: a key on its panel, an
- *   account for that key on your Sub2API, the account in your group.
+ *   account for that key on your Sub2API, the account in your group;
+ * - deleting accounts that serve nothing: one whose last model is switched
+ *   off, or paused ones you pick (with the keys this dashboard made for them).
  *
  * A plan is its operations in order (`ops`, one per step, ops.ts), the
  * preview's steps (one per op) and the hash apply must send. What the ops do
@@ -22,7 +24,8 @@ import {
  * Order, so a run that stops part-way never takes away what is not yet
  * replaced: new keys, key checks, new accounts (born expired) and their
  * pause; models added to accounts; the group's routing; new accounts switched
- * on; then what is taken away (models out of lists, accounts paused). A plan
+ * on; then what is taken away (models out of lists, accounts paused, then
+ * deleted, then their keys made here). A plan
  * is blocked when it would leave a model with nothing serving it, and keeps
  * the accounts that will serve it (`keepers`) for the executor to read again
  * before the first op that takes something away.
@@ -83,6 +86,8 @@ export type PlanContext = {
    * that is a set-up. Left out: switched on.
    */
   setupAllowed?: boolean;
+  /** The panel platforms this server may change (UPSTREAMS_WRITE_PLATFORMS): a key made here on another one stays on its panel. Left out: all. */
+  panelPlatforms?: Platform[];
 };
 
 /** A plan worked out from a context and a request. */
@@ -162,6 +167,12 @@ class Builder {
   private readonly keepers: Keeper[] = [];
   blocked: string | null = null;
   private madeAccounts = 0;
+  /** Accounts this change deletes, by id: every Model Routing rule naming one is written without it first (Sub2API keeps a deleted account's id in its rules, A12). */
+  private readonly deleting = new Map<string, OwnAccount>();
+  /** Deleted accounts made in Sub2API, not here: their keys stay on the providers' panels. */
+  private readonly handMade: string[] = [];
+  /** Groups that have their routing op already. */
+  private readonly routed = new Set<string>();
 
   constructor(readonly context: PlanContext) {}
 
@@ -390,7 +401,8 @@ class Builder {
    * Takes a model out of an account's model list, only for an account in this
    * group alone. A list that serves it only through a `prefix*` entry is not
    * touched (C31); an empty list (every model) is written out in full only
-   * with `allowExplicitList`; an account whose last model goes is paused.
+   * with `allowExplicitList`; an account whose last model goes is deleted
+   * (retire).
    */
   removeModel(account: OwnAccount, group: MarginGroup, option: ServeOption, model: string, allowExplicit: boolean): void {
     const groupId = group.group.id;
@@ -410,7 +422,7 @@ class Builder {
     let explicit = false;
     if (coverage.by === 'all') {
       const others = group.rows.map(row => row.model).filter(name => name !== model);
-      this.confirm('explicit_list', EXPLICIT_LIST_TEXT, `${account.name}: ${others.length ? list(others) : 'no other model, so it is paused'}`);
+      this.confirm('explicit_list', EXPLICIT_LIST_TEXT, `${account.name}: ${others.length ? list(others) : 'no other model, so it is deleted'}`);
       if (!allowExplicit) { this.block(`${account.name}’s model list is empty, which means every model. Tick “Write this account’s model list out in full” to switch ${model} off for it.`); return; }
       after = identity(others);
       explicit = true;
@@ -418,12 +430,9 @@ class Builder {
       after = { ...before };
       delete after[model];
     }
+    // Nothing left for it to serve (an empty list would mean every model): it is deleted rather than kept paused (12 Dec 2026).
     if (!Object.keys(after).length) {
-      this.push(SUBTRACT, {
-        op: { kind: 'own.setSchedulable', accountId: account.id, accountName: account.name, before: true, after: false, groupIds: [...account.groupIds], subtractive: true },
-        step: this.own(`Pause ${account.name}: ${model} is the last model it serves, and an empty model list would mean every model`),
-        model: { groupId, model },
-      });
+      this.retire(account, `${model} is the last model it serves, so it is deleted`, { groupId, model });
       return;
     }
     this.push(SUBTRACT, {
@@ -433,10 +442,91 @@ class Builder {
     });
   }
 
-  /** One routing op for a group, carrying every key this change sets (C26). Nothing when nothing changes. */
-  routing(group: MarginGroup, keys: Record<string, RoutingKeyChange>, text: string): void {
+  /**
+   * Deletes an account that serves nothing once this change is made (asked
+   * for on 12 Dec 2026): paused first while it is on, deleted once no Model
+   * Routing rule names it (routing() and finish() write the rules that do
+   * without it), then, for an account this dashboard made, the key it made
+   * for it on the provider's panel. `model`: the model whose switch-off
+   * leaves it nothing, whose keepers are read again before the pause.
+   */
+  retire(account: OwnAccount, why = 'so it can be deleted', model?: { groupId: string; model: string }): void {
+    const subtract = model ? { subtractive: true as const } : {};
+    if (account.schedulable !== false) {
+      this.push(SUBTRACT, {
+        op: { kind: 'own.setSchedulable', accountId: account.id, accountName: account.name, before: true, after: false, groupIds: [...account.groupIds], ...subtract },
+        step: this.own(`Pause ${account.name}: ${why}`, `${model ? 'An empty model list would mean every model. ' : ''}Paused first, so Sub2API sends it nothing while it is deleted.`),
+        ...(model ? { model } : {}),
+      });
+    }
+    this.push(SUBTRACT, {
+      op: { kind: 'own.deleteAccount', accountId: account.id, accountName: account.name, identity: { platform: account.platform, host: hostOf(account.baseUrl), groupIds: [...account.groupIds], name: account.name }, ...subtract },
+      step: this.own(`Delete the account ${account.name}`, 'Sent only while it is paused, no Model Routing rule names it, and its name, platform, address and groups read as now. Done once Sub2API answers that it is gone.'),
+      ...(model ? { model } : {}),
+    });
+    this.deleting.set(account.id, account);
+    if (account.match.upstreamId) this.upstreamIds.add(account.match.upstreamId);
+    const made = this.context.made.find(item => item.account.id === account.id);
+    if (!made) { if (account.match.upstreamId) this.handMade.push(account.name); return; }
+    const key = made.key;
+    const provider = key.id ? this.context.providers.find(item => item.upstreamId === key.upstreamId) : undefined;
+    if (!provider) return;
+    const op: Op = { kind: 'provider.deleteKey', upstreamId: provider.upstreamId, upstreamName: provider.upstreamName, platform: provider.platform, keyId: key.id, name: key.name };
+    const allow = this.context.allow;
+    const kept = this.context.made.some(item => item.key.id === key.id && item.key.upstreamId === key.upstreamId && item.account.id !== account.id) ? 'another account made here uses it'
+      : provider.signInFailing ? `${provider.upstreamName}’s sign-in is failing`
+      : this.context.panelPlatforms && !this.context.panelPlatforms.includes(provider.platform) ? `changes on ${platformName(provider.platform)} panels are not switched on on this server`
+      : allow && !allow.open && allow.refused(op) ? 'trial mode leaves this provider out'
+      : null;
+    if (kept) { this.warn(`The key ${key.name} stays on ${provider.upstreamName}’s panel (${kept}): delete it there once ${account.name} is gone.`); return; }
+    this.upstreamIds.add(provider.upstreamId);
+    this.push(SUBTRACT, {
+      op,
+      step: this.at(provider, `Delete the key ${key.name}, made here for ${account.name}`, `${keyCalls[provider.platform].remove}, after a check that the key with this id still has this name. Done once the panel no longer lists it.`),
+    });
+  }
+
+  /** A group's routing keys with the accounts this change deletes taken out, plus each other rule of the group naming one of them (an empty list deletes the rule). */
+  private withoutDeleted(raw: OwnGroupRaw | undefined, keys: Record<string, RoutingKeyChange>): Record<string, RoutingKeyChange> {
+    if (!this.deleting.size) return keys;
+    const gone = (id: IdOrRef) => !isRef(id) && this.deleting.has(id);
+    const next: Record<string, RoutingKeyChange> = {};
+    for (const [key, change] of Object.entries(keys)) {
+      const after = change.after?.filter(id => !gone(id)) ?? null;
+      next[key] = { before: change.before, after: after?.length ? after : null };
+    }
+    for (const [key, ids] of Object.entries(raw?.modelRouting ?? {})) {
+      if (key in next || !ids.some(gone)) continue;
+      const after = ids.filter(id => !gone(id));
+      next[key] = { before: [...ids], after: after.length ? after : null };
+    }
+    return next;
+  }
+
+  /** A routing op for each group without one whose rules name an account this change deletes: own-writer refuses the delete while one does. */
+  private dropDeletedFromRules(): void {
+    if (!this.deleting.size) return;
+    for (const raw of this.context.own.groups) {
+      if (this.routed.has(raw.id)) continue;
+      const keys = this.withoutDeleted(raw, {});
+      if (!Object.keys(keys).length) continue;
+      if (this.simple(raw.id)) { this.block(SIMPLE_MODE_MESSAGE); continue; }
+      const names = [...this.deleting.values()].filter(account => Object.values(raw.modelRouting ?? {}).some(ids => ids.includes(account.id))).map(account => account.name);
+      const shown = (ids: IdOrRef[] | null) => ids === null ? 'removed' : ids.map(id => isRef(id) ? NEW_ACCOUNT : this.context.accounts.find(account => account.id === id)?.name ?? id).join(', ');
+      const enabled = raw.modelRoutingEnabled === true;
+      this.push(ROUTING, {
+        op: { kind: 'own.setGroupRouting', groupId: raw.id, groupName: raw.name, keys, enabled: { before: enabled, after: enabled }, updatedAt: raw.updatedAt ?? null },
+        step: this.own(`Take ${list(names)} out of ${raw.name}’s Model Routing`, `${Object.entries(keys).map(([key, change]) => `model_routing["${key}"] = ${shown(change.after)}`).join('; ')}. Sub2API keeps a deleted account’s id in its rules, so they are written without it first, with the group’s other rules exactly as read just before.`),
+      });
+      this.routed.add(raw.id);
+    }
+  }
+
+  /** One routing op for a group, carrying every key this change sets (C26), and every rule naming an account it deletes. Nothing when nothing changes. */
+  routing(group: MarginGroup, asked: Record<string, RoutingKeyChange>, text: string): void {
     const groupId = group.group.id;
     const raw = this.raw(groupId);
+    const keys = this.withoutDeleted(raw, asked);
     const enabledBefore = raw?.modelRoutingEnabled === true;
     const changed = Object.fromEntries(Object.entries(keys).filter(([, change]) => !sameIds(change.before, change.after)));
     const writes = Object.values(keys).some(change => change.after !== null);
@@ -457,6 +547,7 @@ class Builder {
       op: { kind: 'own.setGroupRouting', groupId, groupName: group.group.name, keys: sent, enabled: { before: enabledBefore, after: enabledAfter }, updatedAt: raw?.updatedAt ?? null },
       step: this.own(text, `${what}${enabledAfter && !enabledBefore ? ', with model_routing_enabled on' : ''}. Sent with the group’s other rules exactly as read just before, so only ${Object.keys(sent).length === 1 ? 'this key changes' : 'these keys change'}. Sub2API uses the listed accounts first while they have room; the group’s other accounts that serve the model take the overflow and outages.`),
     });
+    this.routed.add(groupId);
   }
 
   /**
@@ -486,6 +577,11 @@ class Builder {
   }
 
   finish(meta: { kind: ChangeKind; title: string; detail: string; request: ChangeRequest; affected: Array<{ groupId: string; model: string }>; groupIds: string[] }): BuiltPlan {
+    this.dropDeletedFromRules();
+    if (this.deleting.size) {
+      this.warn('A delete cannot be undone. To use a provider group again later, switch it on in the chooser or use Use in my groups: that makes a new key and account.');
+      if (this.handMade.length) this.warn(`${list(this.handMade)} ${this.handMade.length === 1 ? 'was' : 'were'} made in Sub2API, not here, so ${this.handMade.length === 1 ? 'its key stays' : 'their keys stay'} on the provider’s panel.`);
+    }
     const entries = this.entries;
     const ops = entries.map((entry, position) => {
       const op = entry.op;
@@ -863,11 +959,35 @@ function planAccountsRoute(context: PlanContext, request: Extract<ChangeRequest,
   });
 }
 
+/**
+ * Deletes paused accounts you pick (asked for on 12 Dec 2026): each taken out
+ * of every Model Routing rule naming it, deleted, then the key this
+ * dashboard made for it deleted from its provider's panel. Only paused
+ * accounts: they serve nothing, so no model is left without one.
+ */
+function planRemoveAccounts(context: PlanContext, request: Extract<ChangeRequest, { kind: 'remove_accounts' }>): BuiltPlan {
+  const builder = new Builder(context);
+  const chosen: OwnAccount[] = [];
+  for (const accountId of unique(request.accountIds)) {
+    const account = context.accounts.find(item => item.id === accountId);
+    if (!account) throw new UpstreamsError(404, 'ACCOUNT_NOT_FOUND', 'This account no longer exists on your Sub2API.');
+    if (account.schedulable !== false) { builder.block(`${account.name} is not paused, so it may still serve customers. Switch its models off first, or pause it in Sub2API.`); continue; }
+    chosen.push(account);
+    builder.retire(account);
+  }
+  return builder.finish({
+    kind: 'remove_accounts', title: chosen.length === 1 ? `Delete ${chosen[0]!.name}` : `Delete ${chosen.length} paused accounts`,
+    detail: chosen.length ? `${list(chosen.map(account => account.name))}.` : 'Nothing to delete.',
+    request, affected: [], groupIds: unique(chosen.flatMap(account => account.groupIds)),
+  });
+}
+
 export function buildPlan(context: PlanContext, request: ChangeRequest): BuiltPlan {
   switch (request.kind) {
     case 'setup': return planSetup(context, request);
     case 'model_routing': return planModelRouting(context, request);
     case 'accounts_route': return planAccountsRoute(context, request);
+    case 'remove_accounts': return planRemoveAccounts(context, request);
   }
 }
 
@@ -893,7 +1013,9 @@ const reversible: StepState[] = ['done', 'unknown', 'interrupted'];
  * - an account this change made: paused where it was switched on (before the
  *   routing that names it is reversed), else just before its delete; deleted
  *   after that routing; its expiry and its own guards are not reversed;
- * - a key this change made: deleted after its account.
+ * - a key this change made: deleted after its account;
+ * - an account this change deleted (and its key) stays deleted: its pause is
+ *   not reversed, and the rules put back leave it out.
  * `skipped` lists steps that cannot be reversed here, with why. The executor
  * checks each op against a fresh read (refused when the value moved).
  * Names are the real ones: an account or key this change made goes by the
@@ -908,6 +1030,9 @@ export function inverseOps(steps: StepRecord[], changeId?: string): { ops: Op[];
   /** Accounts this change made, by id, with their real names. */
   const created = new Map(steps.filter(step => step.op.kind === 'own.createAccount' && reversible.includes(step.state))
     .flatMap(step => { const id = resolve(refTo(step.position)); return id ? [[id, step.result?.name ?? named((step.op as OpOf<'own.createAccount'>).name)] as const] : []; }));
+  /** Accounts this change deleted (or may have: its outcome not known): rules put back leave them out, since Sub2API keeps a deleted account's id. */
+  const deleted = new Set(steps.filter(step => step.op.kind === 'own.deleteAccount' && reversible.includes(step.state))
+    .flatMap(step => { const id = resolve((step.op as OpOf<'own.deleteAccount'>).accountId); return id ? [id] : []; }));
   const paused = new Set<string>();
   const pause = (id: string, name: string, groupIds: string[]) => {
     if (paused.has(id)) return;
@@ -921,6 +1046,7 @@ export function inverseOps(steps: StepRecord[], changeId?: string): { ops: Op[];
       case 'own.setSchedulable': {
         const id = resolve(op.accountId);
         if (!id) { skipped.push({ position: step.position, reason: 'The account it paused or switched on is not known.' }); break; }
+        if (deleted.has(id)) break;
         if (created.has(id)) { if (op.after) pause(id, op.accountName, op.groupIds); break; }
         ops.push({ kind: 'own.setSchedulable', accountId: id, accountName: op.accountName, before: op.after, after: op.before, groupIds: op.groupIds, ...(op.before ? {} : { subtractive: true }) });
         break;
@@ -928,7 +1054,7 @@ export function inverseOps(steps: StepRecord[], changeId?: string): { ops: Op[];
       case 'own.updateAccount': {
         const id = resolve(op.accountId);
         if (!id) { skipped.push({ position: step.position, reason: 'The account it changed is not known.' }); break; }
-        if (created.has(id) || op.field === 'expires_at') break;
+        if (created.has(id) || deleted.has(id) || op.field === 'expires_at') break;
         if (op.field === 'base_url') {
           if (op.before === null) { skipped.push({ position: step.position, reason: `${op.accountName} had no address before.` }); break; }
           ops.push({ kind: 'own.updateAccount', accountId: id, accountName: op.accountName, groupIds: op.groupIds, field: 'base_url', before: op.after, after: op.before });
@@ -946,7 +1072,11 @@ export function inverseOps(steps: StepRecord[], changeId?: string): { ops: Op[];
         for (const [key, change] of Object.entries(op.keys)) {
           const after = change.after === null ? null : change.after.map(id => resolve(id));
           if (after?.some(id => !id)) { skipped.push({ position: step.position, reason: `The rule for ${key} names an account that is not known.` }); continue; }
-          keys[key] = { before: after as string[] | null, after: change.before?.length ? [...change.before] : null };
+          const back = change.before?.filter(id => !deleted.has(id)) ?? null;
+          const restored = back?.length ? [...back] : null;
+          // Nothing to put back once the deleted account is left out.
+          if (deleted.size && sameIds(after as string[] | null, restored)) continue;
+          keys[key] = { before: after as string[] | null, after: restored };
         }
         if (Object.keys(keys).length) ops.push({ kind: 'own.setGroupRouting', groupId: op.groupId, groupName: op.groupName, keys, enabled: { before: op.enabled.after, after: op.enabled.before }, updatedAt: null });
         break;
@@ -965,8 +1095,11 @@ export function inverseOps(steps: StepRecord[], changeId?: string): { ops: Op[];
         ops.push({ kind: 'provider.deleteKey', upstreamId: op.upstreamId, upstreamName: op.upstreamName, platform: op.platform, keyId: id, name: step.result?.name ?? named(op.name) });
         break;
       }
-      case 'own.deleteAccount': case 'provider.deleteKey':
-        skipped.push({ position: step.position, reason: 'A delete cannot be undone.' });
+      case 'own.deleteAccount':
+        skipped.push({ position: step.position, reason: `${named(op.accountName)} was deleted, and a delete cannot be undone.` });
+        break;
+      case 'provider.deleteKey':
+        skipped.push({ position: step.position, reason: `The key ${named(op.name)} on ${op.upstreamName} was deleted, and a delete cannot be undone.` });
         break;
       default: break;
     }

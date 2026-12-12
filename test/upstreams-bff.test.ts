@@ -136,6 +136,26 @@ describe('provider dashboard routes', () => {
     expect(f.requests.every(path => path === 'user/profile' || path === 'settings/public')).toBe(true);
   });
 
+  it('starts Sync all for administrators only, as a write, a few times a minute at most', async () => {
+    const customer = await fixture({ role: 'user' });
+    expect((await customer.request(`${base}/sync-all`, { method: 'POST' })).status).toBe(403);
+    const f = await fixture();
+    expect((await f.request(`${base}/sync-all`, { method: 'POST', headers: { 'x-csrf-token': '' } })).status).toBe(403);
+    const started = await f.request(`${base}/sync-all`, { method: 'POST' });
+    expect(started.status).toBe(200);
+    expect((await started.json()).data).toMatchObject({ started: expect.any(Number), already: expect.any(Number), skipped: expect.arrayContaining([expect.objectContaining({ id: 'pine-proxy' })]) });
+    const settled = () => vi.waitFor(async () => expect(((await (await f.request(base)).json()).data as Array<{ syncing: boolean }>).some(item => item.syncing)).toBe(false));
+    await settled();
+    // (A second one while it runs answers 409: upstreams-sync-all.test.ts, where the panels can be held.)
+    for (let count = 0; count < 2; count++) {
+      expect((await f.request(`${base}/sync-all`, { method: 'POST' })).status).toBe(200);
+      await settled();
+    }
+    const limited = await f.request(`${base}/sync-all`, { method: 'POST' });
+    expect(limited.status).toBe(429);
+    expect(await errorOf(limited)).toMatchObject({ code: 'RATE_LIMITED' });
+  });
+
   it('keeps its own error codes and messages', async () => {
     const f = await fixture();
     const response = await f.request(`${base}/no-such-provider`);

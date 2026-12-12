@@ -11,7 +11,10 @@ import { CONNECT_LIVE_ONLY, browserSignInDetail, connectProblem } from '../lib/c
 import { errorCode, useDashboardMode, useSaveUpstream, useSettings, useTestConnection } from '../lib/upstreams';
 import { balance, symbol } from '../lib/format';
 
-type Method = UpstreamInput['auth']['method'];
+/** 'browser_relay' is the form's name for a browser sign-in kept in Chrome (`{ method: 'browser_session', keptIn: 'chrome' }`). */
+type Method = UpstreamInput['auth']['method'] | 'browser_relay';
+/** Whether a sign-in choice is made on the panel in the browser (Connect) rather than typed here. */
+const inBrowser = (method: Method) => method === 'browser_session' || method === 'browser_relay';
 type Form = {
   name: string; platform: Platform; baseUrl: string; website: string; method: Method;
   login: string; password: string; userId: string; accessToken: string;
@@ -37,6 +40,7 @@ const methodOptions: Record<Platform, Array<{ id: Method; label: string; title?:
   sub2api: [
     { id: 'password', label: 'Email and password' },
     { id: 'browser_session', label: 'Sign in through your browser', title: 'For panels with a captcha or a two-step code at sign-in' },
+    { id: 'browser_relay', label: 'Use my Chrome', title: 'For panels with a captcha that also tie each sign-in to one browser (session binding): the panel is read through your Chrome while it is open' },
   ],
   newapi: [{ id: 'access_token', label: 'Access token' }],
   oneapi: [{ id: 'access_token', label: 'Access token' }],
@@ -81,7 +85,8 @@ const fieldOfCode: Record<string, (form: Form) => string | undefined> = {
 
 function fromUpstream(upstream: Upstream): Form {
   return {
-    name: upstream.name, platform: upstream.platform, baseUrl: upstream.baseUrl, website: upstream.websiteAuto ? '' : upstream.website ?? '', method: upstream.auth.method,
+    name: upstream.name, platform: upstream.platform, baseUrl: upstream.baseUrl, website: upstream.websiteAuto ? '' : upstream.website ?? '',
+    method: upstream.auth.method === 'browser_session' && upstream.auth.keptIn === 'chrome' ? 'browser_relay' : upstream.auth.method,
     login: upstream.auth.method === 'password' ? upstream.auth.login : '', password: '',
     userId: upstream.auth.method === 'access_token' ? upstream.auth.userId ?? '' : '', accessToken: '',
     funding: draftFromFunding(upstream.funding), notes: upstream.notes,
@@ -105,7 +110,7 @@ function toInput(form: Form): unknown {
       ? { method: 'password', login: form.login, ...(form.password ? { password: form.password } : {}) }
       : form.method === 'access_token'
         ? { method: 'access_token', ...(form.userId ? { userId: form.userId } : {}), ...(form.accessToken ? { accessToken: form.accessToken } : {}) }
-        : { method: 'browser_session' },
+        : form.method === 'browser_relay' ? { method: 'browser_session', keptIn: 'chrome' } : { method: 'browser_session' },
     funding: fundingFromDraft(form.funding, form.platform),
   };
 }
@@ -194,9 +199,10 @@ export function ProviderForm({ open, upstream, onClose, onSaved }: { open: boole
   /** A server answer about this field, right under it. */
   const fieldError = (field: string) => problem?.inline && problem.field === field ? <small className="pd-field-error" role="alert">{problem.message}</small> : null;
   // A browser sign-in is kept only for the panel address it was made on.
-  const savedSession = editing && upstream?.auth.method === 'browser_session' ? upstream.auth : undefined;
+  // Kept in Chrome or handed to the server: switching between the two means connecting again.
+  const savedSession = editing && upstream?.auth.method === 'browser_session' && (upstream.auth.keptIn === 'chrome') === (form.method === 'browser_relay') ? upstream.auth : undefined;
   const sameOrigin = Boolean(upstream) && originOrNull(form.baseUrl) === originOrNull(upstream!.baseUrl);
-  const nothingToTest = form.method === 'browser_session' && !(savedSession?.state === 'connected' && sameOrigin);
+  const nothingToTest = inBrowser(form.method) && !(savedSession?.state === 'connected' && sameOrigin);
   const personalToken = isNewApiPersonalToken(form.accessToken);
   const savedPassword = editing && upstream?.auth.method === 'password' && form.platform !== 'sub2api';
   const methods = savedPassword ? [...methodOptions[form.platform], SAVED_PASSWORD] : methodOptions[form.platform];
@@ -205,7 +211,7 @@ export function ProviderForm({ open, upstream, onClose, onSaved }: { open: boole
     footer={<>
       <button type="button" className="button button-secondary pd-footer-start" onClick={runTest} disabled={probe.isPending || nothingToTest} title={nothingToTest ? 'There is no sign-in to test yet: save, then press Connect.' : undefined}>{probe.isPending ? <LoaderCircle className="spin" size={15} /> : <PlugZap size={15} />} Test connection</button>
       <button type="button" className="button button-secondary" onClick={onClose} disabled={save.isPending}>Cancel</button>
-      <button type="submit" form="provider-form" className="button button-primary" disabled={save.isPending}>{save.isPending ? 'Saving…' : editing ? 'Save changes' : form.method === 'browser_session' ? (live ? 'Add, then connect' : 'Add') : 'Add and sync'}</button>
+      <button type="submit" form="provider-form" className="button button-primary" disabled={save.isPending}>{save.isPending ? 'Saving…' : editing ? 'Save changes' : inBrowser(form.method) ? (live ? 'Add, then connect' : 'Add') : 'Add and sync'}</button>
     </>}>
     <form id="provider-form" className="pd-form" onSubmit={submit} noValidate>
       <fieldset className="pd-platforms" disabled={editing}>
@@ -247,6 +253,19 @@ export function ProviderForm({ open, upstream, onClose, onSaved }: { open: boole
           {form.platform === 'newapi' && <label className="field"><span>User ID <small className="pd-muted">{personalToken ? 'not needed for a nap_ token' : 'for older tokens'}</small></span><input className={`field-input mono ${invalid('auth.userId')}`} value={form.userId} onChange={event => set('userId', event.target.value.replace(/\D/g, ''))} inputMode="numeric" placeholder={personalToken ? 'Not needed' : '1842'} />{fieldError('auth.userId')}</label>}
           <label className={`field${form.platform === 'newapi' ? '' : ' pd-span-2'}`}><span>Access token</span><input className={`field-input mono ${invalid('auth.accessToken')}`} type="password" value={form.accessToken} onChange={event => set('accessToken', event.target.value)} autoComplete="off" spellCheck={false} placeholder={keepSecret ? 'Leave empty to keep the saved token' : form.platform === 'newapi' ? 'nap_…' : ''} />{fieldError('auth.accessToken')}</label>
           <div className="pd-span-2 pd-token-place">{tokenHelp[form.platform]}</div>
+        </div> : form.method === 'browser_relay' ? <div className="pd-connect">
+          <p className="pd-hint">For panels with a captcha that also tie each sign-in to one browser (session binding), so a sign-in cannot be handed to the server. The sign-in stays in your Chrome, and kineticRouter reads the panel through it.</p>
+          <ol className="pd-connect-steps">
+            <li><strong>{editing ? 'Save' : 'Add this provider'}, then press Connect.</strong></li>
+            <li><strong>Sign in on the panel’s own page in Chrome,</strong><span>captcha included. It opens in a new tab. Close other tabs of this panel first.</span></li>
+            <li><strong>Click the kineticRouter button in the toolbar, press Send, and choose Allow when Chrome asks.</strong><span>That lets the extension reach this one panel from your Chrome.</span></li>
+          </ol>
+          <p className="pd-hint pd-text-warning pd-signin-note"><AlertTriangle size={13} aria-hidden="true" /> Works only while Chrome is open on this computer. When it is closed, syncs and tests of this provider wait, and run once Chrome is back.</p>
+          {savedSession && sameOrigin && <p className="pd-hint">{savedSession.state === 'connected'
+            ? `Connected${browserSignInDetail(savedSession) ? `: ${browserSignInDetail(savedSession)}` : ''}. Saving keeps this sign-in.`
+            : `${connectProblem(savedSession).title}: ${connectProblem(savedSession).reason}`}</p>}
+          {savedSession && !sameOrigin && <p className="pd-hint pd-text-warning">The panel address changed, so you will connect again after saving: a sign-in is kept only for the address it was made on.</p>}
+          {!live && <p className="pd-hint">{CONNECT_LIVE_ONLY} This demo shows sample data and contacts no panel.</p>}
         </div> : <div className="pd-connect">
           <p className="pd-hint">For panels with a captcha (Cloudflare Turnstile, Tencent or Aliyun) or a two-step code. Nothing secret is typed here: you sign in on the panel itself.</p>
           <ol className="pd-connect-steps">
@@ -286,7 +305,7 @@ export function ProviderForm({ open, upstream, onClose, onSaved }: { open: boole
         </div>
       </div>}
       {problem && !problem.inline && <p className="pd-form-error" role="alert">{problem.message}</p>}
-      {!editing && !live && form.method !== 'browser_session' && <p className="pd-hint">Demo: any address works and syncs sample data for the platform. A host starting with <code>fail.</code>, or the password <code>wrong</code>, shows a failed test.</p>}
+      {!editing && !live && !inBrowser(form.method) && <p className="pd-hint">Demo: any address works and syncs sample data for the platform. A host starting with <code>fail.</code>, or the password <code>wrong</code>, shows a failed test.</p>}
     </form>
   </Modal>;
 }

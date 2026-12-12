@@ -2,13 +2,14 @@ import type { Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import {
   PROVIDER_CONNECT_CAPTURE_PREFIX, PROVIDER_CONNECT_EXTENSION_ID, PROVIDER_CONNECT_MAX_BODY_BYTES,
+  PROVIDER_RELAY_MAX_REPLY_BYTES, PROVIDER_RELAY_PAIRING_HEADERS, PROVIDER_RELAY_PREFIX, relayPollInputSchema, relayResultInputSchema,
   accountGroupInputSchema, accountKeyInputSchema, applyChangeInputSchema, changeRequestSchema, checkChangeInputSchema, connectCaptureInputSchema,
-  probeApplyInputSchema, probePlanInputSchema, retryChangeInputSchema, routeDraftInputSchema, routeTestInputSchema, routingInputSchema,
-  settingsInputSchema, speedTestPlanInputSchema, undoChangeInputSchema, upstreamInputSchema, type UpstreamsMeta,
+  modelTestApplyInputSchema, modelTestPlanInputSchema, probeApplyInputSchema, probePlanInputSchema, retryChangeInputSchema, routeDraftInputSchema, routeTestInputSchema, routingInputSchema,
+  settingsInputSchema, speedTestPlanInputSchema, testFormatInputSchema, undoChangeInputSchema, upstreamInputSchema, type UpstreamsMeta,
 } from '@kineticrouter/portal-contract/upstreams';
 import { catalogModels, originOf } from '@kineticrouter/upstream-client';
 import { clientAddress } from '../client-ip.js';
-import type { CaptureLimiter, ConnectService } from './connect.js';
+import { CaptureLimiter, type ConnectService } from './connect.js';
 import { UpstreamsError, changeErrors, toUpstreamsError } from './errors.js';
 import type { ChangeScope, ChangeService } from './changes.js';
 import type { RunWires } from './executor.js';
@@ -43,6 +44,8 @@ export type UpstreamRoutesOptions = {
   connect: ConnectService;
   /** The capture route's own limit per caller address. */
   captureLimit: CaptureLimiter;
+  /** The relay routes' own limit per caller address (polls and results together). Left out: 3,000 in 10 minutes. */
+  relayLimit?: CaptureLimiter;
   /** Changes: preview, apply, the log, check, retry, undo, price and speed tests (changes.ts). */
   changes: ChangeService;
   /** The wires of one request: your Sub2API with this administrator's session, and the panels. */
@@ -62,6 +65,7 @@ const LIMITS = {
   'settings': [30, 60],
   'routing': [60, 60],
   'sync': [30, 60],
+  'sync-all': [3, 60],
   'plan': [240, 60],
   'own-refresh': [6, 60],
   'connect': [12, 600],
@@ -185,6 +189,65 @@ export function installUpstreamRoutes(app: Hono<any>, options: UpstreamRoutesOpt
     }
   });
 
+  // ------------------------------------------------------------ BrowserRelay (public)
+  // A sign-in kept in the owner's Chrome (relay.ts): the extension checks in (poll, waiting up to 20 s for work) and posts
+  // each panel reply back (result). Like the capture route: outside the session middleware, the pairing secret is the
+  // only authority, a session cookie sent along is never read, and only the extension's own origin gets CORS answers.
+  // A result names its pairing in headers, checked before its body (a panel reply, up to 8 MiB) is read; app.ts leaves
+  // that one route out of the 128 KiB limit for this.
+  const relayLimit = options.relayLimit ?? new CaptureLimiter(3_000, 10 * 60_000);
+  const relayPath = (name: 'poll' | 'result') => `${PROVIDER_RELAY_PREFIX}${name}`;
+  const relayLimited = (c: Context) => {
+    if (relayLimit.hit(clientAddress(c) || 'local')) throw new UpstreamsError(429, 'RATE_LIMITED', 'Too many check-ins. The extension tries again shortly.');
+  };
+  for (const name of ['poll', 'result'] as const) {
+    app.options(relayPath(name), c => {
+      if (c.req.header('origin') !== EXTENSION_ORIGIN) return c.body(null, 403);
+      allowExtension(c);
+      c.header('Access-Control-Allow-Methods', 'POST');
+      c.header('Access-Control-Allow-Headers', name === 'result' ? `Content-Type, ${PROVIDER_RELAY_PAIRING_HEADERS.provider}, ${PROVIDER_RELAY_PAIRING_HEADERS.secret}` : 'Content-Type');
+      c.header('Access-Control-Max-Age', '600');
+      return c.body(null, 204);
+    });
+  }
+  app.post(relayPath('poll'), bodyLimit({
+    maxSize: 32 * 1024,
+    onError: c => captureFailure(c, { status: 413, code: 'PAYLOAD_TOO_LARGE', message: 'This check-in is too large.' }),
+  }), async c => {
+    try {
+      relayLimited(c);
+      let body: unknown;
+      try { body = await c.req.json(); } catch { throw new UpstreamsError(400, 'VALIDATION_ERROR', 'This check-in could not be read.'); }
+      const parsed = relayPollInputSchema.safeParse(body);
+      if (!parsed.success) throw new UpstreamsError(400, 'VALIDATION_ERROR', parsed.error.issues[0]?.message || 'This check-in could not be read.');
+      const result = await service.relay.poll(parsed.data, c.req.raw.signal);
+      allowExtension(c);
+      return success(c, result);
+    } catch (error) {
+      return captureFailure(c, error instanceof UpstreamsError ? error : new UpstreamsError(502, 'RELAY_FAILED', 'The check-in could not be handled. The extension tries again shortly.'));
+    }
+  });
+  app.post(relayPath('result'), async c => {
+    try {
+      relayLimited(c);
+      const pairing = { providerId: c.req.header(PROVIDER_RELAY_PAIRING_HEADERS.provider) ?? '', secret: c.req.header(PROVIDER_RELAY_PAIRING_HEADERS.secret) ?? '' };
+      if (!await service.relay.knows(pairing)) throw new UpstreamsError(403, 'RELAY_UNKNOWN', 'This pairing is not known here. Pair the provider again from the dashboard.');
+      // Its length is said up front (the extension always sends one) and checked before anything is read; Node then reads no more than it.
+      const length = Number(c.req.header('content-length'));
+      if (!Number.isSafeInteger(length) || length < 0) throw new UpstreamsError(400, 'LENGTH_REQUIRED', 'This result did not say its length.');
+      if (length > PROVIDER_RELAY_MAX_REPLY_BYTES * 2 + 64 * 1024) return captureFailure(c, { status: 413, code: 'PAYLOAD_TOO_LARGE', message: 'This reply is too large.' });
+      let body: unknown;
+      try { body = await c.req.json(); } catch { throw new UpstreamsError(400, 'VALIDATION_ERROR', 'This result could not be read.'); }
+      const parsed = relayResultInputSchema.safeParse(body);
+      if (!parsed.success) throw new UpstreamsError(400, 'VALIDATION_ERROR', parsed.error.issues[0]?.message || 'This result could not be read.');
+      const result = service.relay.result(pairing.providerId, parsed.data);
+      allowExtension(c);
+      return success(c, result);
+    } catch (error) {
+      return captureFailure(c, error instanceof UpstreamsError ? error : new UpstreamsError(502, 'RELAY_FAILED', 'The result could not be handled.'));
+    }
+  });
+
   // Static paths first: `GET ${base}/:id` would otherwise answer them.
   app.get(`${base}/meta`, handle(c => success(c, options.meta())));
   app.get(base, handle(async c => success(c, await service.list())));
@@ -200,6 +263,11 @@ export function installUpstreamRoutes(app: Hono<any>, options: UpstreamRoutesOpt
     await limit(c, 'test-connection');
     await limitProvider(c, 'test-connection-provider', id ?? originOf(input.baseUrl));
     return success(c, await service.testConnection(input, id));
+  }));
+  // Sync all: starts a sync of every provider that can be synced, a few at a time, and answers at once.
+  app.post(`${base}/sync-all`, handle(async c => {
+    await limit(c, 'sync-all');
+    return success(c, await service.syncAll());
   }));
   // Times the addresses in the provider form before saving (free quick test).
   app.post(`${base}/route-test`, handle(async c => {
@@ -329,9 +397,11 @@ export function installUpstreamRoutes(app: Hono<any>, options: UpstreamRoutesOpt
     const known = new Set(catalogModels.map(model => model.id));
     const mappings = Object.fromEntries(Object.entries(input.mappings).map(([model, target]) => [model.trim().toLowerCase(), target]));
     for (const target of Object.values(mappings)) if (!known.has(target)) throw new UpstreamsError(400, 'MAPPING_INVALID', `${target} is not a catalog model.`);
-    // A body without spend limits keeps the saved ones (a console from before Stage 3 sends none).
-    const saved = input.spend ? undefined : (await service.store.readSettings()).spend;
-    return success(c, await service.store.saveSettings({ ...input, mappings, ...(saved ? { spend: saved } : {}) }, revision));
+    // A body without spend limits, or without the quick test's request count, keeps the saved ones (an older console sends neither).
+    const current = input.spend && input.quickTestRequests !== undefined ? undefined : await service.store.readSettings();
+    const spend = input.spend ?? current?.spend;
+    const quickTestRequests = input.quickTestRequests ?? current?.quickTestRequests;
+    return success(c, await service.store.saveSettings({ ...input, mappings, ...(spend ? { spend } : {}), ...(quickTestRequests !== undefined ? { quickTestRequests } : {}) }, revision));
   }));
   app.get(`${base}/:id`, handle(async c => success(c, await service.detail(c.req.param('id')!))));
   // A changed website also fetches its icon again, so edits are counted too.
@@ -379,8 +449,31 @@ export function installUpstreamRoutes(app: Hono<any>, options: UpstreamRoutesOpt
     const { mode: _mode, ...test } = input;
     return success(c, await options.changes.test(scopeOf(c), 'speed_test', c.req.param('id')!, test));
   }));
+  // Quick test of one model in one group (the button at the right of its price row): requests of one long prompt, timed to the
+  // first token and the end, the cache read on the later ones. How many requests comes from Settings. A speed_test change, so it
+  // takes the same switch, gates and limits as the model speed test.
+  app.post(`${base}/:id/model-test/plan`, handle(async c => {
+    const input = modelTestPlanInputSchema.parse(await c.req.json());
+    await limit(c, 'plan');
+    return success(c, await options.changes.testPlan(scopeOf(c), 'speed_test', c.req.param('id')!, { ...input, test: 'model' }));
+  }));
+  app.post(`${base}/:id/model-test`, handle(async c => {
+    writesOff();
+    const input = modelTestApplyInputSchema.parse(await c.req.json());
+    options.changes.gateKind('speed_test');
+    await options.changes.gateProviders([c.req.param('id')!]);
+    await limit(c, 'test-run');
+    return success(c, await options.changes.test(scopeOf(c), 'speed_test', c.req.param('id')!, { ...input, test: 'model' }));
+  }));
   // Price tests: small paid requests that reveal prices the panel does not list.
   app.get(`${base}/:id/probe`, handle(async c => success(c, await service.probePlan(c.req.param('id')!))));
+  // Which format test requests use for a Sub2API group type the dashboard does not know: the dashboard's own data only
+  // (nothing changes on the panel), so live mode allows it with changes off. Answers the list of what can be tested, as GET …/probe.
+  app.put(`${base}/:id/test-format`, handle(async c => {
+    const input = testFormatInputSchema.parse(await c.req.json());
+    await limit(c, 'edit');
+    return success(c, await service.setTestFormat(c.req.param('id')!, input));
+  }));
   app.get(`${base}/:id/history`, handle(async c => success(c, await service.priceHistory(c.req.param('id')!, c.req.query('group') ?? '', c.req.query('model') ?? ''))));
   app.post(`${base}/:id/probe/plan`, handle(async c => {
     const input = probePlanInputSchema.parse(await c.req.json());

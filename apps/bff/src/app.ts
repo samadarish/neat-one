@@ -194,6 +194,8 @@ export function createApp(
     // A body without a length is buffered to measure it. For uploads that would be
     // megabytes before sign-in is checked, so their limit is applied in the route,
     // after the session, Origin, CSRF and rate-limit checks.
+    // The provider dashboard's relay results (a panel's reply, up to 8 MiB) are limited in their route, after the pairing is checked.
+    if (c.req.method === 'POST' && c.req.path === '/portal/v1/upstreams-relay/result') return next();
     return supportImageUpload ? next() : standardBodyLimit(c, next);
   });
   app.use('*', async (c, next) => {
@@ -800,6 +802,7 @@ export function createApp(
 function isPublicPortalPath(path: string) {
   return path.startsWith('/portal/v1/auth/')
     || path.startsWith('/portal/v1/upstreams-connect/')
+    || path.startsWith('/portal/v1/upstreams-relay/')
     || path === '/portal/v1/config'
     || path === '/portal/v1/capabilities'
     || path === '/portal/v1/public-session';

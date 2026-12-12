@@ -8,6 +8,11 @@
 .pd-hint code, .pd-mappings code { padding: 1px 5px; border: 1px solid var(--border); border-radius: 4px; background: var(--muted); font: 11px 'JetBrains Mono', monospace; }
 .pd-link { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: var(--primary); font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer; }
 .pd-link:hover { color: var(--primary-hover); text-decoration: underline; }
+/* A provider's address that opens in a new tab (OpenLink): reads as the text around it, with a small arrow. */
+.pd-open-link { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; color: inherit; text-decoration: none; }
+.pd-open-link svg { flex: none; opacity: 0.55; }
+.pd-open-link:hover, .pd-open-link:focus-visible { color: var(--primary); text-decoration: underline; }
+.pd-open-link:hover svg { opacity: 1; }
 .pd-actions { display: flex; align-items: center; gap: 8px; }
 .pd-text-warning { color: var(--warning) !important; }
 
@@ -268,6 +273,9 @@ a.pd-served-chip:hover { border-color: var(--primary); }
 .pd-probe-ticks { display: flex; gap: 2px; margin-left: auto; }
 .pd-probe-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto 170px; gap: 12px; align-items: center; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; font-size: 13px; }
 .pd-probe-row:hover { border-color: var(--border-strong); }
+.pd-probe-row.pd-find-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+.pd-daily-find { display: flex; gap: 8px; align-items: flex-start; }
+.pd-daily-find svg { flex: none; margin-top: 2px; }
 .pd-probe-row input { accent-color: var(--primary); }
 .pd-probe-row.disabled { opacity: .5; cursor: not-allowed; }
 .pd-probe-cost { text-align: right; }
@@ -276,12 +284,27 @@ a.pd-served-chip:hover { border-color: var(--primary); }
 .pd-probe-summary strong { font-size: 15px; }
 .pd-probe-summary small { font-size: 11px; }
 .pd-probe-summary .pd-amount .field-input { width: 90px; min-height: 30px; }
+/* Test prices: "Per model" (Automatic or a count) under the request count. */
+.pd-probe-summary .pd-per-model { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+.pd-probe-summary .pd-per-model .field-input { width: auto; min-height: 26px; padding: 2px 8px; font-size: 12px; }
 .pd-probe-keys { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 10px 12px; border: 1px dashed var(--border-strong); border-radius: 8px; color: var(--muted-foreground); font-size: 12px; }
 .pd-probe-keys code { padding: 1px 5px; border-radius: 4px; background: var(--muted); font: 11px 'JetBrains Mono', monospace; }
 .pd-probe-keys .pd-check { margin-left: auto; }
 .pd-result { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; }
 .pd-result.ok { color: var(--success); } .pd-result.warning { color: var(--warning); } .pd-result.failed { color: var(--danger); }
-.modal.modal-wide:has(.pd-probe) { width: min(100%, 860px); }
+/* Test prices: the search over every model, a section with nothing matching, the progress of a Send's runs, the models a run found. */
+.pd-probe-search { align-self: flex-start; min-width: 260px; }
+.pd-probe-none { margin: 0; padding: 6px 10px; font-size: 12px; }
+.pd-probe-progress { margin-bottom: 0; border-color: color-mix(in srgb, var(--primary) 35%, transparent); background: color-mix(in srgb, var(--primary) 8%, transparent); color: var(--primary); }
+.pd-probe-progress strong { color: var(--foreground); }
+.pd-found-table td small { margin-top: 3px; white-space: normal; word-break: break-word; }
+/* Test prices: the formats of group types the dashboard does not know, one line per type, each with Claude · OpenAI. */
+.pd-probe-formats { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--brand-border); border-radius: 8px; background: color-mix(in srgb, var(--primary) 5%, transparent); }
+.pd-probe-format { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 6px 0; border-top: 1px solid var(--border); font-size: 13px; }
+.pd-probe-format small { margin-top: 2px; font-size: 12px; white-space: normal; }
+.pd-probe-format-pick { display: inline-flex; align-items: center; gap: 6px; }
+/* Test prices, quick and speed tests: wider, so long model names and the cost column fit (the owner's ask, 12 Dec 2026). */
+.modal.modal-wide:has(.pd-probe) { width: min(100%, 1000px); }
 .modal-content:has(.pd-probe) { overflow-y: auto; }
 @media (max-width: 760px) { .pd-probe-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pd-probe-row { grid-template-columns: auto 1fr; } }
 
@@ -721,6 +744,21 @@ a.pd-pg:hover .pd-pg-name { color: var(--primary); }
 .pd-step-where { display: inline-flex; align-items: center; gap: 5px; justify-self: start; padding: 1px 8px 1px 6px; border: 1px solid var(--border); border-radius: 99px; background: var(--muted); color: var(--foreground); font-size: 11px; font-weight: 600; white-space: nowrap; }
 .pd-step-where.own { border-color: var(--brand-border); background: var(--brand-soft); color: var(--primary); }
 
+/* A list of requests folded under its heading (StepsFold): a click on the heading shows them. */
+.pd-steps-fold > summary { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; align-items: center; gap: 2px 8px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 9px; background: color-mix(in srgb, var(--muted) 40%, transparent); cursor: pointer; list-style: none; user-select: none; }
+.pd-steps-fold > summary::-webkit-details-marker { display: none; }
+.pd-steps-fold > summary::marker { content: ''; }
+.pd-steps-fold > summary:hover { border-color: var(--border-strong); }
+.pd-steps-fold > summary h3 { grid-column: 2; margin: 0; font-size: 13px; }
+.pd-steps-fold-chev { grid-column: 1; grid-row: 1; color: var(--muted-foreground); transition: transform .15s ease; }
+.pd-steps-fold[open] .pd-steps-fold-chev { transform: rotate(90deg); }
+.pd-steps-fold-summary { grid-column: 2; font-size: 12px; line-height: 1.45; }
+.pd-steps-fold-toggle { grid-column: 3; grid-row: 1 / span 2; color: var(--primary); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.pd-steps-fold .pd-fold-hide, .pd-steps-fold[open] .pd-fold-show { display: none; }
+.pd-steps-fold[open] .pd-fold-hide { display: inline; }
+.pd-steps-fold-body { display: grid; gap: 8px; margin-top: 8px; }
+@media (prefers-reduced-motion: reduce) { .pd-steps-fold-chev { transition: none; } }
+
 .pd-plan { display: grid; gap: 10px; transition: opacity .12s ease; }
 .pd-plan.loading { opacity: .6; }
 .pd-plan-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 10px; }
@@ -905,3 +943,76 @@ td > .pd-runway { display: block; margin-top: 2px; }
 .pd-in-use li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 9px; align-items: start; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
 .pd-in-use li > svg { margin-top: 2px; color: var(--muted-foreground); }
 .pd-verdict-new { font-size: 12px; line-height: 1.45; }
+
+/* ---- Provider list: the cards, and the bar that stays above them while you scroll ---- */
+.pd-plist { display: grid; gap: 12px; }
+.pd-plist-bar { position: sticky; top: 62px; z-index: 6; padding: 0; }
+.pd-plist-bar .pd-plist-chips { padding: 9px 14px; border-bottom: 0; }
+.pd-plist-chip-signin b, .pd-plist-chip-health b { color: var(--danger); }
+.pd-plist-chip-balance b, .pd-plist-chip-prices b { color: var(--warning); }
+.pd-plist-chip-worth b { color: var(--success); }
+.pd-kbd { flex: none; padding: 0 5px; border: 1px solid var(--border); border-radius: 4px; color: var(--muted-foreground); font: 600 10px/16px 'JetBrains Mono', monospace; }
+.pd-search:focus-within .pd-kbd { display: none; }
+.pd-pcards { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; }
+.pd-pcard { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--border); border-radius: 10px; background: var(--card); cursor: pointer; transition: border-color var(--motion-fast, 120ms) ease, background-color var(--motion-fast, 120ms) ease; }
+.pd-pcard:hover { border-color: var(--brand-border); background: color-mix(in srgb, var(--brand-soft) 40%, var(--card)); }
+.pd-pcard:has(.pd-pcard-open:focus-visible) { border-color: var(--primary); outline: 2px solid var(--primary); outline-offset: 1px; }
+.pd-pcard-danger { box-shadow: inset 0 3px 0 var(--danger); }
+.pd-pcard-warning { box-shadow: inset 0 3px 0 var(--warning); }
+.pd-pcard-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 14px 8px 12px 14px; }
+.pd-pcard-title { display: grid; gap: 2px; min-width: 0; }
+.pd-pcard-open { overflow: hidden; color: var(--foreground); font-size: 14px; font-weight: 700; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; scroll-margin-top: 200px; scroll-margin-bottom: 24px; }
+.pd-pcard-open:hover { color: var(--primary); }
+.pd-pcard-open:focus-visible { outline: none; }
+.pd-pcard-title small { font-size: 11.5px; }
+.pd-pcard-routes { color: var(--primary); font-family: inherit; }
+.pd-pcard .pd-clip { max-width: 100%; white-space: nowrap; }
+.pd-pcard-key { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 12px 14px; border-block: 1px solid color-mix(in srgb, var(--border) 72%, transparent); }
+.pd-pcard-key > div { display: grid; align-content: start; gap: 3px; min-width: 0; }
+.pd-pcard-label { color: var(--muted-foreground); font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.pd-pcard-key strong { font-size: 18px; font-weight: 650; line-height: 1.25; }
+.pd-pcard-key b { font-size: 14px; }
+.pd-pcard-key .pd-block { margin-top: 1px; }
+.pd-pcard-facts { display: grid; gap: 7px; margin: 0; padding: 12px 14px; font-size: 12.5px; }
+.pd-pcard-facts > div { display: grid; grid-template-columns: 58px minmax(0, 1fr); gap: 10px; align-items: baseline; }
+.pd-pcard-facts dt { color: var(--muted-foreground); font-size: 12px; }
+.pd-pcard-facts dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; margin: 0; }
+.pd-pcard-facts dd > * { min-width: 0; max-width: 100%; }
+.pd-pcard-facts .pd-block { margin-top: 0; }
+.pd-pcard-facts small { font-size: 11.5px; }
+.pd-pcard-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding: 10px 14px 12px; border-top: 1px solid color-mix(in srgb, var(--border) 72%, transparent); }
+.pd-pcard-health { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.pd-pcard-health .pd-block { margin-top: 0; }
+@media (max-width: 760px) { .pd-plist-bar { top: 60px; } .pd-pcards { grid-template-columns: minmax(0, 1fr); } }
+@media (prefers-reduced-motion: reduce) { .pd-pcard { transition: none; } }
+
+/* ---- Provider page, price table: one small price cell, the quick test's figures, and Test at the far right */
+.pd-price-cell { font-size: 12px; line-height: 1.35; white-space: nowrap; }
+.pd-price-line { display: flex; gap: 10px; }
+.pd-price-cache { font-size: 11px; margin-top: 1px; }
+.pd-price-cache .mono { color: var(--muted-foreground, inherit); }
+.pd-test-cell { font-size: 12px; white-space: nowrap; }
+.pd-test-cell .badge { font-size: 11px; }
+.pd-row-test { width: 1%; text-align: right; white-space: nowrap; }
+.pd-row-test .button { gap: 4px; }
+.pd-quick-figures strong { font-variant-numeric: tabular-nums; }
+.pd-quick-count { width: 56px !important; text-align: center; }
+.pd-probe-cache { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; }
+.pd-probe-cache strong { font-size: 13px; }
+
+/* What a change or test being sent is doing (SendProgress), in its dialog's footer beside the buttons. */
+.pd-send-progress { display: grid; flex: 1 1 auto; gap: 4px; min-width: 0; margin-right: auto; align-self: center; font-size: 12px; }
+.pd-send-progress-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; }
+.pd-send-progress-head strong { overflow: hidden; font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.pd-send-progress-head span { flex: none; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.pd-send-progress-step { overflow: hidden; color: var(--muted-foreground); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+.pd-send-bar { position: relative; height: 6px; overflow: hidden; border-radius: 99px; background: var(--muted); box-shadow: inset 0 0 0 1px var(--border); }
+.pd-send-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--brand-gradient, var(--primary)); transition: width .4s ease; }
+.pd-send-bar.indeterminate > span { width: 30%; animation: pd-send-slide 1.3s ease-in-out infinite; }
+@keyframes pd-send-slide { from { transform: translateX(-110%); } to { transform: translateX(340%); } }
+@media (prefers-reduced-motion: reduce) {
+  .pd-send-bar > span { transition: none; }
+  .pd-send-bar.indeterminate > span { width: 100%; opacity: .45; animation: none; }
+}
+.pd-progress-line { display: grid; gap: 5px; padding: 10px 2px 2px; color: var(--muted-foreground); font-size: 12px; }
+.pd-routes-head .pd-progress-line { grid-column: 1 / -1; flex-basis: 100%; }

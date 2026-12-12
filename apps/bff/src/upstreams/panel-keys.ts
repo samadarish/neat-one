@@ -515,8 +515,9 @@ class KeyHandlers {
       const id = ctx.resolve(op.keyId);
       let read: Awaited<ReturnType<typeof readKey>>;
       try { read = await readKey(wire, op.platform, id); } catch (error) {
-        const name = resolveSymbols(op.name, ctx);
-        return [{ object: `key ${name} on ${op.upstreamName}`, field: 'name', expected: name, now: `not readable (${outcomeOfFailure(error).message})`.slice(0, 200) }] satisfies Difference[];
+        // A read that failed says nothing of the key: the step stops with why, and nothing is sent (Retry or Clean up asks again).
+        if (!(error instanceof WireError)) throw error;
+        throw new WireError(error.kind, error.status, error.reason, error.status === 429 ? error.message : `The key could not be read first, so nothing was sent: ${outcomeOfFailure(error).message}`);
       }
       if (!('key' in read)) return 'already';
       // The name as made: never delete a key that is not this one (One API deletes for good; an id could come back).

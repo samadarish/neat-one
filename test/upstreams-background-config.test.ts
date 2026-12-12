@@ -106,6 +106,24 @@ describe('meta with the background switches', () => {
   });
 });
 
+describe('the daily model discovery switch (9 Dec 2026)', () => {
+  const meta = (env: Record<string, string | undefined>) => createUpstreams(readUpstreamsSettings(env), { parts: { store: new MemoryUpstreamStore() } }).meta();
+  const on = { ...liveOn, UPSTREAMS_BACKGROUND: 'true', ENABLE_UPSTREAM_WRITES: 'true' };
+
+  it('is on unless set off, and runs only with background work and changes on', () => {
+    expect(readUpstreamsSettings({}).findModelsDaily).toBe(true);
+    expect(readUpstreamsSettings({ UPSTREAMS_FIND_MODELS_DAILY: 'false' }).findModelsDaily).toBe(false);
+    expect(meta(on)).toMatchObject({ background: true, findModelsDaily: true });
+    expect(meta({ ...on, UPSTREAMS_FIND_MODELS_DAILY: 'off' }).findModelsDaily).toBe(false);
+    expect(meta({ ...on, ENABLE_UPSTREAM_WRITES: 'false' }).findModelsDaily).toBe(false);
+    expect(meta({ ...on, UPSTREAMS_WRITE_KINDS: 'setup' }).findModelsDaily).toBe(false);
+    expect(meta({ ...on, UPSTREAMS_WRITE_PLATFORMS: 'newapi' }).findModelsDaily).toBe(false);
+    // Background off, demo mode: not said at all.
+    expect(meta({ ...liveOn, ENABLE_UPSTREAM_WRITES: 'true' })).not.toHaveProperty('findModelsDaily');
+    expect(meta({ ...on, UPSTREAMS_MODE: 'demo' })).not.toHaveProperty('findModelsDaily');
+  });
+});
+
 describe('log redaction', () => {
   const target = logger as unknown as Record<symbol, unknown>;
   const original = target[pino.symbols.streamSym];

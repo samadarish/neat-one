@@ -1,9 +1,10 @@
-import type { DashboardSettings, Funding, Platform, ProviderErrorLog, RouteTestResult, SyncState, UsageLog } from '@kineticrouter/portal-contract/upstreams';
+import type { DailyFind, DashboardSettings, Funding, ModelTest, Platform, ProviderErrorLog, RouteTestResult, SyncState, TestRequestApi, UsageLog } from '@kineticrouter/portal-contract/upstreams';
 import { totalKey, type AccountGroups, type ChosenKeys, type DetectedChange, type GroupCheck, type KeyEvidence, type ManualRouting, type NormalizedSync, type OwnError, type OwnUsage, type SyncPoint, type UsageTotal, type UsedModel } from '@kineticrouter/upstream-client';
 import { UpstreamsError } from './errors.js';
 import { ingestTraffic, trafficCut, type OwnCursors, type OwnErrorList, type OwnTraffic, type OwnTrafficBatch, type TrafficTables } from './traffic.js';
 import type { ProviderIcon } from './icons.js';
 import type { NotServedMark } from './not-served.js';
+import type { FoundModels } from './found-models.js';
 import type { ChangeKind, ChangeState, ChangeStep } from '@kineticrouter/portal-contract/upstreams';
 import type { CreatedAccount, CreatedKey } from './plan.js';
 import type { StepRecord } from './ops.js';
@@ -15,7 +16,8 @@ import { PostgresUpstreamStore } from './postgres-store.js';
 export type StoredAuth =
   | { method: 'password'; login: string; password: string }
   | { method: 'access_token'; userId?: string; accessToken: string }
-  | BrowserSessionAuth;
+  | BrowserSessionAuth
+  | BrowserRelayAuth;
 
 /**
  * A Sub2API sign-in handed over from the browser with Connect (connect.ts):
@@ -26,8 +28,19 @@ export type StoredAuth =
  */
 export type BrowserSessionAuth = { method: 'browser_session'; accessToken: string; refreshToken: string; accessExpiresAt: number; account: string; renewedAt?: number };
 
+/**
+ * A Sub2API sign-in kept in the owner's Chrome (relay.ts, BrowserRelay): the
+ * server holds no token at all, only the SHA-256 (hex) of the secret the
+ * extension checks in with, and the account the extension's own check found.
+ */
+export type BrowserRelayAuth = { method: 'browser_relay'; secretHash: string; account: string };
+
 /** What the pages may show about a browser sign-in: who, since when, and whether it still works (with why not). */
-export type BrowserSessionSummary = { method: 'browser_session'; account: string | null; connectedAt: string | null; state: 'connected' | 'needs_connect'; reason: string | null };
+export type BrowserSessionSummary = {
+  method: 'browser_session'; account: string | null; connectedAt: string | null; state: 'connected' | 'needs_connect'; reason: string | null;
+  /** 'chrome': the sign-in stays in the owner's Chrome and the panel is read through it (relay.ts). Left out: the server keeps it. */
+  keptIn?: 'chrome';
+};
 
 /** What the pages may show about a sign-in. Never the secret, and at most 4 characters of a long token. */
 export type AuthSummary =
@@ -99,7 +112,27 @@ export type UpstreamRecord = {
    * PostgreSQL), so no column is needed.
    */
   notServed?: NotServedMark[];
+  /**
+   * Sub2API panels: models a price test found by asking the panel which
+   * models a group serves (found-models.ts), per group. Left out: none.
+   * Kept with the record too.
+   */
+  foundModels?: FoundModels[];
+  /** The last daily model discovery (daily-find.ts), which sets when the next is due (schedule.ts nextDailyFindDue). Kept in the record's jsonb. */
+  dailyFind?: DailyFind;
+  /** The newest quick test of each model in each group (probe-live.ts modelTestOf), at most MODEL_TESTS_KEPT. Kept in the record's jsonb. */
+  modelTests?: ModelTest[];
+  /**
+   * Sub2API panels: how test requests are sent to a group type the dashboard
+   * does not know (`type`), or to one group the panel gives no type (`group`),
+   * chosen by hand in Test prices (test-api.ts). Left out: none. Kept in the
+   * record's jsonb too.
+   */
+  testFormats?: TestFormatChoice[];
 };
+
+/** One choice of `testFormats`: exactly one of `type` and `group`, and when it was made (ISO). */
+export type TestFormatChoice = { type?: string; group?: string; api: TestRequestApi; at: string };
 
 /**
  * The last successful read of a provider's panel. `testedAt`: when a price

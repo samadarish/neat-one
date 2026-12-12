@@ -1,10 +1,11 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
-  PROVIDER_CONNECT_CAPTURE_PREFIX, PROVIDER_CONNECT_TICKET_TTL_MS,
+  PROVIDER_CONNECT_CAPTURE_PREFIX, PROVIDER_CONNECT_TICKET_TTL_MS, PROVIDER_RELAY_PREFIX,
   type ConnectCaptureInput, type ConnectCaptureResult, type ConnectStatus, type ConnectTicket,
 } from '@kineticrouter/portal-contract/upstreams';
 import { originOf } from '@kineticrouter/upstream-client';
-import { NOT_SUB2API_CONNECT, knownAccount } from './browser-session.js';
+import { NOT_SUB2API_CONNECT, connectedSummary, knownAccount } from './browser-session.js';
+import { BrowserRelay } from './relay.js';
 import { UpstreamsError } from './errors.js';
 import type { UpstreamService } from './service.js';
 import { providerMissing, type StoredConnectTicket } from './store.js';
@@ -26,6 +27,10 @@ import { providerMissing, type StoredConnectTicket } from './store.js';
  *    The sign-in is then taken over (browser-session.ts `adopt`): the panel
  *    names the account, the pair is renewed at once so the server owns one
  *    the browser never saw, and it is stored sealed before anything uses it.
+ *    A provider whose sign-in is kept in Chrome (BrowserRelay, relay.ts) is
+ *    paired instead: the extension checked the sign-in itself and sends only
+ *    the account; the server answers with a new pairing secret, keeping only
+ *    its SHA-256, and from then on reads the panel through that Chrome.
  * 3. status (the administrator who made the ticket): waiting, connected,
  *    failed or expired, polled by the page.
  *
@@ -89,6 +94,7 @@ export class ConnectService {
       ticketId: ticket.id, secret,
       captureUrl: `${this.options.portalOrigin}${PROVIDER_CONNECT_CAPTURE_PREFIX}${ticket.id}`,
       panelLoginUrl: `${panelOrigin}/login`, panelOrigin, providerName: record.name, expiresAt: ticket.expiresAt,
+      ...(record.auth.method === 'browser_session' && record.auth.keptIn === 'chrome' ? { keptIn: 'chrome' as const } : {}),
     };
   }
 
@@ -127,13 +133,20 @@ export class ConnectService {
     if (ticket.state !== 'waiting' || ticket.usedAt !== null) throw new UpstreamsError(409, 'CONNECT_TICKET_USED', `This Connect was used already. ${START_AGAIN}`);
     if (ticket.expiresAt <= at) throw new UpstreamsError(409, 'CONNECT_TICKET_EXPIRED', `This Connect timed out. ${START_AGAIN}`);
     if (input.panelOrigin !== ticket.panelOrigin) throw new UpstreamsError(400, 'CONNECT_WRONG_PANEL', 'This sign-in is from another site than the provider’s panel. Sign in on the panel the dashboard opened, then send it.');
+    // Checked before the ticket is claimed, so an extension of the other kind can be updated and Send pressed again.
+    const target = await store.getProvider(ticket.upstreamId);
+    if (!target) throw providerMissing();
+    const chrome = target.auth.method === 'browser_session' && target.auth.keptIn === 'chrome';
+    if (chrome && !input.relay) throw new UpstreamsError(409, 'CONNECT_UPDATE_EXTENSION', 'This provider keeps its sign-in in Chrome, and this extension sent the sign-in itself. Update kineticRouter Connect (reload it in chrome://extensions), then press Send again.');
+    if (!chrome && !input.session) throw new UpstreamsError(409, 'CONNECT_WRONG_KIND', 'This provider’s sign-in is handed to the server, not kept in Chrome. Press Connect in the dashboard to start again.');
     const claimed = await store.claimConnectTicket(ticketId, at);
     if (!claimed) throw new UpstreamsError(409, 'CONNECT_TICKET_USED', `This Connect was used already. ${START_AGAIN}`);
 
     const before = await store.getProvider(claimed.upstreamId);
+    if (input.relay) return this.pair(ticketId, claimed, before, input.relay.account);
     let account: string;
     try {
-      account = await this.service.sessions.adopt(claimed.upstreamId, claimed.panelOrigin, input.session);
+      account = await this.service.sessions.adopt(claimed.upstreamId, claimed.panelOrigin, input.session!);
     } catch (error) {
       const failure = error instanceof UpstreamsError ? error : new UpstreamsError(502, 'CONNECT_FAILED', `The sign-in could not be taken over. ${START_AGAIN}`);
       await store.finishConnectTicket(ticketId, { state: 'failed', account: null, message: failure.message }).catch(() => undefined);
@@ -147,6 +160,42 @@ export class ConnectService {
     await store.finishConnectTicket(ticketId, { state: 'connected', account, message }).catch(() => undefined);
     this.service.syncAfterConnect(claimed.upstreamId);
     return { state: 'connected', account };
+  }
+
+  /**
+   * A sign-in kept in Chrome: stores a new pairing (only the SHA-256 of its
+   * secret, sealed) and the account the extension's own check found, which
+   * the server cannot ask the panel for itself. Chrome counts as checked in,
+   * since it sent this just now, so the first sync goes through it at once.
+   */
+  private async pair(ticketId: string, claimed: StoredConnectTicket, before: Awaited<ReturnType<UpstreamService['store']['getProvider']>>, reported: string): Promise<ConnectCaptureResult> {
+    const store = this.service.store;
+    const account = reported.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 254);
+    const { secret, secretHash } = BrowserRelay.newSecret();
+    const at = this.now();
+    try {
+      await this.service.edit(claimed.upstreamId, current => {
+        if (current.platform !== 'sub2api' || originOf(current.baseUrl) !== claimed.panelOrigin) throw new UpstreamsError(409, 'CONNECT_ADDRESS_CHANGED', 'The provider’s panel address changed after Connect started. Press Connect again.');
+        if (current.auth.method !== 'browser_session' || current.auth.keptIn !== 'chrome') throw new UpstreamsError(409, 'CONNECT_WRONG_KIND', 'This provider’s sign-in is no longer kept in Chrome. Press Connect in the dashboard to start again.');
+        current.auth = { ...connectedSummary(account, iso(at)), keptIn: 'chrome' };
+        current.credentialsRejected = false;
+      }, () => this.service.credentials.seal({ providerId: claimed.upstreamId, origin: claimed.panelOrigin, auth: { method: 'browser_relay', secretHash, account } }));
+    } catch (error) {
+      const failure = error instanceof UpstreamsError && error.status < 500 ? error : new UpstreamsError(503, 'CONNECT_NOT_SAVED', `The pairing could not be saved. ${START_AGAIN}`);
+      await store.finishConnectTicket(ticketId, { state: 'failed', account: null, message: failure.message }).catch(() => undefined);
+      throw failure;
+    }
+    const saved = knownAccount(before);
+    const message = saved && saved.trim().toLowerCase() !== account.trim().toLowerCase()
+      ? `Connected as ${account}, not ${saved} as saved for this provider. Check this is the account you meant.`
+      : null;
+    await store.finishConnectTicket(ticketId, { state: 'connected', account, message }).catch(() => undefined);
+    this.service.relay.touch(claimed.upstreamId);
+    this.service.syncAfterConnect(claimed.upstreamId);
+    return {
+      state: 'connected', account,
+      relay: { providerId: claimed.upstreamId, secret, pollUrl: `${this.options.portalOrigin}${PROVIDER_RELAY_PREFIX}poll`, resultUrl: `${this.options.portalOrigin}${PROVIDER_RELAY_PREFIX}result` },
+    };
   }
 }
 

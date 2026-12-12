@@ -1,7 +1,7 @@
 import { AlertTriangle, CircleHelp, LoaderCircle, RefreshCw, RotateCcw, SearchCheck, Undo2, Wrench } from 'lucide-react';
 import type { AppliedChange, Platform } from '@kineticrouter/portal-contract/upstreams';
 import { Button } from '../../components/Ui';
-import { Actions, ChangeSteps, PlanPreview } from './ChangeSteps';
+import { Actions, PlanPreview, StepsFold, stepsNeedALook, stepsOutcomeText } from './ChangeSteps';
 import { actionsOf, outcomeText, problemOf, retryFrom, useTrackedSend, type ChangeFlow, type Tracked } from '../lib/changes';
 import { changesApi, useDashboardMode, useUpstreams, writeKindOf } from '../lib/upstreams';
 
@@ -71,11 +71,8 @@ export function ChangeResult({ change, onChange, onTryAgain, onFollowUp }: { cha
       {change.state === 'unknown' ? <CircleHelp size={16} /> : <AlertTriangle size={16} />}
       <div><strong>{outcomeText(change)}</strong>{change.state === 'stopped' && <span>Retry sends the remaining requests exactly as you approved them. Clean up undoes what was made.</span>}</div>
     </div>
-    <ChangeSteps steps={change.steps} />
-    {change.undoRun && change.undoRun.length > 0 && <>
-      <div className="pd-plan-head"><h3>{change.state === 'undone' || change.state === 'undo_stopped' ? 'The undo' : 'The last undo'}</h3></div>
-      <ChangeSteps steps={change.undoRun} />
-    </>}
+    {change.steps.length > 0 && <StepsFold title="The requests" summary={stepsOutcomeText(change.steps)} steps={change.steps} open={stepsNeedALook(change.steps)} />}
+    {change.undoRun && change.undoRun.length > 0 && <StepsFold title={change.state === 'undone' || change.state === 'undo_stopped' ? 'The undo' : 'The last undo'} summary={stepsOutcomeText(change.undoRun)} steps={change.undoRun} open={stepsNeedALook(change.undoRun)} />}
     {(actions.tryAgain || actions.retry || actions.cleanUp || actions.check || actions.retryUndo || actions.undo) && <Actions>
       {actions.tryAgain && <Button onClick={() => onTryAgain ? onTryAgain() : onFollowUp({ mode: 'try_again', change })} disabled={Boolean(sendOff)} title={sendOff}><RotateCcw size={14} /> Try again</Button>}
       {actions.check && <CheckAgainButton change={change} onChecked={onChange} variant={actions.retry || actions.cleanUp ? 'secondary' : 'primary'} />}
