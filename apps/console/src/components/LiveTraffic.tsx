@@ -10,6 +10,7 @@ import { liveTrafficFeed as feed } from '../lib/live-traffic-feed';
 import { canOpenDocumentPopout, canOpenVideoPopout, openDocumentPopout, openVideoPopout } from '../lib/live-traffic-popout';
 import { UsageProviderIcon } from './UsageProviderIcon';
 import './live-traffic.css';
+import { lockPageScroll } from '../lib/scroll-lock';
 
 const engine = feed.engine;
 const useFeed = () => useSyncExternalStore(feed.subscribe, feed.getState, feed.getServerState);
@@ -122,8 +123,7 @@ function LiveTrafficDialog({ onClose, onTogglePopout }: { onClose(): void; onTog
   // The same focus, Escape and scroll behaviour as the console's Modal.
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const overflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    const unlock = lockPageScroll();
     const keydown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') { event.preventDefault(); closeRef.current(); return; }
       if (event.key !== 'Tab' || !section.current) return;
@@ -139,7 +139,7 @@ function LiveTrafficDialog({ onClose, onTogglePopout }: { onClose(): void; onTog
     return () => {
       cancelAnimationFrame(frame);
       window.removeEventListener('keydown', keydown);
-      document.body.style.overflow = overflow;
+      unlock();
       if (previous?.isConnected) previous.focus({ preventScroll: true });
     };
   }, []);

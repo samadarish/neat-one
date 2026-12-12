@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, type PropsWithChildren, type ReactNode, type RefObject } from 'react';
 import { X } from 'lucide-react';
 import { usePresence } from '@kineticrouter/brand-ui';
+import { lockPageScroll } from '../lib/scroll-lock';
 
 export function Modal({ open, title, description, children, footer, onClose, wide = false, dismissDisabled = false, initialFocusRef, returnFocusRef }: PropsWithChildren<{
   open: boolean;
@@ -58,12 +59,8 @@ export function Modal({ open, title, description, children, footer, onClose, wid
   }, [open, initialFocusRef, returnFocusRef]);
   // The page's scrollbar stays hidden until the dialog has gone, not only while it is open. Brought back
   // as the close starts, it narrowed the window under the fading dialog, which shrank and slid sideways.
-  useEffect(() => {
-    if (!present) return;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => { document.body.style.overflow = previousOverflow; };
-  }, [present]);
+  // The lock is shared and counted (lib/scroll-lock.ts), so a dialog opening as another fades out cannot leave the page locked.
+  useEffect(() => (present ? lockPageScroll() : undefined), [present]);
   if (!present) return null;
   const view = shown.current;
   return <div ref={layerRef} className="modal-layer" role="presentation" data-closing={closing || undefined} inert={closing || undefined}>

@@ -15,6 +15,7 @@ import { useSupport } from '../lib/support-context';
 import { usePlaygroundIntroduction } from '../lib/playground-introduction-context';
 import { LanguageSelector, usePresence, useSlidingIndicator } from '@kineticrouter/brand-ui';
 import './playground-introduction.css';
+import { lockPageScroll } from '../lib/scroll-lock';
 
 const nav = [
   { to: '/dashboard', label: 'Dashboard', icon: CircleGauge },
@@ -80,10 +81,10 @@ export function PortalShell() {
   }, [accountOpen]);
 
   useEffect(() => {
-    if (!menuOpen) { document.body.style.overflow = ''; return; }
-    document.body.style.overflow = 'hidden';
+    if (!menuOpen) return;
+    const unlock = lockPageScroll();
     const frame = requestAnimationFrame(() => sidebarRef.current?.querySelector<HTMLElement>('.sidebar-close')?.focus());
-    return () => { cancelAnimationFrame(frame); document.body.style.overflow = ''; };
+    return () => { cancelAnimationFrame(frame); unlock(); };
   }, [menuOpen]);
 
   useEffect(() => {

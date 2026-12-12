@@ -39,4 +39,41 @@ describe('Modal', () => {
     await act(async () => root.unmount());
     delete (Element.prototype as { getAnimations?: unknown }).getAnimations;
   });
+
+  it('lets the page scroll again once every dialog has gone, when one opens as another fades out', async () => {
+    // Each dialog's closing animation, finished by hand.
+    const closings = new Map<Element, () => void>();
+    Object.defineProperty(Element.prototype, 'getAnimations', {
+      configurable: true,
+      value(this: Element) {
+        if (!this.matches('.modal-layer[data-closing]')) return [];
+        const finished = new Promise<void>(resolve => { closings.set(this, resolve); });
+        return [{ finished, finish: () => undefined, effect: { getComputedTiming: () => ({ endTime: 150 }) } } as unknown as Animation];
+      },
+    });
+    const finishClosing = async (title: string) => {
+      const layer = [...document.querySelectorAll('.modal-layer[data-closing]')].find(element => element.textContent?.includes(title));
+      await act(async () => { closings.get(layer!)!(); await Promise.resolve(); });
+    };
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    const render = (shown: 'first' | 'second' | null) => root.render(<>
+      <Modal open={shown === 'first'} title="First" onClose={() => undefined}><p>One</p></Modal>
+      <Modal open={shown === 'second'} title="Second" onClose={() => undefined}><p>Two</p></Modal>
+    </>);
+
+    await act(async () => render('first'));
+    expect(document.body.style.overflow).toBe('hidden');
+    // Save in one dialog opens the next (as Add provider → Connect): the first still fades out.
+    await act(async () => render('second'));
+    await finishClosing('First');
+    expect(document.body.style.overflow).toBe('hidden');
+    await act(async () => render(null));
+    await finishClosing('Second');
+    expect(document.querySelector('.modal-layer')).toBeNull();
+    expect(document.body.style.overflow).toBe('');
+    await act(async () => root.unmount());
+    delete (Element.prototype as { getAnimations?: unknown }).getAnimations;
+  });
 });
