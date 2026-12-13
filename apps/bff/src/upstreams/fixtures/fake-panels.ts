@@ -381,8 +381,10 @@ export class FakePanels {
       const keyId = query.get('api_key_id');
       // A deleted key's id is refused: rows are read before the delete.
       if (keyId && !this.visible(panel).some(key => String(key.id) === keyId)) throw sub2apiError(404, 'API_KEY_NOT_FOUND', 'API key not found');
-      const items = this.rows(panel).filter(row => !keyId || String(row.api_key_id) === keyId);
-      return { items, total: items.length, page: 1, page_size: Number(query.get('page_size') ?? 20), pages: 1 };
+      const rows = this.rows(panel).filter(row => !keyId || String(row.api_key_id) === keyId);
+      // Paged as the panel pages: `page` from 1, `page_size` rows.
+      const size = Number(query.get('page_size') ?? 20), page = Math.max(1, Number(query.get('page')) || 1);
+      return { items: rows.slice((page - 1) * size, page * size), total: rows.length, page, page_size: size, pages: Math.max(1, Math.ceil(rows.length / size)) };
     }
     throw sub2apiError(404, null, 'The panel answered with a web page (HTTP 404).');
   }
@@ -463,7 +465,7 @@ export class FakePanels {
       const from = Number(query.get('start_timestamp') ?? 0);
       const rows = this.rows(panel).filter(row => (!name || row.token_name === name) && Number(row.created_at) >= from && Number(row.type ?? 2) === Number(query.get('type') ?? 2));
       // One API rows carry neither an id nor the key's id.
-      if (panel.platform === 'oneapi') return ok(rows.map(({ id: _id, token_id: _token, ...row }) => row).slice(0, 10));
+      if (panel.platform === 'oneapi') { const p = Math.max(0, Number(query.get('p')) || 0); return ok(rows.map(({ id: _id, token_id: _token, ...row }) => row).slice(p * 10, p * 10 + 10)); }
       const size = Math.min(100, Number(query.get('page_size')) || 100), page = Math.max(1, Number(query.get('p')) || 1);
       const items = rows.slice((page - 1) * size, page * size);
       const numbered = this.positional.has(panel.id) ? items.map((row, index) => ({ ...row, id: (page - 1) * size + index + 1 })) : items;

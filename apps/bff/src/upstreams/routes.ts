@@ -397,11 +397,14 @@ export function installUpstreamRoutes(app: Hono<any>, options: UpstreamRoutesOpt
     const known = new Set(catalogModels.map(model => model.id));
     const mappings = Object.fromEntries(Object.entries(input.mappings).map(([model, target]) => [model.trim().toLowerCase(), target]));
     for (const target of Object.values(mappings)) if (!known.has(target)) throw new UpstreamsError(400, 'MAPPING_INVALID', `${target} is not a catalog model.`);
-    // A body without spend limits, or without the quick test's request count, keeps the saved ones (an older console sends neither).
-    const current = input.spend && input.quickTestRequests !== undefined ? undefined : await service.store.readSettings();
+    // A body without spend limits, the quick test's request count or the requests at once keeps the saved ones (an older console sends none of them).
+    const current = input.spend && input.quickTestRequests !== undefined && input.testRequestsAtOnce !== undefined ? undefined : await service.store.readSettings();
     const spend = input.spend ?? current?.spend;
     const quickTestRequests = input.quickTestRequests ?? current?.quickTestRequests;
-    return success(c, await service.store.saveSettings({ ...input, mappings, ...(spend ? { spend } : {}), ...(quickTestRequests !== undefined ? { quickTestRequests } : {}) }, revision));
+    const testRequestsAtOnce = input.testRequestsAtOnce ?? current?.testRequestsAtOnce;
+    return success(c, await service.store.saveSettings({
+      ...input, mappings, ...(spend ? { spend } : {}), ...(quickTestRequests !== undefined ? { quickTestRequests } : {}), ...(testRequestsAtOnce !== undefined ? { testRequestsAtOnce } : {}),
+    }, revision));
   }));
   app.get(`${base}/:id`, handle(async c => success(c, await service.detail(c.req.param('id')!))));
   // A changed website also fetches its icon again, so edits are counted too.

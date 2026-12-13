@@ -1,7 +1,8 @@
-import { Suspense } from 'react';
+import { Suspense, useEffect } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { Eye, FlaskConical, RefreshCw, ShieldAlert } from 'lucide-react';
 import { RouteBoundary } from '../../components/PortalShell';
+import type { UpstreamsMeta } from '@kineticrouter/portal-contract/upstreams';
 import { Button, EmptyState, LoadingState } from '../../components/Ui';
 import { useAuth } from '../../lib/auth';
 import { COMPLIANCE_REQUIRED, WRITES_OFF, backgroundText, errorCode, trialText, useComplianceRequired, useRefreshOwn, useUpstreamsMeta } from '../lib/upstreams';
@@ -18,6 +19,7 @@ export function ProvidersLayout() {
   const { upstreamsEnabled } = useAuth();
   const location = useLocation();
   const meta = useUpstreamsMeta(upstreamsEnabled);
+  useSearchKey();
   if (!upstreamsEnabled || meta.data?.enabled === false) {
     return <div className="pd-root" translate="no">
       <EmptyState title="The provider dashboard is switched off" description="This server does not have the provider dashboard turned on, so there is nothing to show here." />
@@ -25,12 +27,49 @@ export function ProvidersLayout() {
   }
   return <div className="pd-root" translate="no">
     {meta.data?.mode === 'demo' && <div className="pd-demo-banner"><span className="pd-demo-pill" role="note"><FlaskConical size={14} /> Demo · sample data, no real panels are contacted</span></div>}
-    {meta.data?.mode === 'live' && <div className="pd-demo-banner"><span className="pd-live-pill" role="note"><Eye size={14} /> Live · real data. {meta.data.writes ? `Changes are sent for real, each previewed first and logged.${meta.data.trial ? ` ${trialText(meta.data.trial)}` : ''}` : WRITES_OFF} {backgroundText(meta.data)}</span></div>}
+    {meta.data?.mode === 'live' && <div className="pd-demo-banner"><LivePill meta={meta.data} /></div>}
     <ComplianceBanner />
     <RouteBoundary resetKey={location.pathname}>
       <Suspense fallback={<LoadingState label="Loading page" />}><Outlet /></Suspense>
     </RouteBoundary>
   </div>;
+}
+
+/**
+ * Live mode in a few words: real data, whether changes are sent (and the trial
+ * list, when one is set), and what runs by itself. The full sentence is on
+ * hover and for screen readers (12 Dec 2026: it took a whole line on every page).
+ */
+function LivePill({ meta }: { meta: UpstreamsMeta }) {
+  const changes = meta.writes ? `Changes are sent for real, each previewed first and logged.${meta.trial ? ` ${trialText(meta.trial)}` : ''}` : WRITES_OFF;
+  const full = `Live · real data. ${changes} ${backgroundText(meta)}`;
+  const words = [
+    'Live · real data',
+    meta.writes ? (meta.trial ? 'changes on, trial mode' : 'changes on') : 'read only',
+    !meta.background ? 'syncs when you press Sync' : meta.backgroundOwn ? 'runs by itself' : 'syncs every 30 minutes',
+  ];
+  return <span className="pd-live-pill" role="note" title={full}><Eye size={14} /><span aria-hidden="true">{words.join(' · ')}</span><span className="sr-only">{full}</span></span>;
+}
+
+/**
+ * “/” goes to the page's search box, on every page of the dashboard that has
+ * one (12 Dec 2026): not while typing, or while a dialog is open.
+ */
+function useSearchKey() {
+  useEffect(() => {
+    const focusSearch = (event: KeyboardEvent) => {
+      if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || document.querySelector('.modal-layer')) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      const field = document.querySelector<HTMLInputElement>('.pd-root .pd-search input');
+      if (!field) return;
+      event.preventDefault();
+      field.focus();
+      field.select();
+    };
+    document.addEventListener('keydown', focusSearch);
+    return () => document.removeEventListener('keydown', focusSearch);
+  }, []);
 }
 
 /**

@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Activity, AlertCircle, AlertTriangle, ArrowRight, ChevronRight, Coins, Info, ShieldAlert, TrendingUp, X } from 'lucide-react';
+import { Activity, AlertCircle, AlertTriangle, ArrowRight, ChevronRight, Coins, EyeOff, Info, RotateCcw, TrendingUp, Wallet, X } from 'lucide-react';
 import type { HealthStatus } from '@kineticrouter/portal-contract/upstreams';
 import { Card, ErrorState, LoadingState, StatCard } from '../../components/Ui';
 import { MarginBadge } from '../components/ProviderUi';
 import { UpstreamIcon } from '../components/UpstreamIcon';
 import { HealthBadge, pct } from '../components/HealthTable';
-import { RunwayNote } from '../components/Runway';
+import { RunwayNote, runwayNeedsTopUp } from '../components/Runway';
 import { attentionKinds, useAttention, type Attention, type AttentionKind } from '../lib/attention';
 import { balance, multiplier, percent } from '../lib/format';
 
@@ -41,31 +41,88 @@ function Guide() {
 
 const toneIcon = { danger: AlertCircle, warning: AlertTriangle, info: Info };
 const severity: Record<HealthStatus, number> = { down: 0, degraded: 1, healthy: 2, idle: 3 };
+/** How many providers the Overview lists; the rest are a link away. */
+const OVERVIEW_PROVIDERS = 8;
 
-function AttentionRow({ item }: { item: Attention }) {
+const HIDDEN_KEY = 'kineticrouter-providers-hidden-attention';
+const HIDE_FOR_MS = 7 * 86_400_000;
+type Hidden = Record<string, { until: number; tone: Attention['tone'] }>;
+const toneRank: Record<Attention['tone'], number> = { info: 0, warning: 1, danger: 2 };
+
+/**
+ * Items of Needs attention you have seen and chose to hide for a week (12 Dec
+ * 2026), kept in this browser. Red ones are never hidden, and a hidden one
+ * comes back as soon as it gets worse (blue to amber) or the week is over.
+ */
+function useHiddenAttention(items: Attention[]) {
+  const [hidden, setHidden] = useState<Hidden>(() => {
+    try {
+      const stored = JSON.parse(window.localStorage.getItem(HIDDEN_KEY) ?? '{}') as Hidden;
+      const now = Date.now();
+      return Object.fromEntries(Object.entries(stored).filter(([, entry]) => entry && typeof entry.until === 'number' && entry.until > now && entry.tone in toneRank));
+    } catch { return {}; }
+  });
+  const save = (next: Hidden) => {
+    setHidden(next);
+    try { window.localStorage.setItem(HIDDEN_KEY, JSON.stringify(next)); } catch { /* Storage can be disabled. */ }
+  };
+  const isHidden = (item: Attention) => {
+    const entry = hidden[item.key];
+    return item.tone !== 'danger' && entry !== undefined && entry.until > Date.now() && toneRank[item.tone] <= toneRank[entry.tone];
+  };
+  return {
+    shown: items.filter(item => !isHidden(item)),
+    hidden: items.filter(isHidden),
+    hide: (item: Attention) => save({ ...hidden, [item.key]: { until: Date.now() + HIDE_FOR_MS, tone: item.tone } }),
+    unhide: (item: Attention) => { const next = { ...hidden }; delete next[item.key]; save(next); },
+  };
+}
+
+function AttentionRow({ item, onHide, onUnhide }: { item: Attention; onHide?(): void; onUnhide?(): void }) {
   const Icon = toneIcon[item.tone];
-  return <li className={`pd-attn-item ${item.tone}`}>
+  return <li className={`pd-attn-item ${item.tone}${onUnhide ? ' pd-attn-muted' : ''}`}>
     <Icon size={16} aria-label={item.tone === 'danger' ? 'Fix now' : item.tone === 'warning' ? 'Check' : 'For your information'} />
     <div><strong>{item.title}</strong><span>{item.detail}</span></div>
-    <Link className="pd-link" to={item.to}>{item.action} <ChevronRight size={13} /></Link>
+    <span className="pd-attn-actions">
+      {onHide && <button type="button" className="pd-attn-hide" onClick={onHide} title="Hide this for a week. It comes back sooner if it gets worse." aria-label={`Hide “${item.title}” for a week`}><EyeOff size={13} /></button>}
+      {onUnhide && <button type="button" className="pd-attn-hide" onClick={onUnhide} title="Show it again" aria-label={`Show “${item.title}” again`}><RotateCcw size={13} /></button>}
+      <Link className="pd-link" to={item.to}>{item.action} <ChevronRight size={13} /></Link>
+    </span>
   </li>;
 }
 
 export function Overview() {
   const attention = useAttention();
   const [kind, setKind] = useState<AttentionKind | 'all'>('all');
+  const [showHidden, setShowHidden] = useState(false);
+  const hiding = useHiddenAttention(attention.items);
   if (attention.loading) return <LoadingState shape="cards" />;
   if (attention.error) return <ErrorState error={attention.error} retry={attention.retry} />;
   const data = attention.margins!;
   const { total } = data;
   const upstreams = attention.upstreams!;
   const health = attention.health;
-  const items = attention.items;
-  const urgent = items.filter(item => item.tone === 'danger').length;
+  // Needs attention without what you hid for a week (red ones are never hidden).
+  const items = hiding.shown;
   const shown = kind === 'all' ? items : items.filter(item => item.kind === kind);
   const statusOf = (id: string) => health?.providers.find(entry => entry.upstreamId === id);
-  const providers = [...upstreams].sort((left, right) => severity[statusOf(left.id)?.status ?? 'idle'] - severity[statusOf(right.id)?.status ?? 'idle'] || left.name.localeCompare(right.name));
+  const runwayOf = (id: string) => attention.runway?.find(entry => entry.upstreamId === id);
+  // Down or out of balance first, then degraded or running low, then the rest by health; each by name.
+  const rank = (id: string) => {
+    const status = statusOf(id)?.status ?? 'idle', left = runwayOf(id)?.status;
+    if (status === 'down' || left === 'empty' || left === 'critical') return 0;
+    if (status === 'degraded' || left === 'low') return 1;
+    return 2 + severity[status];
+  };
+  const providers = [...upstreams].sort((left, right) => rank(left.id) - rank(right.id) || left.name.localeCompare(right.name));
   const problems = health ? health.totals.statuses.down + health.totals.statuses.degraded : 0;
+  // What your balances are worth now at your top-up cost, and how many need topping up (the Providers list has each).
+  const balances = attention.runway;
+  const balanceWorth = balances?.reduce((sum, entry) => sum + (entry.estimateUsd ?? entry.balanceUsd ?? 0), 0) ?? null;
+  const topUps = balances?.filter(runwayNeedsTopUp).length ?? 0;
+  const perDay = balances?.reduce((sum, entry) => sum + entry.perDayUsd, 0) ?? 0;
+  const balanceHelper = !balances ? 'Reading balances…'
+    : [topUps ? `${topUps} need${topUps === 1 ? 's' : ''} a top-up soon` : 'None need a top-up soon', perDay >= 0.01 ? `about ${balance(perDay)} spent a day` : ''].filter(Boolean).join(' · ');
 
   return <>
     <Guide />
@@ -73,7 +130,7 @@ export function Overview() {
       <StatCard label={`Profit · last ${data.days} days`} value={balance(total.profit)} helper={`${balance(total.revenue)} earned − ${balance(total.cost)} paid to providers`} icon={<TrendingUp size={18} />} />
       <StatCard label={`Margin · last ${data.days} days`} value={total.marginPct === null ? '—' : percent(total.marginPct)} helper={total.unknownCostRequests ? `${total.unknownCostRequests.toLocaleString('en-US')} requests with unknown cost left out` : 'Every request priced'} icon={<Coins size={18} />} />
       <StatCard label="Requests that worked · 24 h" value={pct(health?.totals.successPct)} helper={health ? (problems ? `${health.totals.statuses.down} models down · ${health.totals.statuses.degraded} degraded` : 'Every model with traffic is healthy') : 'Reading your Sub2API…'} icon={<Activity size={18} />} />
-      <StatCard label="Needs attention" value={String(items.length)} helper={items.length ? `${urgent} to fix now` : 'Nothing to check'} icon={<ShieldAlert size={18} />} />
+      <StatCard label="Balance at providers" value={balanceWorth === null ? '…' : balance(balanceWorth)} helper={balanceHelper} icon={<Wallet size={18} />} />
     </div>
 
     <div className="pd-overview">
@@ -86,7 +143,13 @@ export function Overview() {
             return <button key={entry.id} type="button" className={`pd-chip${kind === entry.id ? ' active' : ''}`} aria-pressed={kind === entry.id} disabled={!count} title={entry.about} onClick={() => setKind(entry.id)}>{entry.label}<b>{count}</b></button>;
           })}
         </div>}
-        {items.length === 0 ? <p className="pd-muted pd-pad">Nothing needs checking.</p> : <ul className="pd-attn-list">{shown.map(item => <AttentionRow key={item.key} item={item} />)}</ul>}
+        {items.length === 0 ? <p className="pd-muted pd-pad">{hiding.hidden.length ? 'Nothing else needs checking.' : 'Nothing needs checking.'}</p> : <ul className="pd-attn-list">{shown.map(item => <AttentionRow key={item.key} item={item} onHide={item.tone === 'danger' ? undefined : () => hiding.hide(item)} />)}</ul>}
+        {hiding.hidden.length > 0 && <div className="pd-attn-hidden">
+          <button type="button" className="pd-link" onClick={() => setShowHidden(open => !open)} aria-expanded={showHidden}>
+            <EyeOff size={12} /> {hiding.hidden.length} hidden for a week · {showHidden ? 'hide them' : 'show them'}
+          </button>
+          {showHidden && <ul className="pd-attn-list">{hiding.hidden.map(item => <AttentionRow key={item.key} item={item} onUnhide={() => hiding.unhide(item)} />)}</ul>}
+        </div>}
       </Card>
 
       <div className="pd-overview-side">
@@ -103,17 +166,18 @@ export function Overview() {
         </Card>
 
         <Card className="table-card">
-          <div className="pd-card-head"><div><h2>Providers</h2><p>Health over 24 hours, balance, and how long it lasts</p></div><Link className="pd-link" to="/admin/providers/list">All providers <ArrowRight size={13} /></Link></div>
+          <div className="pd-card-head"><div><h2>Providers</h2><p>The ones that need you first: health over 24 hours, balance, and how long it lasts</p></div><Link className="pd-link" to="/admin/providers/list">All providers <ArrowRight size={13} /></Link></div>
           <div className="data-table-wrap"><table className="data-table pd-mini-list">
             <thead><tr><th>Provider</th><th>Health</th><th className="align-right">Balance</th></tr></thead>
-            <tbody>{providers.map(upstream => {
+            <tbody>{providers.slice(0, OVERVIEW_PROVIDERS).map(upstream => {
               const status = statusOf(upstream.id);
               return <tr key={upstream.id}>
                 <td><Link className="pd-row-link" to={`/admin/providers/${upstream.id}`}><UpstreamIcon upstream={upstream} size={18} /><span className="pd-model">{upstream.name}</span></Link></td>
                 <td>{status ? <span className="pd-inline"><HealthBadge status={status.status} /><small className="pd-muted mono">{pct(status.successPct)}</small></span> : <span className="pd-muted">No traffic</span>}</td>
-                <td className="align-right"><span className="mono">{balance(upstream.balanceRaw === null ? null : upstream.balanceRaw * upstream.funding.unitsPerRawUnit, upstream.funding.unit)}</span><RunwayNote runway={attention.runway?.find(entry => entry.upstreamId === upstream.id)} /></td>
+                <td className="align-right"><span className="mono">{balance(upstream.balanceRaw === null ? null : upstream.balanceRaw * upstream.funding.unitsPerRawUnit, upstream.funding.unit)}</span><RunwayNote runway={runwayOf(upstream.id)} /></td>
               </tr>;
-            })}</tbody>
+            })}
+            {providers.length > OVERVIEW_PROVIDERS && <tr className="pd-mini-more"><td colSpan={3}><Link className="pd-link" to="/admin/providers/list?sort=attention">{providers.length - OVERVIEW_PROVIDERS} more <ArrowRight size={13} /></Link></td></tr>}</tbody>
           </table></div>
         </Card>
       </div>

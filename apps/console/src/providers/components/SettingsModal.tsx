@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Trash2 } from 'lucide-react';
-import { MAX_QUICK_TEST_REQUESTS, MAX_TEST_SPEND_USD, quickTestRequestsOf, spendLimitsOf, type Currency, type DashboardSettings, type SpendLimits } from '@kineticrouter/portal-contract/upstreams';
+import { MAX_PARALLEL_TEST_REQUESTS, MAX_QUICK_TEST_REQUESTS, MAX_TEST_SPEND_USD, quickTestRequestsOf, spendLimitsOf, testRequestsAtOnceOf, type Currency, type DashboardSettings, type SpendLimits } from '@kineticrouter/portal-contract/upstreams';
 import { Modal } from '../../components/Modal';
 import { errorCode, useCatalog, useSaveSettings, useSettings } from '../lib/upstreams';
 import { usd } from '../lib/format';
@@ -12,6 +12,12 @@ const spendText = (limits: SpendLimits): SpendText => ({ perTestUsd: limits.perT
 export function quickProblem(text: string): string | undefined {
   const value = Number(text);
   return text && Number.isInteger(value) && value >= 1 && value <= MAX_QUICK_TEST_REQUESTS ? undefined : `A quick test sends 1 to ${MAX_QUICK_TEST_REQUESTS} requests.`;
+}
+
+/** What is wrong with the number of test requests at once typed, or undefined. */
+export function atOnceProblem(text: string): string | undefined {
+  const value = Number(text);
+  return text && Number.isInteger(value) && value >= 1 && value <= MAX_PARALLEL_TEST_REQUESTS ? undefined : `Tests send 1 to ${MAX_PARALLEL_TEST_REQUESTS} requests at a time.`;
 }
 
 /** What is wrong with the spend limits typed, checked as the server checks them, or undefined. */
@@ -34,6 +40,7 @@ export function SettingsModal({ open, onClose, focus }: { open: boolean; onClose
   const [mappings, setMappings] = useState<Record<string, string>>({});
   const [spend, setSpend] = useState<SpendText>(spendText(spendLimitsOf({})));
   const [quick, setQuick] = useState(String(quickTestRequestsOf({})));
+  const [atOnce, setAtOnce] = useState(String(testRequestsAtOnceOf({})));
   // The revision the fields were loaded from, which may be older than the settings read since.
   const [revision, setRevision] = useState<number>();
   const [error, setError] = useState<string>();
@@ -46,6 +53,7 @@ export function SettingsModal({ open, onClose, focus }: { open: boolean; onClose
     setMappings(values.mappings);
     setSpend(spendText(spendLimitsOf(values)));
     setQuick(String(quickTestRequestsOf(values)));
+    setAtOnce(String(testRequestsAtOnceOf(values)));
   };
   useEffect(() => {
     if (!open || !settings.data) return;
@@ -56,7 +64,7 @@ export function SettingsModal({ open, onClose, focus }: { open: boolean; onClose
 
   const submit = async () => {
     if (!settings.data || revision === undefined) return;
-    const problem = spendProblem(spend) ?? quickProblem(quick);
+    const problem = spendProblem(spend) ?? quickProblem(quick) ?? atOnceProblem(atOnce);
     if (problem) { setError(problem); return; }
     try {
       await save.mutateAsync({
@@ -66,6 +74,7 @@ export function SettingsModal({ open, onClose, focus }: { open: boolean; onClose
         sell: { paid: { amount: Number(sell.amount), currency: sell.currency }, credits: Number(sell.credits) }, mappings,
         spend: { perTestUsd: Number(spend.perTestUsd), perProviderDayUsd: Number(spend.perProviderDayUsd), globalDayUsd: Number(spend.globalDayUsd) },
         quickTestRequests: Number(quick),
+        testRequestsAtOnce: Number(atOnce),
       });
       onClose();
     } catch (failure) {
@@ -124,6 +133,12 @@ export function SettingsModal({ open, onClose, focus }: { open: boolean; onClose
             <span>requests (1 to {MAX_QUICK_TEST_REQUESTS})</span>
           </div>
           <small className="pd-hint">The Test button on a model’s price row sends this many streamed requests of the same long prompt and times each one. The first writes the provider’s cache and the rest read it, so 2 or more also test the cache; 3 gives a steadier middle figure.</small>
+          <div className="pd-spend">
+            <span>Tests send up to</span>
+            <input className="field-input pd-quick-count" value={atOnce} onChange={event => setAtOnce(event.target.value.replace(/\D/g, '').slice(0, 2))} inputMode="numeric" aria-label="Test requests at once" />
+            <span>requests at a time (1 to {MAX_PARALLEL_TEST_REQUESTS})</span>
+          </div>
+          <small className="pd-hint">Test prices and the Test button send this many requests at once, over all the models and groups of a run. A provider that refuses that many gets fewer, and its next tests start at what it took, for a day.</small>
         </div>
         <div className="field"><span>Model mappings</span>
           {Object.keys(mappings).length === 0 ? <small className="pd-hint">None yet. Match a provider’s model name to a catalog model in Prices → Compare prices → Models to match.</small>

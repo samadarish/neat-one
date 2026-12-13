@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useReducer, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, FlaskConical, KeyRound, ScanSearch, Search, Square, Store, Wrench, XCircle } from 'lucide-react';
-import { DEFAULT_SPEND_LIMITS, FIND_GROUPS_PER_RUN, FIND_SPEND_USD, MAX_REQUESTS_PER_MODEL, MAX_TEST_SPEND_USD, PROBE_RUN_LIMITS, platformLabels, spendLimitsOf, type AppliedChange, type BilledTokens, type FindableGroup, type PriceComponents, type ProbeCandidate, type ProbePlan, type ProbePlanInput, type ProbeResult, type ProbeRunPlan, type TestFormat, type TestRequestApi, type TestSpend, type Upstream } from '@kineticrouter/portal-contract/upstreams';
+import { DEFAULT_SPEND_LIMITS, FIND_GROUPS_PER_RUN, FIND_SPEND_USD, MAX_REQUESTS_PER_MODEL, MAX_TEST_SPEND_USD, PROBE_RUN_LIMITS, platformLabels, spendLimitsOf, testRequestsAtOnceOf, type AppliedChange, type BilledTokens, type FindableGroup, type PriceComponents, type ProbeCandidate, type ProbePlan, type ProbePlanInput, type ProbeResult, type ProbeRunPlan, type TestFormat, type TestRequestApi, type TestSpend, type Upstream } from '@kineticrouter/portal-contract/upstreams';
 import { Modal } from '../../components/Modal';
 import { Button, ErrorState, LoadingState } from '../../components/Ui';
 import { Switch, WritesOffNote } from './Layout';
@@ -26,9 +26,10 @@ export const MAX_PROBE_ITEMS = 50;
 /**
  * About how many runs one Send takes: each run first finds the models of up
  * to PROBE_RUN_LIMITS.groups groups (FIND_GROUPS_PER_RUN in a run that only
- * finds), then takes the ticked models in order within the groups left and
- * PROBE_RUN_LIMITS.requests. The server also keeps a run to about 60 s, so it
- * may take a few more.
+ * finds), then takes the ticked models in order within the groups left,
+ * PROBE_RUN_LIMITS.requests and MAX_PROBE_ITEMS models (what one plan carries). The server also keeps a run to about
+ * PROBE_RUN_LIMITS.seconds of requests and to its share of the spend limit,
+ * so it may take a few more.
  */
 export function runsGuess(items: ProbeCandidate[], finds: number): number {
   let left = items.filter(item => !item.skip), finding = finds, runs = 0;
@@ -41,6 +42,7 @@ export function runsGuess(items: ProbeCandidate[], finds: number): number {
       const taken = new Set<ProbeCandidate>();
       let requests = 0;
       for (const item of left) {
+        if (taken.size >= MAX_PROBE_ITEMS) break;
         if (!(groups.has(item.group) || groups.size < slots) || requests + item.requests > PROBE_RUN_LIMITS.requests) continue;
         taken.add(item);
         groups.add(item.group);
@@ -167,6 +169,8 @@ type Sending = {
   requestsPerModel?: number;
   /** Also find cache prices: each run adds a cache pair to the models whose cache price a test can find. */
   cache?: true;
+  /** Measure speed and cache: each run adds the quick test's requests to the models priced by tokens. */
+  measure?: true;
   /** Models a run left unsent (its time ran out first, …) that a later run of this Send takes again: once each. */
   again: string[];
   /** About how long the run in flight takes (s), from its plan: for the progress bar. */
@@ -181,6 +185,12 @@ type Sending = {
 export function withCount(candidate: ProbeCandidate, perModel: number | undefined): ProbeCandidate {
   if (!perModel || perModel === candidate.requests) return candidate;
   return { ...candidate, requests: perModel, estimateUsd: candidate.estimateUsd / Math.max(1, candidate.requests) * perModel };
+}
+
+/** A model as tested with "Measure speed and cache" on: its quick test's requests and their cost added (ProbeCandidate `measure`). */
+export function withMeasure(candidate: ProbeCandidate, on: boolean | undefined): ProbeCandidate {
+  if (!on || !candidate.measure) return candidate;
+  return { ...candidate, requests: candidate.requests + candidate.measure.requests, estimateUsd: candidate.estimateUsd + candidate.measure.estimateUsd };
 }
 
 /** Models and groups a Send's runs have done so far: each once, and not those waiting for another try. */
@@ -214,6 +224,23 @@ function CacheSwitch({ count, on, onChange, disabled }: { count: number; on: boo
   return <div className="pd-probe-cache">
     <span><strong>Also find cache prices</strong><small className="pd-muted pd-block">{`${what} Only where the panel’s logs show what each part of a request cost.`}</small></span>
     <Switch checked={on} onChange={onChange} label="Also find cache prices" disabled={disabled} />
+  </div>;
+}
+
+/**
+ * "Measure speed and cache" (the owner's ask, 13 Dec 2026): on unless
+ * switched off. Each ticked model priced by tokens also gets its quick
+ * test's requests (`requests` each), so the price table's Latency, TTFT,
+ * Cache and Speed fill as the Test button's do. `count`: the ticked models
+ * it applies to.
+ */
+function MeasureSwitch({ count, requests, on, onChange, disabled }: { count: number; requests: number; on: boolean; onChange(next: boolean): void; disabled: boolean }) {
+  const what = count
+    ? `For ${count === 1 ? '1 ticked model' : `${count} ticked models`}: ${requests} more request${requests === 1 ? '' : 's'} each, the same as its Test button, so Latency, TTFT, Cache and Speed fill in the price table.`
+    : 'None of the ticked models can be measured this way: each is charged per call.';
+  return <div className="pd-probe-cache pd-probe-measure">
+    <span><strong>Measure speed and cache</strong><small className="pd-muted pd-block">{what}</small></span>
+    <Switch checked={on} onChange={onChange} label="Measure speed and cache" disabled={disabled} />
   </div>;
 }
 
@@ -258,6 +285,8 @@ export function ProbeModal({ upstream, open, onClose, onDone, onNotice, mode = '
   const [perModel, setPerModel] = useState<number | 'auto'>('auto');
   // Also find cache prices: two more requests for each ticked model whose cache price a test can find (off unless switched on).
   const [findCache, setFindCache] = useState(false);
+  // Measure speed and cache: each ticked model priced by tokens also gets its quick test's requests (on unless switched off).
+  const [measureOn, setMeasureOn] = useState(true);
   const [rest, setRest] = useState<Rest>();
   const [result, setResult] = useState<ProbeResult>();
   const [stopped, setStopped] = useState<string>();
@@ -317,7 +346,7 @@ export function ProbeModal({ upstream, open, onClose, onDone, onNotice, mode = '
     if (leftUsd <= 0) return finishSend(state, `The spend limit of ${usd(state.limitUsd)} for this Send was reached.`);
     const input: ProbePlanInput = {
       items: state.items.slice(0, MAX_PROBE_ITEMS), ...(state.finds.length ? { find: state.finds.slice(0, MAX_PROBE_ITEMS) } : {}), maxSpendUsd: Math.min(leftUsd, MAX_TEST_SPEND_USD),
-      ...(state.requestsPerModel ? { requestsPerModel: state.requestsPerModel } : {}), ...(state.cache ? { cache: true } : {}),
+      ...(state.requestsPerModel ? { requestsPerModel: state.requestsPerModel } : {}), ...(state.cache ? { cache: true } : {}), ...(state.measure ? { measure: true } : {}),
     };
     let next: ProbeRunPlan;
     try { next = await changesApi.probePlan(upstream.id, input); } catch (error) {
@@ -403,14 +432,18 @@ export function ProbeModal({ upstream, open, onClose, onDone, onNotice, mode = '
   const limitUsd = finding ? FIND_SPEND_USD : Number(cap);
   const requestsPerModel = finding || perModel === 'auto' ? undefined : perModel;
   const cache = !finding && findCache;
+  const measure = !finding && measureOn;
   // The first run's plan (the server takes the first 50 models; the runs after it the rest).
   const input = useMemo(() => open && !result && !sending && (selected.length || finds.length) && !capProblem
     ? {
       items: selected.slice(0, MAX_PROBE_ITEMS).map(candidate => ({ group: candidate.group, model: candidate.model })), ...(finds.length ? { find: finds.slice(0, MAX_PROBE_ITEMS) } : {}), maxSpendUsd: limitUsd,
-      ...(requestsPerModel ? { requestsPerModel } : {}), ...(cache ? { cache: true } : {}),
+      ...(requestsPerModel ? { requestsPerModel } : {}), ...(cache ? { cache: true } : {}), ...(measure ? { measure: true } : {}),
     }
-    : null, [open, result, sending, selected, finds, capProblem, limitUsd, requestsPerModel, cache]);
+    : null, [open, result, sending, selected, finds, capProblem, limitUsd, requestsPerModel, cache, measure]);
   const plan = useProbeRunPlan(upstream.id, input);
+  const settings = useSettings();
+  /** How many requests go at once: the plan's (fewer when the panel refused more lately), else Settings'. */
+  const atOnce = plan.data?.atOnce ?? testRequestsAtOnceOf(settings.data ?? {});
   // Keep what the server cannot test out of the next plan, so its places go to models it can.
   useEffect(() => {
     const skipped = plan.data?.skipped;
@@ -427,7 +460,7 @@ export function ProbeModal({ upstream, open, onClose, onDone, onNotice, mode = '
   const current = shown && !plan.isFetching && !plan.isPlaceholderData && !plan.isError ? shown : undefined;
   const inFirstRun = (candidate: Item) => !shown || shown.items.some(item => item.group === candidate.group && item.model === candidate.model);
   // Everything ticked is sent, run after run: each model's own count on Automatic, else the count chosen.
-  const sized = selected.map(candidate => withCount(candidate, requestsPerModel));
+  const sized = selected.map(candidate => withMeasure(withCount(candidate, requestsPerModel), measure));
   const requests = sized.reduce((sum, candidate) => sum + candidate.requests, 0);
   const estimate = sized.reduce((sum, candidate) => sum + candidate.estimateUsd, 0);
   const runs = runsGuess(sized, finds.length);
@@ -485,7 +518,7 @@ export function ProbeModal({ upstream, open, onClose, onDone, onNotice, mode = '
       id: sendCount.current,
       items: items.filter(item => !taken.has(pairKey(item.group, item.model))), finds: [...(current.findLater ?? []), ...finds.slice(MAX_PROBE_ITEMS)],
       current: { items: runItems, finds: runFinds }, results: [], total: items.length + finds.length, limitUsd, runs: 1, stopAsked: false, skipped: current.skipped,
-      ...(requestsPerModel ? { requestsPerModel } : {}), ...(cache ? { cache: true as const } : {}), again: [],
+      ...(requestsPerModel ? { requestsPerModel } : {}), ...(cache ? { cache: true as const } : {}), ...(measure ? { measure: true as const } : {}), again: [],
     };
     setSending(state);
     tracked.send(clientToken => changesApi.probe(upstream.id, { ...input, planHash: current.hash, clientToken }));
@@ -566,7 +599,7 @@ export function ProbeModal({ upstream, open, onClose, onDone, onNotice, mode = '
   };
 
   /** How many runs this Send is likely to take in all, the one in flight included. */
-  const runsAbout = sending ? sending.runs + runsGuess(candidates.filter(candidate => sending.items.some(item => item.group === candidate.group && item.model === candidate.model)).map(candidate => withCount(candidate, sending.requestsPerModel)), sending.finds.length) : 0;
+  const runsAbout = sending ? sending.runs + runsGuess(candidates.filter(candidate => sending.items.some(item => item.group === candidate.group && item.model === candidate.model)).map(candidate => withMeasure(withCount(candidate, sending.requestsPerModel), sending.measure)), sending.finds.length) : 0;
   const progress = sending && <div className="pd-banner pd-probe-progress" role="status">
     {finding ? <ScanSearch size={16} /> : <FlaskConical size={16} />}
     <div>
@@ -652,9 +685,10 @@ export function ProbeModal({ upstream, open, onClose, onDone, onNotice, mode = '
             <div><span className="pd-muted">Budget left today</span><strong className="pd-budget">{shown ? budgetText(shown) : '…'}</strong><small className="pd-muted">Panel balance {balance(candidatesQuery.data?.balanceUsd)}</small></div>
             <label><span className="pd-muted">Stop if it would cost over</span><span className="pd-amount"><span className="pd-amount-unit">$</span><input className="field-input" value={cap} disabled={busy} onChange={event => setCap(event.target.value.replace(/[^\d.]/g, ''))} inputMode="decimal" aria-label="Spend limit for this test" /></span><small className="pd-muted">for this whole Send, at most ${MAX_TEST_SPEND_USD}</small></label>
           </div>
+          {!finding && candidates.some(candidate => candidate.measure) && <MeasureSwitch count={selected.filter(candidate => candidate.measure).length} requests={candidates.find(candidate => candidate.measure)?.measure?.requests ?? 0} on={measureOn} onChange={setMeasureOn} disabled={busy} />}
           {!finding && candidates.some(candidate => candidate.cacheable) && <CacheSwitch count={selected.filter(candidate => candidate.cacheable).length} on={findCache} onChange={setFindCache} disabled={busy} />}
           {noneTestable && <p className="pd-hint">None of these models can be tested this way yet.</p>}
-          {runs > 1 && <p className="pd-hint pd-later">One run takes at most {PROBE_RUN_LIMITS.groups} groups and {PROBE_RUN_LIMITS.requests} requests, so Send tests everything ticked in about {runs} runs, one after another. You can stop after any run.</p>}
+          {runs > 1 && <p className="pd-hint pd-later">One run takes at most {PROBE_RUN_LIMITS.groups} groups and {PROBE_RUN_LIMITS.requests} requests, sent up to {atOnce} at a time, so Send tests everything ticked in about {runs} runs, one after another. You can stop after any run.</p>}
           <div className="pd-probe-keys">
             <KeyRound size={15} />
             <span>A temporary key named <code>kr-pt-…</code> (with this test’s id) is created in each group tested, through the {platformLabels[upstream.platform]} panel’s own key settings, with a spending cap. Temporary keys are always deleted afterwards; one that cannot be deleted is listed as left over.</span>

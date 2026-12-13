@@ -4,7 +4,7 @@ import { AlertTriangle, ArrowRight, Info, KeyRound, Pencil, RefreshCw, Search, S
 import type { MarginGroup, MarginRow, OwnAccount, OwnPlatform, ProviderKey } from '@kineticrouter/portal-contract/upstreams';
 import { Badge, Button, Card, EmptyState, ErrorState, LoadingState } from '../../components/Ui';
 import { MarginBadge } from '../components/ProviderUi';
-import { Fact, FactStrip, ProviderGroupName, ReportNotes, SourceLine, Toolbar } from '../components/Layout';
+import { CopyButton, Fact, FactStrip, ProviderGroupName, ReportNotes, SourceLine, Toolbar } from '../components/Layout';
 import { RoutingModal } from '../components/RoutingModal';
 import type { Notify } from '../components/Toast';
 import { ModelRoutingModal } from '../components/ModelRoutingModal';
@@ -18,8 +18,21 @@ import { balance, count, money, multiplier, percent, relative, unknownCostText, 
 import { EffectMargin } from '../components/ChangeSteps';
 import { keyName } from '../lib/paid';
 import { RemoveAccountsModal, pausedAccounts } from '../components/RemoveAccountsModal';
+import { useQueryState } from '../lib/query-state';
 
 const priceSourceLabels = { group: 'Group price', channel: 'Channel price', catalogue: 'Catalogue price' } as const;
+
+/**
+ * The quick filters of My groups (12 Dec 2026): the models to act on, across
+ * every group. The choice is kept in the address.
+ */
+type RowShow = 'all' | 'losing' | 'unknown' | 'cheaper';
+const ROW_SHOWS: ReadonlyArray<{ id: Exclude<RowShow, 'all'>; label: string; title: string; keeps(row: MarginRow): boolean }> = [
+  { id: 'losing', label: 'Losing money', title: 'Models that cost you more than they earn, at today’s prices', keeps: row => row.coverage === 'full' && row.margin.blended !== null && row.margin.blended < 0 },
+  { id: 'unknown', label: 'Cost unknown', title: 'Models whose cost is not known, or known for only some of the providers serving them', keeps: row => row.coverage !== 'full' || !row.cost },
+  { id: 'cheaper', label: 'Cheaper source', title: 'Models another provider group would serve for less than what serves them now', keeps: row => Boolean(row.alternative) },
+];
+const ROW_SHOW_IDS: readonly RowShow[] = ['all', ...ROW_SHOWS.map(entry => entry.id)];
 const needsGroup = (account: OwnAccount) => Boolean(account.match.upstreamId && !account.match.group);
 /** Where an account's provider group comes from, in a few words (the full reason is its hover). */
 const groupSourceLabels: Record<NonNullable<OwnAccount['match']['groupSource']>, string> = {
@@ -78,6 +91,8 @@ export function GroupsSection({ onNotice }: { onNotice: Notify }) {
   const [creditOpen, setCreditOpen] = useState(false);
   const [serving, setServing] = useState<{ group: MarginGroup; row: MarginRow }>();
   const [routing, setRouting] = useState<string>();
+  const [find, setFind] = useState('');
+  const [rowShow, setRowShow] = useQueryState<RowShow>('show', 'all', ROW_SHOW_IDS);
   const ready = Boolean(margins.data && own.data);
   // A link such as …/margins#group-3 lands on that group.
   useEffect(() => { if (ready && hash) document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start' }); }, [ready, hash]);
@@ -88,6 +103,15 @@ export function GroupsSection({ onNotice }: { onNotice: Notify }) {
   const { total } = report;
   const needGroup = platform.accounts.filter(needsGroup);
   const knownRevenue = total.revenue - total.unknownCostRevenue;
+  const term = find.trim().toLowerCase();
+  const filter = ROW_SHOWS.find(entry => entry.id === rowShow);
+  const filtering = Boolean(term) || Boolean(filter);
+  const rowMatches = (row: MarginRow) => (!term || row.model.toLowerCase().includes(term)) && (!filter || filter.keeps(row));
+  const allRows = report.groups.flatMap(group => group.rows);
+  const searched = allRows.filter(row => !term || row.model.toLowerCase().includes(term));
+  const matching = report.groups.map(group => ({ group, rows: group.rows.filter(rowMatches) })).filter(entry => !filtering || entry.rows.length > 0);
+  const matchCount = matching.reduce((sum, entry) => sum + entry.rows.length, 0);
+  const jumpTo = (groupId: string) => document.getElementById(`group-${groupId}`)?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
 
   return <>
     <SectionBar view="margins"><OwnSource platform={platform} onNotice={onNotice} /></SectionBar>
@@ -110,7 +134,28 @@ export function GroupsSection({ onNotice }: { onNotice: Notify }) {
       <Link className="pd-link" to="/admin/providers/accounts">Choose <ArrowRight size={13} /></Link>
     </div>}
 
-    {report.groups.length === 0 ? <EmptyState title="No groups" description="Your Sub2API has no groups yet." /> : report.groups.map(group => <GroupCard key={group.group.id} group={group} blend={report.blend} days={report.days} onRouting={() => setRouting(group.group.id)} onModel={row => setServing({ group, row })} />)}
+    {report.groups.length > 0 && <Card className="pd-toolbar-card pd-groups-bar">
+      <Toolbar end={<>
+        <span className="pd-muted pd-toolbar-note" aria-live="polite">{filtering ? `${matchCount} of ${allRows.length} models` : `${allRows.length} models in ${report.groups.length} group${report.groups.length === 1 ? '' : 's'}`}</span>
+        {report.groups.length > 1 && <select className="compact-select" value="" onChange={event => { if (event.target.value) jumpTo(event.target.value); }} aria-label="Go to a group">
+          <option value="">Go to a group…</option>{report.groups.map(group => <option key={group.group.id} value={group.group.id}>{group.group.name} {multiplier(group.group.multiplier)}</option>)}
+        </select>}
+      </>}>
+        <label className="search-field pd-search"><Search size={15} /><input value={find} onChange={event => setFind(event.target.value)} placeholder="Find a model in every group" aria-label="Find a model" /></label>
+        <div className="pd-chips pd-groups-chips" role="group" aria-label="Show">
+          <button type="button" className={`pd-chip${rowShow === 'all' ? ' active' : ''}`} aria-pressed={rowShow === 'all'} onClick={() => setRowShow('all')}>All <b>{searched.length}</b></button>
+          {ROW_SHOWS.map(entry => {
+            const count = searched.filter(entry.keeps).length;
+            return <button key={entry.id} type="button" className={`pd-chip pd-groups-chip-${entry.id}${rowShow === entry.id ? ' active' : ''}`} aria-pressed={rowShow === entry.id} title={entry.title}
+              disabled={!count && rowShow !== entry.id} onClick={() => setRowShow(rowShow === entry.id ? 'all' : entry.id)}>{entry.label} <b>{count}</b></button>;
+          })}
+        </div>
+      </Toolbar>
+    </Card>}
+
+    {report.groups.length === 0 ? <EmptyState title="No groups" description="Your Sub2API has no groups yet." />
+      : !matching.length ? <Card><EmptyState title="No models match" description="Change the search or the filter." action={<Button variant="secondary" onClick={() => { setFind(''); setRowShow('all'); }}>Show every model</Button>} /></Card>
+      : matching.map(({ group, rows }) => <GroupCard key={group.group.id} group={group} rows={rows} filtering={filtering} blend={report.blend} days={report.days} onRouting={() => setRouting(group.group.id)} onModel={row => setServing({ group, row })} />)}
     <SourceLine>What you earn is from your Sub2API’s prices and your credit price. Your cost is what the providers serving each model really charge after your top-ups: where their logs show it, the average of what your requests paid in the last 4 hours, at the price of the key each upstream account uses when that is known (<Link className="pd-link" to="/admin/providers/accounts">Upstream accounts</Link>).</SourceLine>
 
     <SettingsModal open={creditOpen} focus="credit" onClose={() => setCreditOpen(false)} />
@@ -119,7 +164,8 @@ export function GroupsSection({ onNotice }: { onNotice: Notify }) {
   </>;
 }
 
-function GroupCard({ group, blend, days, onRouting, onModel }: { group: MarginGroup; blend: { input: number; output: number }; days: number; onRouting(): void; onModel(row: MarginRow): void }) {
+/** One of your groups. `rows` are the models the search and filter leave (all of them when not filtering). */
+function GroupCard({ group, rows, filtering, blend, days, onRouting, onModel }: { group: MarginGroup; rows: MarginRow[]; filtering: boolean; blend: { input: number; output: number }; days: number; onRouting(): void; onModel(row: MarginRow): void }) {
   const ownChoices = group.rows.filter(row => row.routingMode === 'model').length;
   const { routing } = group.group;
   const realised = group.realised;
@@ -147,6 +193,7 @@ function GroupCard({ group, blend, days, onRouting, onModel }: { group: MarginGr
       </div>
     </header>
     {group.rows.length === 0 ? <p className="pd-muted pd-pad">This group sells no models yet.</p> : <div className="data-table-wrap"><table className="data-table pd-margin-table">
+      {filtering && <caption className="pd-table-caption">{rows.length} of {group.rows.length} model{group.rows.length === 1 ? '' : 's'} in this group match</caption>}
       <thead><tr>
         <th>Model</th>
         <th className="align-right">Customer pays<small>credits per 1M, in / out</small></th>
@@ -156,7 +203,7 @@ function GroupCard({ group, blend, days, onRouting, onModel }: { group: MarginGr
         <th>Served by<small>click to choose providers</small></th>
         <th>Cheaper source</th>
       </tr></thead>
-      <tbody>{group.rows.map(row => <MarginRowView key={row.model} row={row} routable={supportsModelRouting(group.group.platform)} onEdit={() => onModel(row)} />)}</tbody>
+      <tbody>{rows.map(row => <MarginRowView key={row.model} row={row} routable={supportsModelRouting(group.group.platform)} onEdit={() => onModel(row)} />)}</tbody>
     </table></div>}
   </Card>;
 }
@@ -185,7 +232,7 @@ function MarginRowView({ row, routable, onEdit }: { row: MarginRow; routable: bo
   const parts = ([['in', row.margin.input], ['out', row.margin.output], ['cache', row.margin.cacheRead]] as const).filter(([, value]) => value !== null);
   return <tr>
     <td>
-      <div className="pd-model"><span className={`pd-vendor-dot pd-vendor-${row.vendor}`} /><span className="mono">{row.model}</span></div>
+      <div className="pd-model"><span className={`pd-vendor-dot pd-vendor-${row.vendor}`} /><span className="mono">{row.model}</span><CopyButton text={row.model} /></div>
       <small className="pd-muted pd-block">{priceSourceLabels[row.priceSource]}{perCall ? ', per call' : ''}</small>
     </td>
     <td className="align-right mono">{perCall ? <Pair first={usd(row.credits.perRequest)} /> : <Pair first={usd(row.credits.input)} second={usd(row.credits.output)} />}</td>

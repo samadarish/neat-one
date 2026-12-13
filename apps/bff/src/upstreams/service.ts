@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { CACHE_PROMPT_TOKENS, MAX_REQUESTS_PER_MODEL, NOT_SERVED_DAYS, quickTestRequestsOf, spendLimitsOf, type BilledTokens, type ModelTest, type ModelTestResult, type SyncAllResult, type DailyFind, type ConnectionTest, type DashboardSettings, type Derivation, type GroupModelPrice, type LogPage, type PriceChange, type PriceComponents, type PriceHistory, type ProviderErrorLog, type ProviderKey, type ProbeCandidate, type ProbePlan, type ProbePlanInput, type ProbeResult, type Platform, type SpeedTestPlanInput, type SpendBudget, type TestFormatInput, type TestSpend, type Upstream, type UpstreamDetail, type UpstreamGroup, type UpstreamInput, type UsageLog } from '@kineticrouter/portal-contract/upstreams';
+import { CACHE_PROMPT_TOKENS, MAX_REQUESTS_PER_MODEL, NOT_SERVED_DAYS, quickTestRequestsOf, spendLimitsOf, testRequestsAtOnceOf, type BilledTokens, type ModelTest, type ModelTestResult, type SyncAllResult, type DailyFind, type ConnectionTest, type DashboardSettings, type Derivation, type GroupModelPrice, type LogPage, type PriceChange, type PriceComponents, type PriceHistory, type ProviderErrorLog, type ProviderKey, type ProbeCandidate, type ProbePlan, type ProbePlanInput, type ProbeResult, type Platform, type SpeedTestPlanInput, type SpendBudget, type TestFormatInput, type TestSpend, type Upstream, type UpstreamDetail, type UpstreamGroup, type UpstreamInput, type UsageLog } from '@kineticrouter/portal-contract/upstreams';
 import { assemble, catalogModel, finite, isMarketplace, labelLogs, newApiBalance, providerKeys, QUOTA_PER_UNIT, record as recordOf, TEST_CACHE_NOTE, usdPerUnit, originOf } from '@kineticrouter/upstream-client';
 import { demoSeeds, templateFor } from './fixtures/demo.js';
 import type { DemoPanels } from './fixtures/panels.js';
@@ -21,7 +21,7 @@ import { BrowserRelay } from './relay.js';
 import { isRef, resolveSymbols, type PanelWire, type StepRecord } from './ops.js';
 import { createPanelKeyHandlers, quotaPerUnitOf, type PanelKeyHandlers } from './panel-keys.js';
 import {
-  billedOf, billedTokens, CACHE_PAIR_OUTPUT, CACHE_WRITE_FACTOR, createTestHandlers, marketplaceNotes, measuredSpend, modelTestOf, pingsOf, planModelTest, planProbeRun, planSpeedTest, TestRuns,
+  billedOf, billedTokens, CACHE_PAIR_OUTPUT, CACHE_WRITE_FACTOR, createTestHandlers, marketplaceNotes, measuredSpend, modelTestOf, pingsOf, planModelTest, planProbeRun, planSpeedTest, QUICK_OUTPUT_TOKENS, TestRuns,
   type BuiltTestRun, type ModelTestRunInput, type SentTest, type TestCandidate, type TestHandlers, type TestModel, type TestRun, type TestRunContext, type TestShape,
 } from './probe-live.js';
 import type { TestPlanInputs } from './changes.js';
@@ -887,10 +887,19 @@ export class UpstreamService implements UpstreamContext {
     // Its cache price is not known, and the panel's rows would show what a cache read cost (Sub2API: each part's cost; New API: exact factors).
     const cacheable = (price: GroupModelPrice) => price.billing === 'token' && !price.notServed && price.real?.cacheRead === undefined
       && (record.platform === 'sub2api' || factors) && Boolean(testApi(price).api);
+    // Measure speed and cache: its quick test's requests, for a model priced by tokens that a test can reach.
+    const testPrice = this.testPrices(provider, settings, data);
+    const quickCount = quickTestRequestsOf(settings);
+    const measureOf = (price: GroupModelPrice): ProbeCandidate['measure'] => {
+      if (price.billing !== 'token' || price.notServed || !testApi(price).api) return undefined;
+      const shapes = quickShapesOf(testPrice(price), quickCount);
+      return shapes ? { requests: shapes.length, estimateUsd: Number(shapes.reduce((sum, shape) => sum + shape.estimateUsd, 0).toPrecision(3)) } : undefined;
+    };
     const offer = (price: GroupModelPrice, reason: ProbeCandidate['reason'], requests: number) => {
       if (offered.has(pairKey(price))) return;
       offered.add(pairKey(price));
-      candidates.push({ group: price.group, model: price.model, reason, requests, estimateUsd: Number(estimate(price, requests).toPrecision(3)), ...skipOf(price), ...(cacheable(price) ? { cacheable: true as const } : {}) });
+      const measure = measureOf(price);
+      candidates.push({ group: price.group, model: price.model, reason, requests, estimateUsd: Number(estimate(price, requests).toPrecision(3)), ...skipOf(price), ...(cacheable(price) ? { cacheable: true as const } : {}), ...(measure ? { measure } : {}) });
     };
     for (const price of data.prices.filter(item => item.source === 'missing' || (item.charged && !item.real))) {
       offer(price, 'missing', autoTestRequests(price, record.platform, factors));
@@ -1067,9 +1076,11 @@ export class UpstreamService implements UpstreamContext {
       const sized = TEST_SHAPES.map(shape => ({ inputTokens: shape[0], outputTokens: shape[1], estimateUsd: price ? shapeCost(price, shape) : candidate.estimateUsd / Math.max(1, candidate.requests) }));
       // Its cache pair (one write, one read of the same long prompt), where a test can find its cache price.
       const cacheShapes: TestShape[] | undefined = candidate.cacheable && price ? cachePairOf(prices(price)) : undefined;
+      // Measure speed and cache: its quick test's requests (the list offers them as `measure`).
+      const quickShapes: TestShape[] | undefined = candidate.measure && price ? quickShapesOf(prices(price), quickTestRequestsOf(settings)) : undefined;
       return {
         ...candidate, ...(candidate.notServed ? { api: null, why: candidate.skip } : testApi({ group: candidate.group, model: candidate.model, billing: price?.billing ?? 'token' })),
-        shapes: sized.slice(0, candidate.requests), allShapes: sized, ...(cacheShapes ? { cacheShapes } : {}),
+        shapes: sized.slice(0, candidate.requests), allShapes: sized, ...(cacheShapes ? { cacheShapes } : {}), ...(quickShapes ? { quickShapes } : {}),
       };
     });
     const models: TestModel[] = data.prices.map(price => {
@@ -1087,7 +1098,7 @@ export class UpstreamService implements UpstreamContext {
       upstream: { id: record.id, name: record.name, platform: record.platform, apiAddresses: [preferred, ...urls.filter(url => url !== preferred)], marketplace: isMarketplace(data.logs) },
       candidates, models, findable: plan.findable ?? [], budget: await this.spendBudget(id, now), now,
       blocked: !snapshot ? 'Sync this provider before testing.' : failing ? 'The last sync could not sign in. Fix the sign-in before sending test requests.' : null,
-      balanceUsd: plan.balanceUsd, quickRequests: quickTestRequestsOf(settings),
+      balanceUsd: plan.balanceUsd, quickRequests: quickTestRequestsOf(settings), atOnce: atOnceFor(settings, record, now),
     };
   }
 
@@ -1159,6 +1170,8 @@ export class UpstreamService implements UpstreamContext {
       if (notServed.length || record.notServed) record.notServed = notServed;
       // Models the panel named for a group (found-models.ts): the newest answer per group is kept.
       if (run.found.size) record.foundModels = mergeFound(record.foundModels, run.found, at);
+      // The panel refused requests for too many at once: its next tests start at the number it took (atOnceFor).
+      if (run.gate?.narrowed) record.testAtOnce = { value: run.gate.limit, at: new Date(this.clock()).toISOString() };
       if (!current) return;
       // `testedAt` tells every BFF that the provider's prices are to be worked out again.
       await this.store.saveSnapshot(run.upstreamId, { ...current, sync: { ...current.sync, ...(balanceRaw === null ? {} : { balanceRaw }) }, testedAt: at });
@@ -1187,6 +1200,7 @@ export class UpstreamService implements UpstreamContext {
 
   /** A price test's reply, worked out as before Stage 3 from the stored rows (the provider's prices assembled again). */
   private async probeResult(run: TestRun, changeId: string, spend: TestSpend, leftover: Array<{ name: string; keyId: string | null }>, stopped: string | null): Promise<ProbeResult> {
+    await this.keepMeasured(run, changeId);
     const settings = await this.store.readSettings();
     const provider = await this.load(run.upstreamId);
     const prices = this.assembled(provider, settings).prices;
@@ -1244,6 +1258,27 @@ export class UpstreamService implements UpstreamContext {
     };
   }
 
+  /**
+   * Measure speed and cache (a price test's `quick` requests): each model's
+   * figures from those requests alone (probe-live.ts modelTestOf), kept as its
+   * newest quick test, which the price table shows. A model none of whose
+   * requests was answered keeps the one it had.
+   */
+  private async keepMeasured(run: TestRun, changeId: string): Promise<void> {
+    const sent = [...run.keys.values()].flatMap(key => key.sent);
+    const at = new Date(this.clock()).toISOString();
+    const measured = run.items.flatMap(item => {
+      if (!sent.some(request => request.quick && request.group === item.group && request.model === item.model)) return [];
+      const test = modelTestOf({ keys: run.keys, rows: run.rows, items: [item] }, changeId, at, undefined, request => request.quick === true);
+      return test && test.answered > 0 ? [test] : [];
+    });
+    if (!measured.length) return;
+    const fresh = new Set(measured.map(test => `${test.group}\u0000${test.model}`));
+    await this.edit(run.upstreamId, record => {
+      record.modelTests = [...measured, ...(record.modelTests ?? []).filter(entry => !fresh.has(`${entry.group}\u0000${entry.model}`))].slice(0, MODEL_TESTS_KEPT);
+    });
+  }
+
   /** A speed test's reply: each address timed to its first byte (latency.ts statuses), kept as the provider's route tests. */
   private async speedResult(run: TestRun, changeId: string, spend: TestSpend, leftover: Array<{ name: string; keyId: string | null }>, stopped: string | null): Promise<SpeedTestResult> {
     const pings = pingsOf(run);
@@ -1288,7 +1323,8 @@ const perMillionText = (usd: number) => `$${usd >= 1 ? usd.toFixed(2) : usd >= 0
  * read the prompt from its cache at all (the reply's usage, else its log row).
  */
 function cacheNote(mine: SentTest[], rows: UsageLog[], real: PriceComponents | null): string | undefined {
-  const pair = mine.filter(request => request.cached);
+  // The cache pair only: speed and cache requests share a prompt of their own.
+  const pair = mine.filter(request => request.cached && !request.quick);
   if (!pair.length) return undefined;
   if (real?.cacheRead !== undefined) {
     return `Cache read ${perMillionText(real.cacheRead)}${real.cacheWrite !== undefined ? `, cache write ${perMillionText(real.cacheWrite)}` : ''} per 1M tokens`;
@@ -1302,6 +1338,16 @@ function cacheNote(mine: SentTest[], rows: UsageLog[], real: PriceComponents | n
 
 /** Quick tests kept per provider: the newest of each group and model, this many in all. */
 const MODEL_TESTS_KEPT = 300;
+
+/** How long a panel's own limit on test requests at once (UpstreamRecord.testAtOnce) is kept before Settings' number is tried again. */
+export const TEST_LIMIT_KEPT_MS = 24 * 60 * 60_000;
+
+/** How many test requests at once for a provider: Settings' number, or fewer when the panel refused more within TEST_LIMIT_KEPT_MS. */
+export function atOnceFor(settings: Parameters<typeof testRequestsAtOnceOf>[0], record: Pick<UpstreamRecord, 'testAtOnce'>, now: number): number {
+  const chosen = testRequestsAtOnceOf(settings);
+  const learned = record.testAtOnce;
+  return learned && now - Date.parse(learned.at) < TEST_LIMIT_KEPT_MS ? Math.max(1, Math.min(chosen, learned.value)) : chosen;
+}
 
 /**
  * Why a test run stopped before all its requests went out: the first step
@@ -1380,6 +1426,24 @@ function cachePairOf(perMillion: PriceComponents): TestShape[] {
     { inputTokens: CACHE_PROMPT_TOKENS, outputTokens: CACHE_PAIR_OUTPUT, estimateUsd: cost(Math.max(write, input)), cached: true },
     { inputTokens: CACHE_PROMPT_TOKENS, outputTokens: CACHE_PAIR_OUTPUT, estimateUsd: cost(input), cached: true },
   ];
+}
+
+/**
+ * A model's quick-test requests in a price test (Measure speed and cache):
+ * `count` of one long prompt asking for QUICK_OUTPUT_TOKENS back, the first
+ * writing the cache. Estimated as ceilings: the first at the cache-write
+ * price, each other at the full input price (a read that misses costs that).
+ * None for a model charged per call.
+ */
+export function quickShapesOf(perMillion: PriceComponents, count: number): TestShape[] | undefined {
+  if (perMillion.perRequest !== undefined || count < 1) return undefined;
+  const input = perMillion.input ?? 0, output = perMillion.output ?? 0;
+  const write = perMillion.cacheWrite ?? input * CACHE_WRITE_FACTOR;
+  return Array.from({ length: count }, (_, index) => ({
+    inputTokens: CACHE_PROMPT_TOKENS, outputTokens: QUICK_OUTPUT_TOKENS,
+    estimateUsd: (CACHE_PROMPT_TOKENS * (index === 0 ? Math.max(write, input) : input) + QUICK_OUTPUT_TOKENS * output) / 1e6,
+    cached: true as const, quick: true as const,
+  }));
 }
 
 /** Whether a provider's logs show how each request was priced: New API's exact pricing factors, or Sub2API's cost of each part. */

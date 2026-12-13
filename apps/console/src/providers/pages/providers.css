@@ -1016,3 +1016,41 @@ td > .pd-runway { display: block; margin-top: 2px; }
 }
 .pd-progress-line { display: grid; gap: 5px; padding: 10px 2px 2px; color: var(--muted-foreground); font-size: 12px; }
 .pd-routes-head .pd-progress-line { grid-column: 1 / -1; flex-basis: 100%; }
+
+/* ---------------------------------------------------------------- Small things that make it easier (12 Dec 2026) */
+
+/* A provider page: back to the list as it was left, and the previous and next provider in it. */
+.pd-detail-nav { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.pd-detail-nav .pd-back { margin-bottom: 0; }
+.pd-stepper { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.pd-stepper-arrow { display: grid; place-items: center; width: 26px; height: 26px; border: 1px solid var(--border); border-radius: 7px; color: var(--muted-foreground); }
+a.pd-stepper-arrow:hover { border-color: var(--primary); color: var(--primary); }
+.pd-stepper-arrow[aria-disabled="true"] { opacity: .4; }
+
+/* Copy a model name: shown on the row being pointed at, or with focus. */
+.pd-copy { display: inline-grid; place-items: center; flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--muted-foreground); opacity: 0; transition: opacity .12s ease; cursor: pointer; }
+tr:hover .pd-copy, .pd-copy:focus-visible, .pd-copy.copied { opacity: 1; }
+.pd-copy:hover { background: var(--muted); color: var(--foreground); }
+.pd-copy.copied { color: var(--success); }
+@media (hover: none) { .pd-copy { opacity: .6; } }
+
+/* Needs attention: hide an item for a week, and the ones hidden. */
+.pd-attn-item { grid-template-columns: auto minmax(0, 1fr) auto; }
+.pd-attn-actions { display: inline-flex; align-items: center; gap: 8px; margin-top: 1px; }
+.pd-attn-hide { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted-foreground); opacity: .55; cursor: pointer; }
+.pd-attn-item:hover .pd-attn-hide, .pd-attn-hide:focus-visible { opacity: 1; }
+.pd-attn-hide:hover { background: var(--muted); color: var(--foreground); }
+.pd-attn-muted { opacity: .7; }
+.pd-attn-hidden { padding: 10px 18px 12px; border-top: 1px solid var(--border); }
+.pd-attn-hidden > .pd-link { color: var(--muted-foreground); }
+.pd-attn-hidden > .pd-link:hover { color: var(--foreground); }
+.pd-attn-hidden .pd-attn-list { margin-top: 6px; }
+.pd-attn-hidden .pd-attn-item { padding-left: 0; padding-right: 0; }
+.pd-mini-more td { padding-top: 8px; padding-bottom: 10px; }
+
+/* My groups: the finder above the groups. */
+.pd-groups-bar .pd-chips { padding: 0; border-bottom: 0; }
+.pd-table-caption { caption-side: top; padding: 8px 18px 0; color: var(--muted-foreground); font-size: 12px; text-align: left; }
+
+/* The change log, 50 at a time. */
+.pd-more { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 12px 18px; border-top: 1px solid var(--border); font-size: 12px; }

@@ -468,11 +468,12 @@ export function useModelTestPlan(id: string, input: ModelTestPlanInput | null) {
 /**
  * Every request that changes something or spends a balance, in Stage 3's
  * shape: the preview's hash and the click's client token. Apply, retry, undo
- * and check wait up to 150 s, tests 240 s; past that the console follows the
+ * and check wait up to 150 s, tests 300 s (a run of many models takes up to
+ * about 4 minutes, 13 Dec 2026); past that the console follows the
  * change by its client token (lib/changes.ts).
  */
 export const CHANGE_WAIT_MS = 150_000;
-export const TEST_WAIT_MS = 240_000;
+export const TEST_WAIT_MS = 300_000;
 export const changesApi = {
   apply: (input: ApplyChangeInput) => portalApi<AppliedChange>(`${base}/own/apply`, { method: 'POST', ...jsonBody(input) }, CHANGE_WAIT_MS),
   retryPlan: (id: string, signal?: AbortSignal) => portalApi<ChangePlan>(`${base}/own/log/${encodeURIComponent(id)}/retry/plan`, { method: 'POST', signal }),

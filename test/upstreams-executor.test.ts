@@ -426,6 +426,43 @@ describe('the executor', () => {
     expect([...latestSteps(timed, 'apply').values()].filter(step => step.state === 'failed')).toEqual([]);
   });
 
+  it('runs on past a step marked together (a group’s requests) to make the next key and send its requests, and waits for it before the log read (13 Dec 2026)', async () => {
+    const f = world();
+    const together = twoKeyTestOps().map(op => op.kind === 'provider.sendTests' ? { ...op, together: true as const } : op);
+    f.faults.set('1', 'hang');
+    const running = f.run('price_test', together);
+    // The first group's requests are still in flight; the second key is made and its requests sent meanwhile.
+    await vi_waitFor(() => f.sent.some(item => item.position === 3));
+    expect(f.sent.map(item => item.position)).toEqual([0, 1, 2, 3]);
+    // The log read waits for them.
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(f.sent.some(item => item.position === 4)).toBe(false);
+    f.hangs[0]!();
+    const change = await running;
+    expect(f.sent.map(item => item.position)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    expect([...latestSteps(change, 'apply').values()].map(step => step.state)).toEqual(['done', 'done', 'done', 'done', 'done', 'done', 'done']);
+    expect(change.state).toBe('final');
+  });
+
+  it('starts no other step once a step marked together failed, and still reads the logs and deletes the keys (13 Dec 2026)', async () => {
+    const f = world();
+    const together = twoKeyTestOps().map(op => op.kind === 'provider.sendTests' ? { ...op, together: true as const } : op);
+    // The first group's sending fails while the second key is being made.
+    f.faults.set('1', 'refuse');
+    f.faults.set('2', 'hang');
+    const running = f.run('price_test', together);
+    await vi_waitFor(() => f.hangs.length === 1);
+    // The refusal is recorded meanwhile.
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const [during] = await f.store.listChanges();
+    expect(latestSteps(during!, 'apply').get(1)?.state).toBe('failed');
+    f.hangs[0]!();
+    const change = await running;
+    // The second group's requests are never sent; the clean-up still runs.
+    expect(f.sent.map(item => item.position)).toEqual([0, 1, 2, 4, 5, 6]);
+    expect([...latestSteps(change, 'apply').values()].map(step => step.state)).toEqual(['done', 'failed', 'done', 'planned', 'done', 'done', 'done']);
+  });
+
   it('drains: the step in flight is recorded unknown without its read-back, `always` steps are skipped and their keys left over', async () => {
     const f = world();
     f.faults.set('1', 'hang');

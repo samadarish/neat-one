@@ -783,6 +783,13 @@ export type ProbeCandidate = {
    * New API with its factors): a total alone cannot separate a cache price.
    */
   cacheable?: true;
+  /**
+   * "Measure speed and cache" (Test prices; the owner's ask, 13 Dec 2026):
+   * what measuring it adds, the same requests as its quick test (the Test
+   * button): how many, and their rough real cost in USD. Left out for a model
+   * charged per call or one that cannot be tested this way.
+   */
+  measure?: { requests: number; estimateUsd: number };
 };
 
 /**
@@ -844,8 +851,25 @@ export const MAX_TEST_SPEND_USD = 5;
  */
 export const panelName = (max: number, blank = 'Required') => z.string().max(max).refine(value => value.trim().length > 0, blank);
 
-/** What one run of price tests covers at most: provider groups, test requests, and seconds after the first request. */
-export const PROBE_RUN_LIMITS = { groups: 3, requests: 12, seconds: 60 } as const;
+/**
+ * What one run of price tests covers at most: provider groups, test requests,
+ * and about how many seconds its requests take, sent the Settings' number at
+ * a time over all its groups. Raised for testing many models at once (13 Dec
+ * 2026, the owner's ask: from 3 groups, 40 requests and 60 s; 12 requests
+ * one at a time before that).
+ */
+export const PROBE_RUN_LIMITS = { groups: 6, requests: 160, seconds: 150 } as const;
+/**
+ * How many of a run's test requests are in flight at once by default, over
+ * all its provider groups (price tests and quick tests; 13 Dec 2026), and the
+ * most Settings allow (`testRequestsAtOnce`). Each group's first request goes
+ * alone, then each model's first, then the rest; the first of a shared prompt
+ * (a cache pair, a model's speed and cache requests) before those that read
+ * it. A panel that refuses requests for too many at once gets fewer at once,
+ * and that number is kept for its next runs for a day.
+ */
+export const PARALLEL_TEST_REQUESTS = 8;
+export const MAX_PARALLEL_TEST_REQUESTS = 16;
 /**
  * The most requests a price test sends one model ("Requests per model" in
  * Test prices; the owner's ask, 9 Dec 2026). Left out, each model gets what
@@ -869,6 +893,12 @@ export const probePlanInputSchema = z.object({
   items: probeItemsSchema, find: probeFindSchema.optional(), maxSpendUsd: testSpendSchema,
   /** Also find cache prices: two more requests for each model whose cache price a test can find (ProbeCandidate `cacheable`). */
   cache: z.boolean().optional(),
+  /**
+   * Measure speed and cache: each model also gets its quick test's requests
+   * (ProbeCandidate `measure`), whose figures fill the price table's Latency,
+   * TTFT, Cache and Speed as the Test button's do.
+   */
+  measure: z.boolean().optional(),
   requestsPerModel: z.number().int().min(1).max(MAX_REQUESTS_PER_MODEL, `At most ${MAX_REQUESTS_PER_MODEL} requests per model`).optional(),
 });
 export type ProbePlanInput = z.infer<typeof probePlanInputSchema>;
@@ -899,6 +929,8 @@ export type ProbeRunPlan = {
   estimateUsd: number;
   /** About how long the run takes, for the dialog ("about N s"). */
   aboutSeconds: number;
+  /** How many of its requests are in flight at once at most: Settings, or fewer when the panel refused more lately. */
+  atOnce?: number;
   /**
    * What the run may spend: the limit, capped by what is left of today's
    * budgets. It is held while the run is sent (so nothing else can use it
@@ -1410,6 +1442,8 @@ export type DashboardSettings = {
   spend?: SpendLimits;
   /** How many requests a quick test sends (Settings). Left out: DEFAULT_QUICK_TEST_REQUESTS; read it with `quickTestRequestsOf`. */
   quickTestRequests?: number;
+  /** How many test requests are in flight at once (Settings). Left out: PARALLEL_TEST_REQUESTS; read it with `testRequestsAtOnceOf`. */
+  testRequestsAtOnce?: number;
 };
 
 /**
@@ -1421,6 +1455,8 @@ export const DEFAULT_QUICK_TEST_REQUESTS = 3;
 export const MAX_QUICK_TEST_REQUESTS = 10;
 /** The number of requests a quick test sends: the saved one, else the default. */
 export const quickTestRequestsOf = (settings: Pick<DashboardSettings, 'quickTestRequests'>): number => settings.quickTestRequests ?? DEFAULT_QUICK_TEST_REQUESTS;
+/** How many test requests are in flight at once: the saved number, else the default. */
+export const testRequestsAtOnceOf = (settings: Pick<DashboardSettings, 'testRequestsAtOnce'>): number => settings.testRequestsAtOnce ?? PARALLEL_TEST_REQUESTS;
 /**
  * The prompt a cache test sends, in tokens: above the largest minimum a
  * cache needs (4,096 tokens for some Claude models; 1,024 for OpenAI's; 512
@@ -2226,6 +2262,8 @@ export const settingsInputSchema = z.object({
   }).refine(value => value.perTestUsd <= value.perProviderDayUsd && value.perProviderDayUsd <= value.globalDayUsd, 'A test cannot be above the daily budget per provider, nor that above the daily budget in all').optional(),
   /** Requests per quick test. Left out: the settings route keeps the saved number. */
   quickTestRequests: z.number().int().min(1, 'A quick test sends at least 1 request').max(MAX_QUICK_TEST_REQUESTS, `A quick test sends at most ${MAX_QUICK_TEST_REQUESTS} requests`).optional(),
+  /** Test requests in flight at once. Left out: the settings route keeps the saved number. */
+  testRequestsAtOnce: z.number().int().min(1, 'Tests send at least 1 request at a time').max(MAX_PARALLEL_TEST_REQUESTS, `Tests send at most ${MAX_PARALLEL_TEST_REQUESTS} requests at a time`).optional(),
 });
 
 export const routingInputSchema = z.object({

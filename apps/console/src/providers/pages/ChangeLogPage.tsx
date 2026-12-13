@@ -49,6 +49,9 @@ const unfinished = (change: AppliedChange) => ['failed', 'stopped', 'unknown', '
  * Clean up a leftover key). `?provider=` keeps one provider's changes;
  * `?change=` opens one.
  */
+/** How many changes the log shows at first, and how many more each press adds (12 Dec 2026: hundreds of price tests made it slow to open). */
+export const LOG_PAGE = 50;
+
 export function ChangeLogSection({ onNotice }: { onNotice: Notify }) {
   const log = useChangeLog();
   const upstreams = useUpstreams();
@@ -60,6 +63,7 @@ export function ChangeLogSection({ onNotice }: { onNotice: Notify }) {
   const [focus] = useQueryState('change', '');
   const [open, setOpen] = useState<Set<string>>(() => new Set(focus ? [focus] : []));
   const [followUp, setFollowUp] = useState<FollowUp>();
+  const [limit, setLimit] = useState(LOG_PAGE);
   const all = useMemo(() => log.data ?? [], [log.data]);
   const loaded = Boolean(log.data);
   // A link to one change (Needs attention, "Undo … first") opens it and brings it into view.
@@ -73,6 +77,11 @@ export function ChangeLogSection({ onNotice }: { onNotice: Notify }) {
     return all.filter(change => (kind === 'all' || change.kind === kind) && (!only || actionsOf(change).undo) && (!provider || change.upstreamIds.includes(provider))
       && (!term || `${change.title} ${change.detail} ${change.steps.map(step => `${step.where} ${step.text}`).join(' ')}`.toLowerCase().includes(term)));
   }, [all, search, kind, only, provider]);
+  // A new search or filter starts from the newest again.
+  useEffect(() => { setLimit(LOG_PAGE); }, [search, kind, only, provider]);
+  // A change linked to (?change=) is always shown, however far down it is.
+  const focusAt = focus ? rows.findIndex(change => change.id === focus) : -1;
+  const shownRows = rows.slice(0, Math.max(limit, focusAt + 1));
   if (log.isLoading) return <><SectionBar view="log" /><LoadingState shape="table" /></>;
   if (log.isError) return <><SectionBar view="log" /><ErrorState error={log.error} retry={() => void log.refetch()} /></>;
   const undoable = all.filter(change => actionsOf(change).undo).length;
@@ -112,7 +121,7 @@ export function ChangeLogSection({ onNotice }: { onNotice: Notify }) {
       : !rows.length ? <EmptyState title="No changes match" description="Change the search or the filters." />
       : <div className="data-table-wrap"><table className="data-table pd-log-table">
         <thead><tr><th aria-label="Show the requests" /><th>When</th><th>Change</th><th>Where</th><th className="align-right">Requests</th><th>State</th><th className="align-right">Next step</th></tr></thead>
-        <tbody>{rows.map(change => {
+        <tbody>{shownRows.map(change => {
           const expanded = open.has(change.id);
           return <Fragment key={change.id}>
             <tr id={`change-${change.id}`} className={`pd-clickable${change.state === 'undone' || change.state === 'failed' ? ' pd-log-undone' : ''}${change.id === focus ? ' pd-log-focus' : ''}`} onClick={() => toggle(change.id)} aria-expanded={expanded}>
@@ -138,6 +147,10 @@ export function ChangeLogSection({ onNotice }: { onNotice: Notify }) {
           </Fragment>;
         })}</tbody>
       </table></div>}
+      {shownRows.length < rows.length && <div className="pd-more">
+        <span className="pd-muted">Showing the newest {shownRows.length} of {rows.length}</span>
+        <Button variant="secondary" className="pd-button-sm" onClick={() => setLimit(shownRows.length + LOG_PAGE)}>Show {Math.min(LOG_PAGE, rows.length - shownRows.length)} more</Button>
+      </div>}
     </Card>
     <SourceLine>Each request is sent in this order and recorded. Only changes made from this dashboard are listed. Reading prices, balances and logs changes nothing, so syncs are not here. {live ? writesOff ?? '' : 'In this demo no request is sent; the real dashboard sends each one and keeps this log in its database.'}</SourceLine>
     <FollowUpModal followUp={followUp} onClose={() => setFollowUp(undefined)} onNotice={onNotice} />

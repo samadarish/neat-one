@@ -11,7 +11,7 @@ import { IDEMPOTENCY_TTL_MS, activeRun, latestSteps, type Executor, type RunWire
 import { AllowList, isRef, newChangeId, newRunId, notNeededWhy, opShape, planHash, resolveRef, resolveSymbols, shownName, trialNamesOf, trialWhat, type Keeper, type Op, type StepRecord, type TrialRefusal } from './ops.js';
 import { buildPlan, foreignRoutingRefs, inverseOps, modelsRemovedHere, servingAfter, tunedSince, type BuiltPlan } from './plan.js';
 import type { ChangeWorld, OwnService } from './own.js';
-import { FIND_KEY_USD, TEST_WINDOW_MS, type BuiltTestRun, type ModelTestRunInput, type TestRunContext } from './probe-live.js';
+import { FIND_KEY_USD, testWindowOf, type BuiltTestRun, type ModelTestRunInput, type TestRunContext } from './probe-live.js';
 
 /** What a test plan is built from: a price test, a model speed test, or a quick test of one model. */
 export type TestPlanInputs = ProbePlanInput | SpeedTestPlanInput | ModelTestRunInput;
@@ -952,7 +952,7 @@ export function createChangeService(options: ChangeServiceOptions): ChangeServic
             record = await create(record);
             await hooks.begin?.({ kind, upstreamId, changeId: record.id, built, capUsd: reservation.capUsd });
             const finished = await executor.run({
-              change: record, runId, run: 'apply', attempt: 1, steps: built.ops.map((op, position) => ({ position, op })), allow: allow(), lease, capUsd: reservation.capUsd, windowMs: TEST_WINDOW_MS,
+              change: record, runId, run: 'apply', attempt: 1, steps: built.ops.map((op, position) => ({ position, op })), allow: allow(), lease, capUsd: reservation.capUsd, windowMs: testWindowOf(built),
               ...(hooks.timeUp ? { stopWhen: (at: number) => hooks.timeUp!(record.id, at) } : {}),
             }, scope.wires()) as Kept;
             const { spend, pending, result } = await hooks.finish({ kind, upstreamId, change: finished, built, capUsd: reservation.capUsd });

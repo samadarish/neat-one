@@ -8,6 +8,7 @@ import type {
   AppliedChange, ChangeEffect, ChangePlan, ChangeStep, DashboardSettings, MarginGroup, MarginReport, MarginRow, ModelTest, ModelTestResult, OwnPlatform, ProbePlan,
   ProbeResult, ProbeRunPlan, Realised, RouteTestResult, UndoPlan, Upstream, UpstreamDetail, UpstreamsMeta,
 } from '@kineticrouter/portal-contract/upstreams';
+import { PARALLEL_TEST_REQUESTS } from '@kineticrouter/portal-contract/upstreams';
 import { PortalApiError, portalApi } from '../lib/api';
 import { ProvidersLayout } from './pages/ProvidersLayout';
 import { ProvidersPage } from './pages/ProvidersPage';
@@ -20,9 +21,11 @@ import { PlanPreview, StepsFold, stepsNeedALook, stepsOutcomeText } from './comp
 import { Toast } from './components/Toast';
 import { elapsedText, progressOf } from './components/SendProgress';
 import { openHref } from './components/Layout';
+import { LOG_PAGE } from './pages/ChangeLogPage';
 import { UndoModal } from './components/UndoModal';
 import { changeLogItems } from './lib/attention';
 import { changeTiming, outcomeText } from './lib/changes';
+import { TEST_WAIT_MS } from './lib/upstreams';
 import { demoMeta, sampleUpstream } from './test-fixtures';
 
 /**
@@ -530,6 +533,179 @@ describe('the address switch', () => {
   });
 });
 
+describe('small things that make it easier (12 Dec 2026)', () => {
+  beforeEach(() => { vi.mocked(portalApi).mockReset(); window.localStorage.clear(); });
+  afterEach(() => { window.localStorage.clear(); });
+  const compareView = { generatedAt: now, blend: { input: 3, output: 1 }, usdPerCny: 7.2, sellingGroup: null, rows: [], unmatched: [], unmatchedTotal: 0, charged: [], marketplaces: [], filter: { model: null, upstreamId: null, shown: 5 } };
+  const overviewApi = (extra: Record<string, Answer> = {}) => api(liveOn, { '/admin/upstreams/compare': compareView, '/admin/upstreams/changes': [], ...extra });
+  const press = async (key: string, target: EventTarget = document.body) => { await act(async () => { target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })); }); await flush(); };
+  /** Opens another page as a new visit (the router keeps its first address otherwise); the browser's storage and the query cache stay. */
+  const visit = async (path: string) => { await act(async () => root.unmount()); root = createRoot(host); await page(path); };
+
+  it('goes back to the Providers list as it was left, and steps to the previous and next provider in it, on the same tab', async () => {
+    vi.mocked(portalApi).mockImplementation(api(liveOn, { [`/admin/upstreams/${beta.id}`]: { ...detail, upstream: beta } }));
+    await page('/admin/providers/list?sort=name&view=table');
+    await visit(`/admin/providers/${id}?tab=routes`);
+    expect(host.querySelector('.pd-back')?.getAttribute('href')).toBe('/admin/providers/list?sort=name&view=table');
+    const stepper = host.querySelector<HTMLElement>('.pd-stepper');
+    expect(stepper?.textContent).toContain('1 of 2');
+    expect(stepper?.querySelector('a[aria-label="Next provider"]')?.getAttribute('href')).toBe(`/admin/providers/${beta.id}?tab=routes`);
+    expect(stepper?.querySelector('a[aria-label="Previous provider"]')).toBeNull();
+    // ] steps to the next one; not while typing.
+    const field = document.createElement('input'); host.append(field);
+    await press(']', field);
+    expect(host.querySelector('.pd-detail-header h1')?.textContent).toBe('Alpha Relay');
+    await press(']');
+    expect(host.querySelector('.pd-detail-header h1')?.textContent).toBe('Beta Cloud');
+    expect(host.querySelector('.pd-stepper')?.textContent).toContain('2 of 2');
+  });
+
+  it('shows no arrows for a provider that is not in the list last shown', async () => {
+    vi.mocked(portalApi).mockImplementation(api(liveOn));
+    await page(`/admin/providers/${id}`);
+    expect(host.querySelector('.pd-stepper')).toBeNull();
+    expect(host.querySelector('.pd-back')?.getAttribute('href')).toBe('/admin/providers/list');
+  });
+
+  it('names the browser tab after the provider or the view', async () => {
+    vi.mocked(portalApi).mockImplementation(api(liveOn));
+    await page(`/admin/providers/${id}`);
+    expect(document.title).toContain('Alpha Relay · Providers');
+    await visit('/admin/providers/log');
+    expect(document.title).toContain('Change log · Providers');
+  });
+
+  it('puts providers that need you first when asked', async () => {
+    const failing: Upstream = { ...beta, lastSync: { ...beta.lastSync, status: 'error', message: 'Sign-in refused' } };
+    vi.mocked(portalApi).mockImplementation(api(liveOn, { '/admin/upstreams': [upstream, failing] }));
+    await page('/admin/providers/list?sort=attention');
+    expect([...host.querySelectorAll('.pd-pcard-open')].map(link => link.textContent)).toEqual(['Beta Cloud', 'Alpha Relay']);
+  });
+
+  it('goes to the page’s search with /, but not while typing', async () => {
+    vi.mocked(portalApi).mockImplementation(api(liveOn));
+    await page('/admin/providers/log');
+    const search = host.querySelector<HTMLInputElement>('.pd-search input')!;
+    await press('/');
+    expect(document.activeElement).toBe(search);
+    search.blur();
+    const field = document.createElement('input'); host.append(field); field.focus();
+    await press('/', field);
+    expect(document.activeElement).toBe(field);
+  });
+
+  it('keeps the layout and the prices shown of Groups & prices in the address', async () => {
+    vi.mocked(portalApi).mockImplementation(api(liveOn));
+    await page(`/admin/providers/${id}?layout=models&prices=listed`);
+    expect(host.querySelector('.pd-by-model')).not.toBeNull();
+    expect(host.querySelector('[aria-label="Prices shown"] button[aria-pressed="true"], [aria-label="Prices shown"] [aria-checked="true"]')?.textContent).toContain('Listed');
+  });
+
+  it('marks the dashboard’s own test requests in the usage logs', async () => {
+    const log = { id: 'l1', at: now, upstreamId: id, group: 'default', model: 'claude-sonnet-5-5', inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, chargedQuotaUsd: 0.001, multiplier: 1 };
+    vi.mocked(portalApi).mockImplementation(api(liveOn, { [`/admin/upstreams/${id}/logs`]: { items: [{ ...log, test: true }, { ...log, id: 'l2' }], total: 2 } }));
+    await page(`/admin/providers/${id}?tab=logs`);
+    const rows = [...host.querySelectorAll('.pd-stack .data-table tbody tr')];
+    expect(rows.map(item => item.querySelector('td')?.textContent?.includes('Test'))).toEqual([true, false]);
+  });
+
+  it('finds the models to act on in My groups, and copies a model name without opening its row', async () => {
+    const losing: MarginRow = { ...row, model: 'claude-opus-5-5', cost: { input: 1, output: 5 }, coverage: 'full', margin: { input: -10, output: -10, cacheRead: null, cacheWrite: null, blended: -10 }, costBlended: 2, routingMode: 'auto', routingRule: null };
+    const cheaper: MarginRow = { ...row, model: 'claude-haiku-5-5', cost: { input: 0.1, output: 0.5 }, coverage: 'full', margin: { input: 50, output: 50, cacheRead: null, cacheWrite: null, blended: 50 }, costBlended: 0.2, routingMode: 'auto', routingRule: null,
+      alternative: { upstreamId: beta.id, upstreamName: 'Beta Cloud', group: 'vip', realBlended: 0.1, marginPct: 80 } };
+    const groups = [{ ...claude, rows: [row, losing, cheaper] }, { ...codex, rows: [{ ...cheaper, groupId: '11', model: 'gpt-5.5', alternative: null }] }];
+    vi.mocked(portalApi).mockImplementation(api(liveOn, { '/admin/upstreams/margins': { ...margins, groups }, '/admin/upstreams/own': { ...own, groups: groups.map(group => group.group) } }));
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    await page('/admin/providers/margins');
+    const chips = () => Object.fromEntries([...host.querySelectorAll<HTMLButtonElement>('.pd-groups-chips .pd-chip')].map(chip => [chip.textContent!.replace(/\s*\d+$/, '').trim(), chip]));
+    const shownModels = () => [...host.querySelectorAll('.pd-margin-table tbody .pd-model .mono')].map(cell => cell.textContent);
+    expect(Object.fromEntries(Object.entries(chips()).map(([name, chip]) => [name, chip.querySelector('b')?.textContent]))).toEqual({ All: '4', 'Losing money': '1', 'Cost unknown': '1', 'Cheaper source': '1' });
+
+    await click(chips()['Losing money']!);
+    expect(shownModels()).toEqual(['claude-opus-5-5']);
+    // The other group has nothing to show, so it is left out.
+    expect(host.querySelectorAll('.pd-group-card')).toHaveLength(1);
+    await click(chips()['Cheaper source']!);
+    expect(shownModels()).toEqual(['claude-haiku-5-5']);
+    await click(chips()['Cheaper source']!);
+    expect(shownModels()).toHaveLength(4);
+
+    const find = host.querySelector<HTMLInputElement>('.pd-groups-bar .pd-search input')!;
+    await act(async () => { const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!; setter.call(find, 'gpt'); find.dispatchEvent(new Event('input', { bubbles: true })); });
+    await flush();
+    expect(shownModels()).toEqual(['gpt-5.5']);
+    expect(host.querySelector('.pd-groups-bar')?.textContent).toContain('1 of 4 models');
+
+    await click(host.querySelector<HTMLButtonElement>('.pd-margin-table .pd-copy')!);
+    expect(writeText).toHaveBeenCalledWith('gpt-5.5');
+    expect(host.querySelector('.modal-layer')).toBeNull();
+    expect(host.querySelector('.pd-copy')?.getAttribute('aria-label')).toBe('Copied');
+  });
+
+  it('shows the change log 50 at a time, newest first, and always the change linked to', async () => {
+    const many = Array.from({ length: LOG_PAGE + 12 }, (_, index) => change('applied', { id: `c${index}`, title: `Change ${index}`, at: minutesAgo(index) }));
+    vi.mocked(portalApi).mockImplementation(api(liveOn, { '/admin/upstreams/own/log': many }));
+    await page('/admin/providers/log');
+    const rows = () => host.querySelectorAll('.pd-log-table > tbody > tr[id^="change-"]').length;
+    expect(rows()).toBe(LOG_PAGE);
+    expect(host.querySelector('.pd-more')?.textContent).toContain(`Showing the newest ${LOG_PAGE} of ${LOG_PAGE + 12}`);
+    await click(button('Show 12 more'));
+    expect(rows()).toBe(LOG_PAGE + 12);
+    expect(host.querySelector('.pd-more')).toBeNull();
+
+    await visit(`/admin/providers/log?change=c${LOG_PAGE + 5}`);
+    expect(rows()).toBe(LOG_PAGE + 6);
+    expect(host.querySelector(`#change-c${LOG_PAGE + 5}`)).not.toBeNull();
+  });
+
+  it('shows the balance at providers on the Overview, and lists only the providers that need you most', async () => {
+    const providers = Array.from({ length: 10 }, (_, index) => sampleUpstream(`p${index}-000000`, `Provider ${String(index).padStart(2, '0')}`));
+    const runway = providers.map((item, index) => ({ upstreamId: item.id, upstreamName: item.name, balanceUsd: 10, balanceAt: now, stale: false, spentSinceUsd: 0, estimateUsd: 10, perDay24hUsd: 1, perDay7dUsd: 1, perDayUsd: 1, basis: '7d', unknownCostRequests: 0,
+      daysLeft: index === 9 ? 1 : 10, emptyAt: null, status: index === 9 ? 'critical' : 'ok', failingSince: null }));
+    vi.mocked(portalApi).mockImplementation(overviewApi({ '/admin/upstreams': providers, '/admin/upstreams/runway': runway }));
+    await page('/admin/providers');
+    const balanceCard = [...host.querySelectorAll('.stat-card')].find(card => card.textContent?.includes('Balance at providers'));
+    expect(balanceCard?.textContent).toContain('$100.00');
+    expect(balanceCard?.textContent).toContain('1 needs a top-up soon');
+    expect(balanceCard?.textContent).toContain('about $10.00 spent a day');
+    expect([...host.querySelectorAll('.stat-card')].some(card => card.textContent?.includes('Needs attention'))).toBe(false);
+    const listed = [...host.querySelectorAll('.pd-overview-side .pd-mini-list')].at(-1)!;
+    const names = [...listed.querySelectorAll('tbody .pd-model')].map(cell => cell.textContent);
+    // The one running out comes first; 8 are listed, and a link leads to the rest.
+    expect(names).toHaveLength(8);
+    expect(names[0]).toBe('Provider 09');
+    expect(listed.querySelector('.pd-mini-more a')?.textContent).toContain('2 more');
+  });
+
+  it('hides an amber or blue item of Needs attention for a week, never a red one, and shows it again', async () => {
+    const failing: Upstream = { ...beta, lastSync: { ...beta.lastSync, status: 'error', message: 'Sign-in refused' } };
+    const missing: Upstream = { ...upstream, counts: { ...upstream.counts, missing: 3 } };
+    vi.mocked(portalApi).mockImplementation(overviewApi({ '/admin/upstreams': [missing, failing] }));
+    await page('/admin/providers');
+    const items = () => [...host.querySelectorAll('.pd-attn > .pd-attn-list > .pd-attn-item')];
+    const before = items();
+    expect(before.length).toBeGreaterThan(1);
+    // Red items have no Hide.
+    for (const item of before.filter(entry => entry.classList.contains('danger'))) expect(item.querySelector('.pd-attn-hide')).toBeNull();
+    const hideable = before.find(entry => !entry.classList.contains('danger'))!;
+    const title = hideable.querySelector('strong')!.textContent;
+    await click(hideable.querySelector<HTMLButtonElement>('.pd-attn-hide')!);
+    expect(items().map(item => item.querySelector('strong')!.textContent)).not.toContain(title);
+    expect(host.querySelector('.pd-attn-hidden')?.textContent).toContain('1 hidden for a week');
+    expect(JSON.parse(window.localStorage.getItem('kineticrouter-providers-hidden-attention')!)).toEqual(expect.any(Object));
+
+    // Still hidden after coming back.
+    await visit('/admin/providers/list');
+    await visit('/admin/providers');
+    expect(items().map(item => item.querySelector('strong')!.textContent)).not.toContain(title);
+    await click(host.querySelector<HTMLButtonElement>('.pd-attn-hidden > .pd-link')!);
+    await click(host.querySelector<HTMLButtonElement>('.pd-attn-hidden .pd-attn-hide')!);
+    expect(items().map(item => item.querySelector('strong')!.textContent)).toContain(title);
+    expect(host.querySelector('.pd-attn-hidden')).toBeNull();
+  });
+});
+
 describe('provider addresses open in a new tab', () => {
   beforeEach(() => { vi.mocked(portalApi).mockReset(); });
   const opens = (link: HTMLAnchorElement | null | undefined) => link && [link.getAttribute('href'), link.target, link.rel, link.textContent];
@@ -643,7 +819,7 @@ describe('price tests', () => {
     expect(body.clientToken).toMatch(TOKEN);
     expect(body.items).toHaveLength(1);
     expect(body).not.toHaveProperty('deleteKeys');
-    expect(sent?.[2]).toBe(240_000);
+    expect(sent?.[2]).toBe(TEST_WAIT_MS);
   });
 
   it('in trial mode, Send is off with the reason for a provider off the list, and works for one on it; Cancel stays (maticai, 7 Dec 2026)', async () => {
@@ -1209,7 +1385,7 @@ describe('the model speed test', () => {
     const sent = calls(`/admin/upstreams/${id}/routes/test`)[0];
     expect(bodyOf(sent)).toMatchObject({ mode: 'model', group: 'default', model: 'claude-sonnet-5-5', maxSpendUsd: 0.5, planHash: HASH2 });
     expect(bodyOf(sent).clientToken).toMatch(TOKEN);
-    expect(sent?.[2]).toBe(240_000);
+    expect(sent?.[2]).toBe(TEST_WAIT_MS);
     expect(host.querySelector('.pd-toast')?.textContent).toContain(`Fastest to the first token: cf.${id}.example.test.`);
   });
 });
@@ -1633,7 +1809,7 @@ describe('quick tests on the price table', () => {
     const sent = calls(`/admin/upstreams/${id}/model-test`)[0];
     expect(bodyOf(sent)).toMatchObject({ group: 'default', model: 'claude-haiku-5', maxSpendUsd: 0.5, planHash: HASH2 });
     expect(bodyOf(sent).clientToken).toMatch(TOKEN);
-    expect(sent?.[2]).toBe(240_000);
+    expect(sent?.[2]).toBe(TEST_WAIT_MS);
     expect([...dialog.querySelectorAll('.pd-quick-figures strong')].map(cell => cell.textContent)).toEqual(['250 ms', '2.3 s', '60.0 tok/s', 'Hit 100%']);
     expect(dialog.textContent).toContain('3 of 3 requests answered.');
   });
@@ -1697,6 +1873,20 @@ describe('quick tests on the price table', () => {
     await type('6');
     await click(button('Save'));
     expect(sent[0]?.quickTestRequests).toBe(6);
+    // Test requests at once (13 Dec 2026): Settings' default, checked as the server checks it, saved with the rest.
+    const atOnce = host.querySelector<HTMLInputElement>('input[aria-label="Test requests at once"]')!;
+    expect(atOnce.value).toBe(String(PARALLEL_TEST_REQUESTS));
+    const typeAtOnce = async (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(atOnce, value);
+      atOnce.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await typeAtOnce('17');
+    await click(button('Save'));
+    expect(sent).toHaveLength(1);
+    expect(host.querySelector('.pd-form-error')?.textContent).toBe('Tests send 1 to 16 requests at a time.');
+    await typeAtOnce('12');
+    await click(button('Save'));
+    expect(sent[1]?.testRequestsAtOnce).toBe(12);
   });
 
   it('Test prices offers to find cache prices where a model can have one found, and sends it with each run', async () => {
@@ -1711,6 +1901,23 @@ describe('quick tests on the price table', () => {
     expect(bodyOf(calls(`/admin/upstreams/${id}/probe/plan`).at(-1))).not.toHaveProperty('cache');
     await click(row.querySelector<HTMLButtonElement>('[role="switch"]')!);
     expect(bodyOf(calls(`/admin/upstreams/${id}/probe/plan`).at(-1))).toMatchObject({ cache: true });
+  });
+
+  it('Test prices measures speed and cache unless switched off, and counts what that adds (13 Dec 2026)', async () => {
+    const measured: ProbePlan = { ...probePlan, candidates: [{ ...probePlan.candidates[0]!, measure: { requests: 3, estimateUsd: 0.02 } }, probePlan.candidates[1]!] };
+    vi.mocked(portalApi).mockReset().mockImplementation(api(liveOn, {
+      [`/admin/upstreams/${id}/probe`]: measured,
+      [`/admin/upstreams/${id}/probe/plan`]: (init?: RequestInit) => runPlan((JSON.parse(String(init?.body)) as { items: Array<{ group: string; model: string }> }).items, HASH),
+    }));
+    await show(<ProbeModal upstream={upstream} open onClose={() => undefined} onDone={() => undefined} />);
+    const row = host.querySelector<HTMLElement>('.pd-probe-measure')!;
+    expect(row.textContent).toContain('For 1 ticked model: 3 more requests each, the same as its Test button, so Latency, TTFT, Cache and Speed fill in the price table.');
+    const requests = () => Number(host.querySelector('.pd-probe-summary strong')?.textContent);
+    const withMeasuring = requests();
+    expect(bodyOf(calls(`/admin/upstreams/${id}/probe/plan`).at(-1))).toMatchObject({ measure: true });
+    await click(row.querySelector<HTMLButtonElement>('[role="switch"]')!);
+    expect(bodyOf(calls(`/admin/upstreams/${id}/probe/plan`).at(-1))).not.toHaveProperty('measure');
+    expect(requests()).toBe(withMeasuring - 3);
   });
 });
 

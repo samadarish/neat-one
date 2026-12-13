@@ -11,7 +11,8 @@ import { targetsOf } from './plan.js';
 import type { AccountKeyChoice, ChangeRecord, ChangeRun, MadeItem, MadeWrite, UpstreamStore, WriteLease } from './store.js';
 
 /**
- * Sends a change's ops one by one (design 7): each op is checked against a
+ * Sends a change's ops one by one (design 7; a step marked `together`, a
+ * price test's sending step, runs on while the next steps start): each op is checked against a
  * fresh read just before it goes out ("already as planned" is done without a
  * request), recorded `sent` durably before its request, sent exactly once
  * (never retried), read back when its outcome is not known, and recorded
@@ -609,19 +610,36 @@ export function createExecutor(options: ExecutorOptions): Executor {
       }
     };
 
+    /** Steps marked `together` still running, the first of them that did not end done, and an error one threw. */
+    const running: Array<Promise<unknown>> = [];
+    let unwell = false;
+    let thrown: { error: unknown } | null = null;
+    const settle = async () => {
+      while (running.length) await Promise.all(running.splice(0));
+      if (thrown) throw thrown.error;
+    };
     try {
       let stoppedAt = -1;
       for (let index = 0; index < input.steps.length; index++) {
         const { position, op } = input.steps[index]!;
+        // An `always` step (a test's log read, a key's delete) waits for the steps still running.
+        if (op.always) await settle();
+        if (unwell) { stoppedAt = index; break; }
         if (draining) { stopMessage = STOP.draining; stoppedAt = index; break; }
         if (now() > deadline) { stopMessage = STOP.window; stoppedAt = index; break; }
         const stopWhy = op.always ? null : input.stopWhen?.(now()) ?? null;
         if (stopWhy) { stopMessage = stopWhy; stoppedAt = index; break; }
         if (!await lease.alive()) { stopMessage = STOP.lease; stoppedAt = index; break; }
+        if (op.together) {
+          // It runs on while the next steps start (the next provider group's key); a failure stops the run before its next step.
+          running.push(runOne(position, op).then(result => { if (result !== true) unwell = true; }, (error: unknown) => { unwell = true; thrown ??= { error }; }));
+          continue;
+        }
         const result = await runOne(position, op);
         if (result === 'halt') { stoppedAt = index; break; }
         if (!result) { stoppedAt = index + 1; break; }
       }
+      await settle();
       // `always` steps not reached (a test key's delete) still run, unless the server is draining or the lock is gone.
       const skip = async (position: number, op: Op) => {
         const { made } = madeOf(change, latest, items, position, op, { state: 'skipped' }, iso(now()));
@@ -638,6 +656,8 @@ export function createExecutor(options: ExecutorOptions): Executor {
         }
       }
     } catch (error) {
+      // Nothing is left running when the run gives up.
+      await Promise.allSettled(running);
       if (error instanceof TakenOver) return (await store.getChange(change.id)) ?? change;
       throw error;
     }

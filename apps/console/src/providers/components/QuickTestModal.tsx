@@ -48,9 +48,9 @@ export const testedTitle = (test: ModelTest): string => `Quick test ${dateTime(t
 /**
  * A quick test of one model in one provider group (the Test button at the
  * right of its price row): the number of requests Settings gives, each the
- * same streamed prompt of about CACHE_PROMPT_TOKENS tokens, one at a time,
- * through a temporary key with a spending cap. The first writes the
- * provider's cache, the rest can read it. Previewed and sent as shown, like
+ * same streamed prompt of about CACHE_PROMPT_TOKENS tokens, through a
+ * temporary key with a spending cap. The first goes alone and writes the
+ * provider's cache; the rest then go together and can read it (13 Dec 2026). Previewed and sent as shown, like
  * the other tests; its figures show here when done, and in the price table.
  */
 export function QuickTestModal({ upstream, item, onClose, onNotice }: { upstream: Upstream; item: { group: string; model: string } | undefined; onClose(): void; onNotice: Notify }) {
@@ -92,7 +92,7 @@ export function QuickTestModal({ upstream, item, onClose, onNotice }: { upstream
   if (open && followUp) return <FollowUpModal followUp={followUp} onClose={onClose} onNotice={onNotice} />;
   const prompt = CACHE_PROMPT_TOKENS.toLocaleString('en-US');
   return <Modal open={open} wide title={item ? `Quick test of ${item.model}` : 'Quick test'}
-    description={item ? `${item.group} on ${upstream.name}: ${requests ?? '…'} streamed request${requests === 1 ? '' : 's'} of the same prompt of about ${prompt} tokens, one at a time, through a temporary key with a spending cap. The first writes the provider’s cache and the rest read it, so the cache is tested too.` : undefined}
+    description={item ? `${item.group} on ${upstream.name}: ${requests ?? '…'} streamed request${requests === 1 ? '' : 's'} of the same prompt of about ${prompt} tokens, through a temporary key with a spending cap. The first goes alone and writes the provider’s cache; the rest then go together and read it, so the cache is tested too.` : undefined}
     onClose={onClose} dismissDisabled={busy}
     footer={outcome || finished ? <button className="button button-primary" onClick={onClose}>Done</button> : <>
       <SendProgress tracking={tracked} {...(shown ? { aboutSeconds: shown.aboutSeconds } : {})} />

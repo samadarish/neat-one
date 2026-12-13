@@ -1,6 +1,6 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { ExternalLink, Info, Lock } from 'lucide-react';
+import { Check, Copy, ExternalLink, Info, Lock } from 'lucide-react';
 import { UpstreamIconById } from './UpstreamIcon';
 import { reportNotes } from '../lib/upstreams';
 import { dateTime, relative } from '../lib/format';
@@ -53,6 +53,24 @@ export function OpenLink({ url, children }: { url: string | null | undefined; ch
   return <a className="pd-open-link" href={href} target="_blank" rel="noopener noreferrer" title={`Open ${href} in a new tab`} onClick={event => event.stopPropagation()}>
     {children ?? url}<ExternalLink size={12} aria-hidden="true" />
   </a>;
+}
+
+/**
+ * Copies a model name, for typing it into Sub2API or a panel (12 Dec 2026).
+ * Shown when the row is pointed at or the button has focus; says Copied for a
+ * moment. The click stays out of the row it sits in.
+ */
+export function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1500);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  return <button type="button" className={`pd-copy${copied ? ' copied' : ''}`} aria-label={copied ? 'Copied' : `Copy ${text}`} title={copied ? 'Copied' : `Copy ${text}`}
+    onClick={event => { event.stopPropagation(); void navigator.clipboard?.writeText(text).then(() => setCopied(true), () => undefined); }}>
+    {copied ? <Check size={12} /> : <Copy size={12} />}
+  </button>;
 }
 
 export function Toolbar({ children, end }: { children: ReactNode; end?: ReactNode }) {

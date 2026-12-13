@@ -123,6 +123,13 @@ export type UpstreamRecord = {
   /** The newest quick test of each model in each group (probe-live.ts modelTestOf), at most MODEL_TESTS_KEPT. Kept in the record's jsonb. */
   modelTests?: ModelTest[];
   /**
+   * How many test requests at once the panel took, when it refused more
+   * (too many at once) in a test: the next tests start there for
+   * TEST_LIMIT_KEPT_MS (a day), not at the Settings' number. Kept in the
+   * record's jsonb.
+   */
+  testAtOnce?: { value: number; at: string };
+  /**
    * Sub2API panels: how test requests are sent to a group type the dashboard
    * does not know (`type`), or to one group the panel gives no type (`group`),
    * chosen by hand in Test prices (test-api.ts). Left out: none. Kept in the

@@ -1,12 +1,12 @@
-import { Fragment, useEffect, useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, ArrowLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, FlaskConical, Pencil, PlugZap, RefreshCw, Route, ScanSearch, Search, Timer } from 'lucide-react';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { AlertTriangle, ArrowLeft, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, FlaskConical, Pencil, PlugZap, RefreshCw, Route, ScanSearch, Search, Timer } from 'lucide-react';
 import { CHARGED_MISMATCH_PCT, PRICE_MOVE_PCT, platformLabels, type Currency, type GroupModelPrice, type MarginGroup, type MarginRow, type ModelTest, type PriceComponents, type Upstream, type UpstreamDetail } from '@kineticrouter/portal-contract/upstreams';
 import { blended, modelKey, realCost } from '@kineticrouter/upstream-client';
 import { Badge, Button, Card, EmptyState, ErrorState, LoadingState } from '../../components/Ui';
 import { LISTED_ONLY, NO_REQUESTS_YET, PlatformBadge, Segmented, SourceBadge, StateTabs, SyncBadge } from '../components/ProviderUi';
 import { PaidLine, PaidModal } from '../components/PaidPrices';
-import { Fact, FactStrip, OpenLink, SourceLine, Toolbar } from '../components/Layout';
+import { CopyButton, Fact, FactStrip, OpenLink, SourceLine, Toolbar } from '../components/Layout';
 import { ProviderForm } from '../components/ProviderForm';
 import { DerivationModal } from '../components/DerivationModal';
 import { UpstreamIcon } from '../components/UpstreamIcon';
@@ -28,6 +28,8 @@ import { ConnectModal } from '../components/ConnectModal';
 import { CONNECT_LIVE_ONLY, browserSession, connectLabel, needsConnect } from '../lib/connect';
 import { nextSyncText, useChangeOff, useChanges, useDashboardMode, useHealth, useLogs, useMargins, useRunway, useSyncUpstream, useUpstream, useUpstreamsMeta } from '../lib/upstreams';
 import { useQueryState } from '../lib/query-state';
+import { listMemory, placeInList } from '../lib/list-memory';
+import { useDashboardTitle } from '../lib/page-name';
 import { channelName, keyName, moveLabel, movePct, moveTitle, shower, shownMove, unpaid } from '../lib/paid';
 import { amount, balance, count, dateTime, fundingLabel, marginTone, multiplier, percent, purchaseLabel, relative, symbol, usd, type PriceView } from '../lib/format';
 import './providers.css';
@@ -63,6 +65,7 @@ export function ProviderDetailPage() {
   const testOff = useChangeOff('price_test', [detail.data?.upstream.platform]);
   const meta = useUpstreamsMeta();
   const [connecting, setConnecting] = useState(false);
+  useDashboardTitle(detail.data?.upstream.name);
 
   // ?connect=1 (right after adding a provider that signs in through the browser, or from Needs attention) opens Connect once.
   const connectAsked = params.get('connect') === '1';
@@ -74,7 +77,7 @@ export function ProviderDetailPage() {
   }, [connectAsked, askedFor, meta.data, live, setParams]);
 
   if (detail.isLoading) return <LoadingState shape="panels" />;
-  if (detail.isError) return <div className="pd-page"><BackLink /><ErrorState error={detail.error} retry={() => void detail.refetch()} /></div>;
+  if (detail.isError) return <div className="pd-page"><div className="pd-detail-nav"><BackLink /></div><ErrorState error={detail.error} retry={() => void detail.refetch()} /></div>;
   const data = detail.data!;
   const { upstream } = data;
   const failed = upstream.lastSync.status === 'error';
@@ -88,7 +91,7 @@ export function ProviderDetailPage() {
   const edit = (label: string) => <button className="pd-fact-edit" onClick={() => setEditing(true)}><Pencil size={12} /> {label}</button>;
 
   return <div className="pd-page">
-    <BackLink />
+    <div className="pd-detail-nav"><BackLink /><ProviderStepper id={upstream.id} tab={tab} /></div>
     <header className="page-header pd-detail-header">
       <div>
         <div className="pd-title-row"><UpstreamIcon upstream={upstream} size={34} /><h1>{upstream.name}</h1><PlatformBadge platform={upstream.platform} />{data.platformVersion && <span className="pd-muted mono">{data.platformVersion}</span>}</div>
@@ -180,8 +183,44 @@ function lastSyncHelper(upstream: Upstream): string {
   return upstream.nextSyncAt === null ? next : `${took} · ${next}`;
 }
 
+/** Back to the Providers list as it was left: its search, filters, order and view (12 Dec 2026). */
 function BackLink() {
-  return <Link to="/admin/providers/list" className="pd-back"><ArrowLeft size={14} /> Providers</Link>;
+  return <Link to={`/admin/providers/list${listMemory()?.search ?? ''}`} className="pd-back"><ArrowLeft size={14} /> Providers</Link>;
+}
+
+/**
+ * The previous and next provider of the list as it was last shown, on the
+ * same tab, so providers can be gone through one after another (12 Dec 2026).
+ * [ and ] step too, except while typing or with a dialog open. Shown only for
+ * a provider that is in that list.
+ */
+function ProviderStepper({ id, tab }: { id: string; tab: Tab }) {
+  const navigate = useNavigate();
+  const place = placeInList(id);
+  const hrefOf = (other: string | undefined) => other && `/admin/providers/${other}${tab === 'groups' ? '' : `?tab=${tab}`}`;
+  const previous = hrefOf(place?.previous), next = hrefOf(place?.next);
+  useEffect(() => {
+    const step = (event: KeyboardEvent) => {
+      if ((event.key !== '[' && event.key !== ']') || event.ctrlKey || event.metaKey || event.altKey || document.querySelector('.modal-layer')) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      const to = event.key === '[' ? previous : next;
+      if (!to) return;
+      event.preventDefault();
+      void navigate(to);
+    };
+    document.addEventListener('keydown', step);
+    return () => document.removeEventListener('keydown', step);
+  }, [previous, next, navigate]);
+  if (!place || place.total < 2) return null;
+  const arrow = (to: string | undefined, label: string, key: string, icon: ReactNode) => to
+    ? <Link to={to} className="pd-stepper-arrow" aria-label={label} title={`${label} (${key})`}>{icon}</Link>
+    : <span className="pd-stepper-arrow" aria-disabled="true">{icon}</span>;
+  return <nav className="pd-stepper" aria-label="Previous and next provider">
+    {arrow(previous, 'Previous provider', '[', <ChevronLeft size={15} />)}
+    <span className="pd-muted" title="In the Providers list as you last left it">{place.index + 1} of {place.total}</span>
+    {arrow(next, 'Next provider', ']', <ChevronRight size={15} />)}
+  </nav>;
 }
 
 /**
@@ -238,8 +277,9 @@ const isMissing = (price: GroupModelPrice) => price.source === 'missing' && !pri
 function PricesSection({ data, initialLayout, onNotice, onSetup }: { data: UpstreamDetail; initialLayout: Layout; onNotice: Notify; onSetup(group: string): void }) {
   const changes = useChanges(data.upstream.id);
   const margins = useMargins();
-  const [layout, setLayout] = useState<Layout>(initialLayout);
-  const [view, setView] = useState<PriceView>('real');
+  // Kept in the address, so another tab and back, or a link, finds them as they were left.
+  const [layout, setLayout] = useQueryState<Layout>('layout', initialLayout, ['groups', 'models']);
+  const [view, setView] = useQueryState<PriceView>('prices', 'real', ['real', 'listed']);
   const [search, setSearch] = useState('');
   const [show, setShow] = useState<Show>('all');
   const [open, setOpen] = useState<Set<string>>(() => new Set(data.groups.filter(group => group.modelCount).slice(0, 1).map(group => group.name)));
@@ -293,7 +333,7 @@ function PricesSection({ data, initialLayout, onNotice, onSetup }: { data: Upstr
     const shown = shownMove(price);
     const move = shown?.move;
     return <td>
-      <div className="pd-model"><span className={`pd-vendor-dot pd-vendor-${price.vendor}`} /><span className="mono">{price.model}</span></div>
+      <div className="pd-model"><span className={`pd-vendor-dot pd-vendor-${price.vendor}`} /><span className="mono">{price.model}</span><CopyButton text={price.model} /></div>
       {move ? <small className={`pd-block pd-was ${movePct(move).pct > 0 ? 'up' : 'down'}`} title={`${shown.key ? `${keyName(shown.key)}: ` : ''}${moveTitle(move, showPrice)}`}>{moveLabel(move)}{shown.key ? ` · ${keyName(shown.key)}` : ''}</small>
       : moved && <small className={`pd-block pd-was ${moved.changePct > 0 ? 'up' : 'down'}`} title={moved.note}>{moved.changePct > 0 ? 'Raised' : 'Cut'} {percent(moved.changePct)} on {dateTime(moved.at)}{moved.silent ? ' (silently)' : ''}</small>}
       {!price.catalogModelId && <small className="pd-block"><Badge tone="warning">Not in catalog</Badge></small>}
@@ -418,7 +458,7 @@ function SyncTab({ data }: { data: UpstreamDetail }) {
       {logs.isLoading ? <LoadingState shape="table" /> : logs.isError ? <ErrorState error={logs.error} retry={() => void logs.refetch()} /> : !logs.data!.items.length ? <EmptyState title="No logs" description="No consumption logs were read in the last sync." /> : <div className="data-table-wrap"><table className="data-table">
         <thead><tr><th>Time</th><th>Group</th><th>Model</th><th className="align-right">Input</th><th className="align-right">Output</th><th className="align-right">Cache read</th><th className="align-right">Cache write</th><th className="align-right">Charged</th><th className="align-right">Real cost</th><th>Used for</th></tr></thead>
         <tbody>{logs.data!.items.map(log => <tr key={log.id}>
-          <td>{dateTime(log.at)}</td>
+          <td>{dateTime(log.at)}{log.test && <span className="pd-block" title="Sent by a price, quick or speed test from this dashboard"><Badge tone="info">Test</Badge></span>}</td>
           <td><span className="pd-group">{log.group}</span>{log.channel && <small className="pd-muted pd-block mono" title="The seller channel that served it">{channelName({ id: log.channel.id ?? null, name: log.channel.name ?? null })}</small>}</td>
           <td className="mono">{log.model}{log.key && (log.key.id || log.key.name) && <small className="pd-muted pd-block" title="The key it used on this panel">{keyName({ key: log.key.id ?? log.key.name!, name: log.key.name ?? null })}</small>}</td>
           <td className="align-right mono">{count(log.inputTokens)}</td><td className="align-right mono">{count(log.outputTokens)}</td>

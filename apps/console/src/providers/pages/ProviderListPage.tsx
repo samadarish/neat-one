@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { LayoutGrid, Plus, RefreshCw, ScrollText, Search, Table2 } from 'lucide-react';
 import { platformLabels, platforms, type HealthStatus, type Platform, type ProviderVerdict, type Runway, type Upstream } from '@kineticrouter/portal-contract/upstreams';
 import { Button, Card, EmptyState, ErrorState, LoadingState } from '../../components/Ui';
@@ -16,6 +16,7 @@ import { ProviderInUseDialog, inUseOf, providerInUse, type InUseItem } from '../
 import { hostLabel } from '../lib/addresses';
 import { browserSession, connectLabel, needsConnect } from '../lib/connect';
 import { useQueryState } from '../lib/query-state';
+import { rememberList } from '../lib/list-memory';
 import { nextSyncText, syncAllText, useDashboardMode, useDeleteUpstream, useHealth, useRunway, useSyncAll, useSyncUpstream, useUpstreams, useVerdicts } from '../lib/upstreams';
 import { balance, fundingLabel, purchaseLabel } from '../lib/format';
 import { ProgressLine } from '../components/SendProgress';
@@ -24,14 +25,16 @@ import { ProgressLine } from '../components/SendProgress';
  * Every panel you buy from, as cards (the default) or as a table, for when
  * the numbers are compared down a column. The search, the filters, the order
  * and the view are kept in the address, so coming back from a provider finds
- * the list as it was left. On a card the arrow keys move to the next card and
- * Enter opens it; “/” goes to the search.
+ * the list as it was left (also through a provider page's back link, which
+ * with its previous and next arrows follows the list as shown here). On a card
+ * the arrow keys move to the next card and Enter opens it; “/” goes to the
+ * search (ProvidersLayout).
  */
 
 const noItems: InUseItem[] = [];
 
-type Sort = 'added' | 'name' | 'gain' | 'runway';
-const SORTS: readonly Sort[] = ['added', 'name', 'gain', 'runway'];
+type Sort = 'added' | 'attention' | 'name' | 'gain' | 'runway';
+const SORTS: readonly Sort[] = ['added', 'attention', 'name', 'gain', 'runway'];
 type View = 'cards' | 'table';
 const VIEWS: readonly View[] = ['cards', 'table'];
 
@@ -179,18 +182,7 @@ export function ProviderList({ onAdd, onEdit, onConnect, onNotice }: { onAdd(): 
   const [show, setShow] = useQueryState<Show>('show', 'all', SHOW_IDS);
   const [view, setView] = useQueryState<View>('view', 'cards', VIEWS);
   const [, setParams] = useSearchParams();
-  const searchRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    const focusSearch = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || document.querySelector('.modal-layer')) return;
-      const target = event.target as HTMLElement | null;
-      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
-      event.preventDefault();
-      searchRef.current?.focus();
-    };
-    document.addEventListener('keydown', focusSearch);
-    return () => document.removeEventListener('keydown', focusSearch);
-  }, []);
+  const location = useLocation();
 
   const factsOf = (id: string): Facts => ({
     status: health.data?.providers.find(entry => entry.upstreamId === id),
@@ -206,11 +198,16 @@ export function ProviderList({ onAdd, onEdit, onConnect, onNotice }: { onAdd(): 
     // Balances that are spent come first, soonest to run out on top; ones nobody spends go last.
     const days = (upstream: Upstream) => { const left = factsOf(upstream.id).left; return !left ? Infinity : left.status === 'empty' ? -1 : left.daysLeft ?? Infinity; };
     if (sort === 'name') shown.sort((left, right) => left.name.localeCompare(right.name, 'en', { sensitivity: 'base' }));
+    // Red cards first, then amber, each by name (12 Dec 2026).
+    const rank = (upstream: Upstream) => { const tone = toneOf(upstream, factsOf(upstream.id)); return tone === 'danger' ? 0 : tone === 'warning' ? 1 : 2; };
+    if (sort === 'attention') shown.sort((left, right) => rank(left) - rank(right) || left.name.localeCompare(right.name, 'en', { sensitivity: 'base' }));
     if (sort === 'gain') shown.sort((left, right) => (factsOf(right.id).verdict?.gainUsd ?? 0) - (factsOf(left.id).verdict?.gainUsd ?? 0));
     if (sort === 'runway') shown.sort((left, right) => days(left) - days(right));
     return { scoped, list: shown };
     // factsOf reads health, days left and verdicts, which are in the dependency list.
   }, [upstreams.data, health.data, runway.data, verdicts.data, search, platform, show, sort]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The list as shown, for a provider page's back link and its previous and next arrows.
+  useEffect(() => { if (upstreams.data) rememberList({ search: location.search, ids: list.map(upstream => upstream.id) }); }, [upstreams.data, list, location.search]);
 
   if (upstreams.isLoading) return <LoadingState shape={view === 'cards' ? 'cards' : 'table'} />;
   if (upstreams.isError) return <ErrorState error={upstreams.error} retry={() => void upstreams.refetch()} />;
@@ -258,12 +255,12 @@ export function ProviderList({ onAdd, onEdit, onConnect, onNotice }: { onAdd(): 
           <RefreshCw size={13} className={syncAll.isPending || syncingCount ? 'spin' : undefined} /> {syncingCount ? `Syncing ${syncingCount}…` : 'Sync all'}
         </Button>
       </>}>
-        <label className="search-field pd-search"><Search size={15} /><input ref={searchRef} value={search} onChange={event => { setSearch(event.target.value); setQuery(event.target.value); }} placeholder="Search by name or address" aria-label="Search providers" title="Press / to search" /><kbd className="pd-kbd" aria-hidden="true">/</kbd></label>
+        <label className="search-field pd-search"><Search size={15} /><input value={search} onChange={event => { setSearch(event.target.value); setQuery(event.target.value); }} placeholder="Search by name or address" aria-label="Search providers" title="Press / to search" /><kbd className="pd-kbd" aria-hidden="true">/</kbd></label>
         <select className="compact-select" value={platform} onChange={event => setPlatform(event.target.value as Platform | 'all')} aria-label="Platform">
           <option value="all">All platforms</option>{platforms.map(id => <option key={id} value={id}>{platformLabels[id]}</option>)}
         </select>
         <select className="compact-select" value={sort} onChange={event => setSort(event.target.value as Sort)} aria-label="Order">
-          <option value="added">In the order added</option><option value="name">By name, A to Z</option><option value="gain">Most to gain first</option><option value="runway">Balance ending soonest first</option>
+          <option value="added">In the order added</option><option value="attention">Needs you first</option><option value="name">By name, A to Z</option><option value="gain">Most to gain first</option><option value="runway">Balance ending soonest first</option>
         </select>
       </Toolbar>
       {syncAllTotal > 0 && syncingCount > 0 && <ProgressLine label={`Sync all: ${Math.max(0, syncAllTotal - syncingCount)} of ${syncAllTotal} synced, two at a time`} done={Math.max(0, syncAllTotal - syncingCount)} total={syncAllTotal} />}

@@ -75,9 +75,12 @@ describe('the live pill says what runs by itself', () => {
   ])('%s', async (_, meta, sentence) => {
     vi.mocked(portalApi).mockReset().mockImplementation(api({ '/admin/upstreams/meta': meta }));
     await layout();
-    const pill = host.querySelector('.pd-live-pill')?.textContent ?? '';
-    // The changes sentence stays first and word for word; the background one follows it.
-    expect(pill.trim()).toBe(`Live · real data. ${WRITES_OFF} ${sentence}`);
+    const pill = host.querySelector<HTMLElement>('.pd-live-pill');
+    // In full on hover and for screen readers: the changes sentence first and word for word, the background one after it.
+    expect(pill?.querySelector('.sr-only')?.textContent).toBe(`Live · real data. ${WRITES_OFF} ${sentence}`);
+    expect(pill?.title).toBe(`Live · real data. ${WRITES_OFF} ${sentence}`);
+    // On screen, a few words.
+    expect(pill?.querySelector('[aria-hidden="true"]')?.textContent).toBe(`Live · real data · read only · ${sentence === BACKGROUND_ON ? 'runs by itself' : sentence === BACKGROUND_NO_KEY ? 'syncs every 30 minutes' : 'syncs when you press Sync'}`);
   });
 
   it('a server without the Stage 4 field says background work is off, and demo mode is unchanged', async () => {

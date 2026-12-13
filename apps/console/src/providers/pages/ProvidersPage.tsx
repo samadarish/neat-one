@@ -9,6 +9,7 @@ import { ConnectModal } from '../components/ConnectModal';
 import { Toast, useNotice } from '../components/Toast';
 import { CONNECT_LIVE_ONLY, needsConnect } from '../lib/connect';
 import { useDashboardMode } from '../lib/upstreams';
+import { useDashboardTitle } from '../lib/page-name';
 import { SectionTabs, sectionOf, type View } from './sections';
 import { ChangeLogSection } from './ChangeLogPage';
 import { Overview } from './OverviewPage';
@@ -18,6 +19,9 @@ import { AccountsSection, GroupsSection } from './MarginsPage';
 import { HealthSection } from './HealthPage';
 import { ErrorsSection } from './ErrorsPage';
 import './providers.css';
+
+/** The browser tab's name for each view; the Overview and the list keep the console's own, "Providers". */
+const viewNames: Partial<Record<View, string>> = { compare: 'Compare prices', changes: 'Price changes', margins: 'My groups', accounts: 'Upstream accounts', log: 'Change log', health: 'Model health', errors: 'Errors' };
 
 /**
  * The frame every section shares: what this section is for, the two things
@@ -30,6 +34,7 @@ export function ProvidersPage({ view }: { view: View }) {
   const { notice, notify: flash, clear } = useNotice();
   const navigate = useNavigate();
   const { live } = useDashboardMode();
+  useDashboardTitle(viewNames[view]);
 
   return <div className="pd-page">
     <PageHeader title="Providers" description={sectionOf(view).about}

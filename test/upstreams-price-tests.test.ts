@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  CACHE_PROMPT_TOKENS, DEFAULT_QUICK_TEST_REQUESTS, DEFAULT_SPEND_LIMITS, MAX_REQUESTS_PER_MODEL, modelTestApplyInputSchema, probePlanInputSchema, settingsInputSchema, type ChangeStep, type ModelTestResult, routeTestInputSchema, spendLimitsOf, testFormatInputSchema, type GroupModelPrice, type ProbePlanInput, type ProbeResult, type SpeedTestPlanInput, type UsageLog,
+  CACHE_PROMPT_TOKENS, DEFAULT_QUICK_TEST_REQUESTS, DEFAULT_SPEND_LIMITS, MAX_PARALLEL_TEST_REQUESTS, MAX_REQUESTS_PER_MODEL, PARALLEL_TEST_REQUESTS, PROBE_RUN_LIMITS, modelTestApplyInputSchema, probePlanInputSchema, settingsInputSchema, type ChangeStep, type ModelTestResult, routeTestInputSchema, spendLimitsOf, testFormatInputSchema, type GroupModelPrice, type ProbePlanInput, type ProbeResult, type SpeedTestPlanInput, type UsageLog,
 } from '@kineticrouter/portal-contract/upstreams';
 import { newApiLogs, sub2apiUsage } from '@kineticrouter/upstream-client';
 import type { Sub2ApiFixture } from '../apps/bff/src/upstreams/fixtures/builders';
@@ -11,7 +11,7 @@ import {
   AllowList, isRef, newChangeId, type HandlerRegistry, type KeyBox, type Op, type OpHandler, type OpOutcome, type PanelWire, type RunContext, type StepRecord,
 } from '../apps/bff/src/upstreams/ops';
 import {
-  billedTokens, cacheTokensOf, hasFirstToken, marketplaceNotes, measuredSpend, planModelTest, planProbeRun, QUICK_OUTPUT_TOKENS, readStream, showsParts, testBody, TestRuns,
+  billedTokens, cacheTokensOf, hasFirstToken, marketplaceNotes, maxMsFor, measuredSpend, planModelTest, planProbeRun, QUICK_OUTPUT_TOKENS, readStream, showsParts, testBody, testWindowOf, TestRuns, tooManyAtOnce,
   type ModelTestRunInput, type TestCandidate, type TestKey, type TestRun, type TestRunContext,
 } from '../apps/bff/src/upstreams/probe-live';
 import { isNotServedReply } from '../apps/bff/src/upstreams/not-served';
@@ -41,10 +41,34 @@ import { FixtureTransport } from '../apps/bff/src/upstreams/transport';
 
 const START = Date.UTC(2026, 10, 29, 12);
 
+/**
+ * A panel's pauses on a clock: requests in flight together pause together,
+ * as they would on a real one (13 Dec 2026: test requests go side by side).
+ * Every pause asked for before the next turn of the event loop starts from
+ * the time it was asked; they end in order of when they are due.
+ */
+function pausesOn(clock: { now: number }): (ms: number) => Promise<void> {
+  const due: Array<{ at: number; order: number; go(): void }> = [];
+  let order = 0, queued = false;
+  const next = () => {
+    queued = false;
+    due.sort((left, right) => left.at - right.at || left.order - right.order);
+    const first = due.shift();
+    if (!first) return;
+    clock.now = Math.max(clock.now, first.at);
+    first.go();
+    if (due.length) { queued = true; setImmediate(next); }
+  };
+  return ms => new Promise<void>(go => {
+    due.push({ at: clock.now + ms, order: order++, go });
+    if (!queued) { queued = true; setImmediate(next); }
+  });
+}
+
 async function seeded(options: { firstByteMs?: (url: string) => number; tokensPerSec?: number } = {}) {
   const clock = { now: START };
   const transport = new FixtureTransport(() => 0);
-  const panels = new FakePanels({ demo: transport.panels, now: () => clock.now, wait: async ms => { clock.now += ms; }, ...(options.firstByteMs ? { firstByteMs: options.firstByteMs } : {}), ...(options.tokensPerSec ? { tokensPerSec: options.tokensPerSec } : {}) });
+  const panels = new FakePanels({ demo: transport.panels, now: () => clock.now, wait: pausesOn(clock), ...(options.firstByteMs ? { firstByteMs: options.firstByteMs } : {}), ...(options.tokensPerSec ? { tokensPerSec: options.tokensPerSec } : {}) });
   const service = new UpstreamService(new MemoryUpstreamStore(), transport, new FixtureIconFetcher(() => 0), new FixtureRouteProber(0), { panels, now: () => clock.now });
   await service.seed(START);
   const keys = createKeyBox({ mode: 'demo' });
@@ -65,9 +89,20 @@ async function execute(w: World, changeId: string, ops: Op[], options: RunOption
   const steps: StepRecord[] = [];
   const sealed = new Map<number, string>();
   let stopped = false;
+  /** Steps marked `together` still running: the run goes on past them, and waits for them before an `always` step and at its end (executor.ts). */
+  const running: Array<Promise<void>> = [];
+  const settle = async () => { while (running.length) await Promise.all(running.splice(0)); };
   for (const [position, op] of ops.entries()) {
+    if (op.always) await settle();
     const at = new Date(w.clock.now).toISOString();
     if (stopped && !op.always) { steps.push({ position, op, state: 'planned', updatedAt: at }); continue; }
+    const step = runStep(position, op, at);
+    if (op.together) running.push(step); else await step;
+  }
+  await settle();
+  return steps.sort((left, right) => left.position - right.position);
+
+  async function runStep(position: number, op: Op, at: string): Promise<void> {
     const handler = (w.handlers as unknown as HandlerRegistry)[op.kind] as unknown as OpHandler<Op>;
     const ctx: RunContext = {
       changeId, runId: 'run-1', position,
@@ -105,7 +140,6 @@ async function execute(w: World, changeId: string, ops: Op[], options: RunOption
     options.after?.(position, steps);
     if (outcome.state !== 'done') stopped = true;
   }
-  return steps;
 }
 
 /** A test run as changes.ts runs it: plan, reserve the cap, begin, send, finish, settle. */
@@ -190,22 +224,33 @@ describe('price test limits', () => {
     expect(one.plan.aboutSeconds).toBeGreaterThan(0);
   });
 
-  it('a run covers at most 3 provider groups and 12 requests; the rest wait for another run', () => {
+  it('a run covers at most PROBE_RUN_LIMITS (6 provider groups, 160 requests since 13 Dec 2026) and its cap; the rest wait for another run', () => {
     const candidate = (group: string, model: string): TestCandidate => ({ group, model, reason: 'missing', requests: 2, estimateUsd: 0.002, api: 'chat_completions', shapes: [{ inputTokens: 100, outputTokens: 6, estimateUsd: 0.001 }, { inputTokens: 50, outputTokens: 6, estimateUsd: 0.001 }] });
     const context = (candidates: TestCandidate[]): TestRunContext => ({
       upstream: { id: 'p', name: 'P', platform: 'newapi', apiAddresses: ['https://p.example'], marketplace: false }, candidates, models: [],
       budget: { providerLeftUsd: 2, globalLeftUsd: 10, limits: DEFAULT_SPEND_LIMITS }, now: START,
     });
-    const groups = ['a', 'b', 'c', 'd', 'e'].map(group => candidate(group, 'm'));
+    expect(PROBE_RUN_LIMITS).toEqual({ groups: 6, requests: 160, seconds: 150 });
+    const groups = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map(group => candidate(group, 'm'));
     const byGroup = planProbeRun(context(groups), { items: groups.map(({ group, model }) => ({ group, model })), maxSpendUsd: 0.5 });
-    expect(byGroup.plan.items.map(item => item.group)).toEqual(['a', 'b', 'c']);
-    expect(byGroup.plan.later.map(item => item.group)).toEqual(['d', 'e']);
-    expect(byGroup.plan.warnings).toContain('Testing the first 3 of 5; run again for the rest.');
-    expect(byGroup.ops.filter(op => op.kind === 'provider.createKey')).toHaveLength(3);
-    const many = Array.from({ length: 8 }, (_, index) => candidate('a', `m${index}`));
+    expect(byGroup.plan.items.map(item => item.group)).toEqual(['a', 'b', 'c', 'd', 'e', 'f']);
+    expect(byGroup.plan.later.map(item => item.group)).toEqual(['g', 'h']);
+    expect(byGroup.plan.warnings).toContain('Testing the first 6 of 8; run again for the rest.');
+    expect(byGroup.ops.filter(op => op.kind === 'provider.createKey')).toHaveLength(6);
+    const many = Array.from({ length: 100 }, (_, index) => candidate('a', `m${index}`));
     const byRequests = planProbeRun(context(many), { items: many.map(({ group, model }) => ({ group, model })), maxSpendUsd: 0.5 });
-    expect(byRequests.plan.items).toHaveLength(6);
-    expect(byRequests.ops.flatMap(op => op.kind === 'provider.sendTests' ? op.requests : [])).toHaveLength(12);
+    expect(byRequests.plan.items).toHaveLength(80);
+    expect(byRequests.ops.flatMap(op => op.kind === 'provider.sendTests' ? op.requests : [])).toHaveLength(160);
+    // Sent PARALLEL_TEST_REQUESTS at a time, 160 requests of about 2 s take well under a minute, not five.
+    expect(byRequests.plan.atOnce).toBe(PARALLEL_TEST_REQUESTS);
+    expect(byRequests.plan.aboutSeconds).toBeLessThan(60);
+    // Within the cap: $0.01 affords 5 models of about $0.002; the rest wait for the next run, which gets what is left of the limit.
+    const cheap = planProbeRun(context(many), { items: many.map(({ group, model }) => ({ group, model })), maxSpendUsd: 0.01 });
+    expect(cheap.plan.items).toHaveLength(5);
+    expect(cheap.plan.later).toHaveLength(95);
+    expect(cheap.plan.estimateUsd).toBeLessThanOrEqual(0.01);
+    // One model always goes in an empty run, even above the cap (its requests stop at the key's cap).
+    expect(planProbeRun(context(many), { items: [{ group: 'a', model: 'm0' }], maxSpendUsd: 0.001 }).plan.items).toHaveLength(1);
     // Every request sets max_tokens.
     expect(byRequests.ops.flatMap(op => op.kind === 'provider.sendTests' ? op.requests : []).every(request => request.maxTokens >= 1)).toBe(true);
   });
@@ -373,11 +418,13 @@ describe('price tests on the sample panels', () => {
 
   it('stops 75 s after the first request, so one slow request still leaves time for the next', async () => {
     const w = await seeded();
-    // Each reply takes 50 s: the second still starts (50 s after the first), the third would start at 100 s.
+    // Each reply takes 50 s. The first goes alone; at 50 s the six that are ready start together (the first model's other five, the second model's first); the rest would start after 75 s.
     const slow = (wire: PanelWire): PanelWire => ({ ...wire, withKey: async input => { const reply = await wire.withKey(input); w.clock.now += 50_000; return reply; } });
-    const { steps } = await test(w, 'price_test', 'orbit-gate', { items: [{ group: 'vip', model: 'glm-5.3-flash' }], maxSpendUsd: 0.5 }, { wire: slow });
-    expect(steps[2]!.note).toBe('Sent 2 of 4 requests; 2 answered. Stopped: 75 s passed since the first request.');
-    expect(sentTo(w, '/v1/chat/completions')).toHaveLength(2);
+    const items = [{ group: 'vip', model: 'glm-5.3-flash' }, { group: 'vip', model: 'minimax-m3' }];
+    const { steps } = await test(w, 'price_test', 'orbit-gate', { items, maxSpendUsd: 0.5, requestsPerModel: 6 }, { wire: slow });
+    expect(PARALLEL_TEST_REQUESTS).toBeGreaterThanOrEqual(6);
+    expect(steps[2]!.note).toBe('Sent 7 of 12 requests; 7 answered. Stopped: 75 s passed since the first request.');
+    expect(sentTo(w, '/v1/chat/completions')).toHaveLength(7);
   });
 });
 
@@ -413,7 +460,8 @@ describe('a reply that never comes (apikl, 5 Dec 2026)', () => {
     w.panels.failNext({ upstreamId: 'harbor-relay', method: 'POST', path: '/v1/messages', as: 'no_reply', applied: false });
     const { steps, spend, spentUsd, capUsd, result } = await test(w, 'price_test', 'harbor-relay', { items: [item], maxSpendUsd: 0.5 });
     expect(steps.map(step => step.state)).toEqual(['done', 'done', 'done', 'done', 'done']);
-    expect(steps[2]!.note).toBe('Sent 1 of 1 request; 0 answered. Stopped: No reply within 20 s, so this group’s other requests were not sent.');
+    // One request with no reply stops nothing (13 Dec 2026): only its model's other requests would be skipped.
+    expect(steps[2]!.note).toBe('Sent 1 of 1 request; 0 answered.');
     // The log read waited for a row that never came, then read the key's counter, before the delete.
     const order = w.panels.requests.map(request => `${request.method} ${request.path.split('?')[0]}`);
     expect(order.filter(entry => entry === 'GET /api/v1/usage')).toHaveLength(7);
@@ -568,7 +616,8 @@ describe('a test trial mode refuses (maticai, 7 Dec 2026)', () => {
     };
     await changes.test(scope, 'price_test', 'orbit-gate', { ...input, planHash: plan.hash!, clientToken: 'probe-click-progress-01' });
     const sends = seen.filter(item => item.progress);
-    expect(sends.map(item => item.progress)).toEqual([{ sent: 1, total: 3 }, { sent: 2, total: 3 }, { sent: 3, total: 3 }]);
+    // The first goes alone, then the other two together.
+    expect(sends.map(item => item.progress)).toEqual([{ sent: 1, total: 3 }, { sent: 3, total: 3 }, { sent: 3, total: 3 }]);
     // The key was made and checked before the requests; the log read and the delete come after.
     expect(sends[0]!.states.slice(0, 3)).toEqual(['done', 'done', 'sent']);
     expect(sends[0]!.states.slice(3).every(state => state === 'planned')).toBe(true);
@@ -1678,8 +1727,8 @@ describe('finding the models of a Sub2API group the panel lists none in (9 Dec 2
     const built = planProbeRun(context, { items: [{ group: 'grok heavy', model: 'grok-4.7' }, ...testable.map(({ group, model }) => ({ group, model }))], find: ['grok heavy', 'Gemini Ultra', 'nope'], maxSpendUsd: 0.5 });
     expect(built.plan.find).toEqual(['grok heavy', 'Gemini Ultra']);
     expect(built.plan.warnings).toContain('nope is not a group whose models can be found on Harbor Relay.');
-    // Two groups to find leave one group for tests.
-    expect(new Set(built.plan.items.map(item => item.group)).size).toBeLessThanOrEqual(1);
+    // Two groups to find leave the rest of the run's groups for tests.
+    expect(new Set(built.plan.items.map(item => item.group)).size).toBeLessThanOrEqual(PROBE_RUN_LIMITS.groups - 2);
     expect(built.plan.items.some(item => item.group === 'grok heavy')).toBe(false);
     expect(built.ops[0]).toMatchObject({ kind: 'provider.createKey', providerGroup: 'grok heavy' });
     // An ask is a GET, hashed as one.
@@ -2050,5 +2099,323 @@ describe('cache figures and first tokens in replies', () => {
     expect(showsParts(row)).toBe(false);
     expect(showsParts({ ...row, ratios: { group: 1, model: 2 } })).toBe(true);
     expect(showsParts({ ...row, ratios: { group: 1, model: 2 }, ratiosRounded: true })).toBe(false);
+  });
+});
+
+describe('price tests send their requests side by side (13 Dec 2026)', () => {
+  /** A wire that counts the keyed requests in flight: the most at once, and each request's start and end in order. */
+  const counting = () => {
+    const track = { now: 0, most: 0, events: [] as string[] };
+    const wire = (inner: PanelWire): PanelWire => ({
+      ...inner,
+      withKey: async input => {
+        track.now += 1; track.most = Math.max(track.most, track.now);
+        const body = input.body as { messages?: Array<{ content: unknown }> } | undefined;
+        const first = JSON.stringify(body?.messages?.[0]?.content ?? '').slice(0, 60);
+        track.events.push(`start ${first}`);
+        try { return await inner.withKey(input); } finally { track.now -= 1; track.events.push(`end ${first}`); }
+      },
+    });
+    return { track, wire };
+  };
+
+  /** Each event's key step and request position, from the prompt's tag ("Test <change>-<step>-<position + 1>."). */
+  const tagged = (events: string[]) => events.map(event => {
+    const [, kind, step, index] = /^(start|end) "Test [^-]+-(\d+)-(\d+)\./.exec(event) ?? [];
+    return { kind, step: Number(step), index: Number(index) - 1 };
+  });
+  const sameModel = [{ group: 'vip', model: 'glm-5.3-flash' }, { group: 'vip', model: 'minimax-m3' }];
+
+  /** Four token-priced models of orbit-gate's vip group. */
+  const fourModels = async (w: World) => (await w.service.testContext('orbit-gate', w.clock.now)).candidates.filter(item => item.group === 'vip' && item.api).slice(0, 4).map(({ group, model }) => ({ group, model }));
+
+  it('sends the key’s first request alone, then each model’s first, then the rest, up to PARALLEL_TEST_REQUESTS at a time, and plans the time that takes', async () => {
+    const w = await seeded();
+    const { track, wire } = counting();
+    const items = await fourModels(w);
+    expect(items).toHaveLength(4);
+    const { steps, built } = await test(w, 'price_test', 'orbit-gate', { items, maxSpendUsd: 0.5, requestsPerModel: 6 }, { wire });
+    expect(steps[2]!.note).toBe('Sent 24 of 24 requests; 24 answered.');
+    // After the first: the first model's other five and the other three models' firsts, eight at once.
+    expect(track.most).toBe(PARALLEL_TEST_REQUESTS);
+    // The first ends before any other starts.
+    expect(track.events[1]).toMatch(/^end /);
+    // The other models' firsts (positions 6, 12 and 18) start before the first model's other requests.
+    const starts = tagged(track.events).filter(event => event.kind === 'start').map(event => event.index);
+    expect(starts.slice(0, 5)).toEqual([0, 6, 12, 18, 1]);
+    expect(built.plan.steps.find(step => step.text.startsWith('Send '))?.text).toContain(`up to ${PARALLEL_TEST_REQUESTS} at a time`);
+  });
+
+  it('sends a provider group’s requests while the next group’s key is made and its requests sent, and still makes the keys one by one', async () => {
+    const w = await seeded({ firstByteMs: () => 300, tokensPerSec: 60 });
+    const { track, wire } = counting();
+    const items = [{ group: 'default', model: 'claude-sonnet-5-5' }, { group: 'codex', model: 'gpt-6-luna' }];
+    const { steps, built } = await test(w, 'price_test', 'harbor-relay', { items, maxSpendUsd: 0.5, requestsPerModel: 3 }, { wire });
+    expect(steps.map(step => `${step.op.kind} ${step.state}`)).toEqual([
+      'provider.createKey done', 'provider.checkKey done', 'provider.sendTests done',
+      'provider.createKey done', 'provider.checkKey done', 'provider.sendTests done',
+      'provider.readTestLogs done', 'provider.deleteKey done', 'provider.deleteKey done',
+    ]);
+    expect(built.ops.filter(op => op.kind === 'provider.sendTests').every(op => op.together)).toBe(true);
+    // The second group's first request starts before the first group's first ends.
+    const events = tagged(track.events);
+    const at = (kind: string, step: number, index: number) => events.findIndex(event => event.kind === kind && event.step === step && event.index === index);
+    expect(at('start', 3, 0)).toBeGreaterThan(-1);
+    expect(at('start', 3, 0)).toBeLessThan(at('end', 0, 0));
+    // Each key's cap is its share of the run's limit (in the panel's balance unit): together they stay within it.
+    const usdPerRaw = (await w.service.detail('harbor-relay')).upstream.usdPerRawUnit;
+    const caps = sentTo(w, '/api/v1/keys').filter(request => request.method === 'POST').map(request => (request.body as { quota: number }).quota * usdPerRaw);
+    expect(caps).toHaveLength(2);
+    expect(caps.every(cap => cap > 0)).toBe(true);
+    expect(caps.reduce((sum, cap) => sum + cap, 0)).toBeLessThanOrEqual(0.5 + 1e-9);
+    // Within the run's time: both groups took about as long as one.
+    expect(steps[5]!.note).toBe('Sent 3 of 3 requests; 3 answered.');
+  });
+
+  it('a 429 while several are in flight sends that request again, with fewer at once from then on', async () => {
+    const w = await seeded();
+    const { track, wire: count } = counting();
+    let refused = 0, mostAfter = 0;
+    const limited = (inner: PanelWire): PanelWire => {
+      const counted = count(inner);
+      return {
+        ...counted,
+        withKey: async input => {
+          if (refused) mostAfter = Math.max(mostAfter, track.now + 1);
+          if (!refused && track.now >= 1) { refused += 1; return { status: 429, headers: {}, body: { error: { message: 'Too many requests at once' } } }; }
+          return counted.withKey(input);
+        },
+      };
+    };
+    const { steps, result } = await test(w, 'price_test', 'orbit-gate', { items: sameModel, maxSpendUsd: 0.5, requestsPerModel: 6 }, { wire: limited });
+    expect(refused).toBe(1);
+    // Every request answered, the refused one counted once; six were in flight, so five at a time from then on.
+    expect(steps[2]!.note).toBe('Sent 12 of 12 requests; 12 answered. The panel refused requests sent at once (HTTP 429), so the rest went 5 at a time.');
+    expect((result as unknown as ProbeResult).items.map(item => item.requests)).toEqual([6, 6]);
+    expect(mostAfter).toBeLessThanOrEqual(PARALLEL_TEST_REQUESTS);
+  });
+
+  it('a quick test (the Test button) sends its first request alone, writing the cache, then the rest together', async () => {
+    const w = await seeded({ firstByteMs: () => 300, tokensPerSec: 60 });
+    const { revision, ...values } = await w.service.store.readSettings();
+    await w.service.store.saveSettings({ ...values, quickTestRequests: 5 }, revision);
+    const { track, wire } = counting();
+    const { result, built } = await test(w, 'speed_test', 'harbor-relay', { group: 'default', model: 'claude-sonnet-5-5', maxSpendUsd: 0.5, test: 'model' } as ModelTestRunInput, { wire });
+    expect(track.events[1]).toMatch(/^end /);
+    expect(track.most).toBe(4);
+    const reply = result as unknown as ModelTestResult;
+    // Timed as before: each request its own first token and end.
+    expect(reply.test).toMatchObject({ requests: 5, answered: 5, ttftMs: 300, latencyMs: 2_300, tokensPerSec: 60 });
+    expect(reply.test.cache.state).toBe('hit');
+    expect(built.plan.steps.find(step => step.text.startsWith('Send '))?.text).toContain('the first alone, writing the cache, then the rest together');
+    // About the time it takes: the first, then the others at once.
+    expect(built.plan.aboutSeconds).toBeLessThan(5 * 4);
+  });
+
+  it('knows a refusal for too many at once by its status, or by its words on another status (13 Dec 2026)', () => {
+    expect(tooManyAtOnce(429, '')).toBe(true);
+    expect(tooManyAtOnce(503, 'Concurrency limit exceeded for user, please retry later')).toBe(true);
+    expect(tooManyAtOnce(500, 'Too many concurrent requests')).toBe(true);
+    expect(tooManyAtOnce(403, '当前令牌并发数已达上限')).toBe(true);
+    expect(tooManyAtOnce(400, '请求过于频繁，请稍后再试')).toBe(true);
+    expect(tooManyAtOnce(502, '', 'concurrency_limit_exceeded')).toBe(true);
+    // A provider that is only busy or has no account free: one at a time would not help.
+    expect(tooManyAtOnce(529, 'Overloaded')).toBe(false);
+    expect(tooManyAtOnce(503, 'No available accounts')).toBe(false);
+    expect(tooManyAtOnce(503, '当前分组上游负载已饱和，请稍后再试')).toBe(false);
+    expect(tooManyAtOnce(402, 'Insufficient balance')).toBe(false);
+    expect(tooManyAtOnce(200, 'concurrency')).toBe(false);
+  });
+
+  it('a concurrency limit answered with another status (503 “Concurrency limit exceeded”) is treated as a 429: sent again, with fewer at once', async () => {
+    const w = await seeded();
+    const { track, wire: count } = counting();
+    let refused = 0;
+    const limited = (inner: PanelWire): PanelWire => {
+      const counted = count(inner);
+      return {
+        ...counted,
+        withKey: async input => {
+          if (!refused && track.now >= 1) { refused += 1; return { status: 503, headers: {}, body: { error: { message: 'Concurrency limit exceeded for user, please retry later', type: 'concurrency_limit' } } }; }
+          return counted.withKey(input);
+        },
+      };
+    };
+    const { steps, result } = await test(w, 'price_test', 'orbit-gate', { items: sameModel, maxSpendUsd: 0.5, requestsPerModel: 6 }, { wire: limited });
+    expect(refused).toBe(1);
+    expect(steps[2]!.note).toBe('Sent 12 of 12 requests; 12 answered. The panel refused requests sent at once (HTTP 503), so the rest went 5 at a time.');
+    // The model was not given up on: both answered every request.
+    expect((result as unknown as ProbeResult).items.map(item => [item.requests, item.ok])).toEqual([[6, true], [6, true]]);
+    expect(track.most).toBeLessThanOrEqual(PARALLEL_TEST_REQUESTS);
+  });
+
+  it('a 503 that is not about requests at once still skips that model’s other requests, as before', async () => {
+    const w = await seeded();
+    const { track, wire: count } = counting();
+    let refused = 0;
+    const busy = (inner: PanelWire): PanelWire => {
+      const counted = count(inner);
+      return {
+        ...counted,
+        withKey: async input => {
+          if (!refused && track.now >= 1) { refused += 1; return { status: 503, headers: {}, body: { error: { message: 'No available accounts' } } }; }
+          return counted.withKey(input);
+        },
+      };
+    };
+    const { steps } = await test(w, 'price_test', 'orbit-gate', { items: sameModel, maxSpendUsd: 0.5, requestsPerModel: 6 }, { wire: busy });
+    expect(refused).toBe(1);
+    expect(steps[2]!.note).not.toContain('at a time');
+  });
+
+  it('learns a panel that takes only 3 at once: every request is answered, and its next tests start at what it took, for a day', async () => {
+    const w = await seeded();
+    const { track, wire: count } = counting();
+    let refused = 0;
+    // The panel refuses a request when 3 are in flight already.
+    const three = (inner: PanelWire): PanelWire => {
+      const counted = count(inner);
+      return { ...counted, withKey: async input => track.now >= 3 ? (refused += 1, { status: 429, headers: {}, body: { error: { message: 'Concurrency limit exceeded for user, please retry later' } } }) : counted.withKey(input) };
+    };
+    const items = await fourModels(w);
+    const { steps } = await test(w, 'price_test', 'orbit-gate', { items, maxSpendUsd: 0.5, requestsPerModel: 6 }, { wire: three });
+    expect(refused).toBeGreaterThan(0);
+    const note = steps[2]!.note!;
+    expect(note).toMatch(/^Sent 24 of 24 requests; 24 answered\. The panel refused requests sent at once \(HTTP 429\), so the rest went (one|[23]) at a time\.$/);
+    expect(track.most).toBeLessThanOrEqual(3);
+    // Kept on the provider: the next plan sends that many at once.
+    const learned = (await w.service.store.getProvider('orbit-gate'))!.testAtOnce!;
+    expect(learned.value).toBeLessThanOrEqual(3);
+    const next = await w.service.planTests('orbit-gate', 'price_test', { items, maxSpendUsd: 0.5 }, w.clock.now);
+    expect(next.plan.atOnce).toBe(learned.value);
+    expect(next.ops.find(op => op.kind === 'provider.sendTests')).toMatchObject({ atOnce: learned.value });
+    // A day later, Settings' number is tried again.
+    expect((await w.service.planTests('orbit-gate', 'price_test', { items, maxSpendUsd: 0.5 }, w.clock.now + 25 * 3_600_000)).plan.atOnce).toBe(PARALLEL_TEST_REQUESTS);
+  });
+
+  it('sends as many at once as Settings say (1 to MAX_PARALLEL_TEST_REQUESTS)', async () => {
+    const w = await seeded();
+    expect(settingsInputSchema.shape.testRequestsAtOnce.safeParse(MAX_PARALLEL_TEST_REQUESTS).success).toBe(true);
+    expect(settingsInputSchema.shape.testRequestsAtOnce.safeParse(MAX_PARALLEL_TEST_REQUESTS + 1).success).toBe(false);
+    expect(settingsInputSchema.shape.testRequestsAtOnce.safeParse(0).success).toBe(false);
+    const { revision, ...values } = await w.service.store.readSettings();
+    await w.service.store.saveSettings({ ...values, testRequestsAtOnce: 2 }, revision);
+    const { track, wire } = counting();
+    const { built, steps } = await test(w, 'price_test', 'orbit-gate', { items: await fourModels(w), maxSpendUsd: 0.5, requestsPerModel: 3 }, { wire });
+    expect(built.plan.atOnce).toBe(2);
+    expect(built.plan.steps.find(step => step.text.startsWith('Send '))?.text).toContain('up to 2 at a time');
+    expect(track.most).toBe(2);
+    expect(steps[2]!.note).toBe('Sent 12 of 12 requests; 12 answered.');
+  });
+
+  it('a model whose request gets no reply has only its own other requests skipped; the other models go on (13 Dec 2026)', async () => {
+    const w = await seeded();
+    const items = await fourModels(w);
+    // The first request (the first model's) gets no reply.
+    w.panels.failNext({ upstreamId: 'orbit-gate', method: 'POST', path: '/v1/chat/completions', as: 'no_reply', applied: false });
+    const { steps, result } = await test(w, 'price_test', 'orbit-gate', { items, maxSpendUsd: 0.5, requestsPerModel: 3 });
+    expect(steps[2]!.note).toBe('Sent 10 of 12 requests; 9 answered.');
+    const byModel = (result as unknown as ProbeResult).items;
+    expect(byModel.filter(entry => entry.ok)).toHaveLength(3);
+    expect(byModel.find(entry => entry.model === items[0]!.model)).toMatchObject({ ok: false });
+  });
+
+  it('three requests in a row with no reply stop the group: the panel looks down', async () => {
+    const w = await seeded();
+    const items = await fourModels(w);
+    // The panel stops answering: no request gets a reply.
+    for (let count = 0; count < 12; count += 1) w.panels.failNext({ upstreamId: 'orbit-gate', method: 'POST', path: '/v1/chat/completions', as: 'no_reply', applied: false });
+    const { steps } = await test(w, 'price_test', 'orbit-gate', { items, maxSpendUsd: 0.5, requestsPerModel: 3 });
+    expect(steps[2]!.note).toContain('Stopped: 3 requests in a row got no reply');
+    expect(steps[2]!.note).toContain('so this group’s other requests were not sent');
+  });
+
+  it('a passing server error (502) is sent once more a little later, and its answer counts', async () => {
+    const w = await seeded();
+    let failed = 0;
+    const flaky = (inner: PanelWire): PanelWire => ({ ...inner, withKey: async input => failed++ ? inner.withKey(input) : { status: 502, headers: {}, body: { error: { message: 'Bad gateway' } } } });
+    const start = w.clock.now;
+    const { steps, result } = await test(w, 'price_test', 'orbit-gate', { items: [{ group: 'vip', model: 'glm-5.3-flash' }], maxSpendUsd: 0.5, requestsPerModel: 2 }, { wire: flaky });
+    expect(steps[2]!.note).toBe('Sent 2 of 2 requests; 2 answered. 1 sent again after a passing error.');
+    expect((result as unknown as ProbeResult).items[0]).toMatchObject({ ok: true, requests: 2 });
+    expect(w.clock.now - start).toBeGreaterThanOrEqual(2_000);
+  });
+
+  it('gives a run whose requests take longer more time, up to 4 minutes, and its window 15 s more', () => {
+    expect(maxMsFor(10)).toBe(75_000);
+    expect(maxMsFor(150)).toBe(218_000);
+    expect(maxMsFor(1_000)).toBe(240_000);
+    expect(testWindowOf({ ops: [] })).toBe(90_000);
+    expect(testWindowOf({ ops: [{ kind: 'provider.sendTests', upstreamId: 'p', upstreamName: 'P', platform: 'sub2api', key: { step: 0 } as never, name: 'k', mode: 'price', requests: [], maxMs: 218_000 }] })).toBe(233_000);
+  });
+
+  it('reads every page of a key’s log rows when its requests are more than a page holds (One API: 10 a page)', async () => {
+    const w = await seeded();
+    const { steps } = await test(w, 'price_test', 'orbit-gate', { items: await fourModels(w), maxSpendUsd: 0.5, requestsPerModel: 6 });
+    expect(steps[2]!.note).toBe('Sent 24 of 24 requests; 24 answered.');
+    // 24 rows: pages 0, 1 and 2 of the key's log; one page alone would find 10.
+    expect(steps[3]!.note).toBe('Read back 24 of 24 log rows.');
+    const pages = new Set(w.panels.requests.filter(request => request.path.startsWith('/api/log/self')).map(request => new URLSearchParams(request.path.split('?')[1]).get('p')));
+    expect([...pages].sort()).toEqual(['0', '1', '2']);
+  });
+
+  it('a 429 when it was alone stops the key, as before', async () => {
+    const w = await seeded();
+    const refuse = (inner: PanelWire): PanelWire => ({ ...inner, withKey: async () => ({ status: 429, headers: {}, body: { error: { message: 'Quota used up' } } }) });
+    const { steps } = await test(w, 'price_test', 'orbit-gate', { items: [{ group: 'vip', model: 'glm-5.3-flash' }], maxSpendUsd: 0.5, requestsPerModel: 6 }, { wire: refuse });
+    expect(steps[2]!.note).toMatch(/^Sent 1 of 6 requests; 0 answered\. Stopped: HTTP 429/);
+  });
+});
+
+describe('measure speed and cache in Test prices (13 Dec 2026)', () => {
+  const input = { items: [{ group: 'codex', model: 'gpt-6-luna' }], maxSpendUsd: 0.5, requestsPerModel: 2, measure: true };
+
+  it('offers it for each model priced by tokens, with what it adds', async () => {
+    const w = await seeded();
+    const plan = await w.service.probePlan('harbor-relay');
+    const luna = plan.candidates.find(candidate => candidate.group === 'codex' && candidate.model === 'gpt-6-luna');
+    expect(luna?.measure?.requests).toBe(DEFAULT_QUICK_TEST_REQUESTS);
+    expect(luna?.measure?.estimateUsd).toBeGreaterThan(0);
+    expect(probePlanInputSchema.safeParse(input).success).toBe(true);
+  });
+
+  it('adds the quick test’s requests after the price requests, one prompt of their own, and is part of the hash', async () => {
+    const w = await seeded();
+    const built = await w.service.planTests('harbor-relay', 'price_test', input, w.clock.now);
+    const sent = built.ops.flatMap(op => op.kind === 'provider.sendTests' ? op.requests : []);
+    expect(sent.map(request => request.quick ? 'quick' : request.cached ? 'pair' : 'price')).toEqual(['price', 'price', 'quick', 'quick', 'quick']);
+    expect(sent.filter(request => request.quick).every(request => request.cached && request.inputTokens === CACHE_PROMPT_TOKENS && request.maxTokens === QUICK_OUTPUT_TOKENS)).toBe(true);
+    expect(built.plan.steps.find(step => step.text.startsWith('Send '))?.text).toContain('3 measure speed and cache as the Test button does');
+    const plain = await w.service.planTests('harbor-relay', 'price_test', { ...input, measure: false }, w.clock.now);
+    expect(plain.plan.hash).not.toBe(built.plan.hash);
+    expect(plain.ops.flatMap(op => op.kind === 'provider.sendTests' ? op.requests : []).some(request => request.quick)).toBe(false);
+  });
+
+  it('fills the model’s speed and cache figures, as the Test button does, from those requests only, and finds its price', async () => {
+    // Replies that take time, so there is something to time.
+    const w = await seeded({ firstByteMs: () => 300, tokensPerSec: 60 });
+    const { result } = await test(w, 'price_test', 'harbor-relay', input);
+    const item = (result as unknown as ProbeResult).items[0]!;
+    expect(item.ok).toBe(true);
+    const kept = (await w.service.detail('harbor-relay')).modelTests ?? [];
+    const figures = kept.find(entry => entry.group === 'codex' && entry.model === 'gpt-6-luna');
+    expect(figures).toMatchObject({ requests: 3, answered: 3, outputTokens: QUICK_OUTPUT_TOKENS });
+    expect(figures!.ttftMs).not.toBeNull();
+    expect(figures!.tokensPerSec).not.toBeNull();
+    expect(figures!.cache.state).toBe('hit');
+    // Its cache pair note stays for the cache pair only: none was asked for.
+    expect(item.cache).toBeUndefined();
+  });
+
+  it('keeps the older figures when none of its speed and cache requests was answered', async () => {
+    const w = await seeded();
+    await test(w, 'speed_test', 'harbor-relay', { group: 'codex', model: 'gpt-6-luna', maxSpendUsd: 0.5, test: 'model' });
+    const before = (await w.service.detail('harbor-relay')).modelTests?.[0];
+    expect(before?.answered).toBeGreaterThan(0);
+    // Every request with the long prompt is refused.
+    const refuseLong = (inner: PanelWire): PanelWire => ({ ...inner, withKey: async request => JSON.stringify(request.body).length > 5_000 ? { status: 500, headers: {}, body: { error: { message: 'Busy' } } } : inner.withKey(request) });
+    await test(w, 'price_test', 'harbor-relay', input, { wire: refuseLong });
+    const after = (await w.service.detail('harbor-relay')).modelTests?.find(entry => entry.model === 'gpt-6-luna');
+    expect(after?.changeId).toBe(before?.changeId);
   });
 });

@@ -98,6 +98,14 @@ type OpBase = {
    */
   subtractive?: boolean;
   keepers?: Keeper[];
+  /**
+   * Starts, and the run goes on to its next steps without waiting for it (a
+   * price test's sending step: the next provider group's key is made, and its
+   * requests sent, while this group's are in flight; 13 Dec 2026). The run
+   * waits for every step it started so before an `always` step and before
+   * it ends, and starts no other step once one of them did not end done.
+   */
+  together?: true;
 };
 
 /** Accounts that must still serve a model in a group (any one, schedulable) when a subtractive op runs. */
@@ -252,11 +260,22 @@ export type TestRequest = {
    * mark it for caching (`cache_control`); OpenAI-style caching is automatic.
    */
   cached?: true;
+  /**
+   * A price test's "Measure speed and cache": one of its model's quick-test
+   * requests (always `cached` too). They share their own prompt, apart from
+   * a cache pair's, and only they make the model's speed and cache figures.
+   */
+  quick?: true;
 };
 
 /**
- * Sends a key's test requests one at a time; stops at its quota or `maxMs`
- * after the first. Never resent. `models` (Sub2API panels): no request; one
+ * Sends a key's test requests: a price test's and a quick test's up to
+ * PARALLEL_TEST_REQUESTS at a time for the whole run (the key's first alone,
+ * then each model's first, then the rest; a shared prompt's first before the
+ * others that read it), a speed test's one at a time; stops at its quota or
+ * `maxMs` after the first. Never resent, except a request a panel refused
+ * with 429 while others were in flight (not handled, so not charged): sent
+ * once more, alone, and the run's other requests one at a time. `models` (Sub2API panels): no request; one
  * `GET /v1/models` with the key asks which models its group serves, which
  * calls no model and costs nothing (found-models.ts).
  */
@@ -268,6 +287,8 @@ export type ProviderSendTestsOp = OpBase & {
   mode: 'price' | 'speed' | 'models' | 'model';
   requests: TestRequest[];
   maxMs: number;
+  /** How many of the run's requests are in flight at once at most (a price test's and a quick test's); left out: PARALLEL_TEST_REQUESTS. */
+  atOnce?: number;
 };
 
 /**
