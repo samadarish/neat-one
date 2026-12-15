@@ -123,6 +123,13 @@ export type UpstreamRecord = {
   /** The newest quick test of each model in each group (probe-live.ts modelTestOf), at most MODEL_TESTS_KEPT. Kept in the record's jsonb. */
   modelTests?: ModelTest[];
   /**
+   * A test finished before the panel listed all its log rows: when the next
+   * background sync is due early to look for them (schedule.ts nextSyncDue),
+   * and how many such looks are left (TEST_ROWS_LOOKS). Cleared once nothing
+   * is waiting. Kept in the record's jsonb.
+   */
+  testRowsDue?: { at: string; left: number };
+  /**
    * How many test requests at once the panel took, when it refused more
    * (too many at once) in a test: the next tests start there for
    * TEST_LIMIT_KEPT_MS (a day), not at the Settings' number. Kept in the

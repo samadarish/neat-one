@@ -283,9 +283,10 @@ export function ProbeModal({ upstream, open, onClose, onDone, onNotice, mode = '
   const [cap, setCap] = useState(defaultLimit);
   // Requests per model: Automatic (what each price still needs), or the owner's own count for every model (the owner's ask, 9 Dec 2026).
   const [perModel, setPerModel] = useState<number | 'auto'>('auto');
-  // Also find cache prices: two more requests for each ticked model whose cache price a test can find (off unless switched on).
-  const [findCache, setFindCache] = useState(false);
-  // Measure speed and cache: each ticked model priced by tokens also gets its quick test's requests (on unless switched off).
+  // Also find cache prices: two more requests for each ticked model whose cache price a test can find.
+  // On each time the dialog opens, as the Test button always does (the owner's ask, 14 Dec 2026; off unless switched on before).
+  const [findCache, setFindCache] = useState(true);
+  // Measure speed and cache: each ticked model priced by tokens also gets its quick test's requests (on each time the dialog opens).
   const [measureOn, setMeasureOn] = useState(true);
   const [rest, setRest] = useState<Rest>();
   const [result, setResult] = useState<ProbeResult>();
@@ -405,7 +406,7 @@ export function ProbeModal({ upstream, open, onClose, onDone, onNotice, mode = '
     if (!open) return;
     ticksSet.current = false;
     setResult(undefined); setOutcome(undefined); setFollowUp(undefined); setCleaning(undefined); setStopped(undefined); setSending(undefined); tracked.reset(); setCap(defaultLimit); setUntestable(new Map()); setSearch(''); setShowKnown(false);
-    setPerModel('auto'); setFindCache(false); setRest(undefined); setFormat.reset();
+    setPerModel('auto'); setFindCache(true); setMeasureOn(true); setRest(undefined); setFormat.reset();
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     // Ticked once per opening. Test prices: missing prices and one listed price per group. Model discovery: every group it can ask.

@@ -9,6 +9,7 @@ import { marksAfterSync } from './not-served.js';
 import { credentialsUnreadable } from './secrets.js';
 import type { ProviderSnapshot, StoredAuth, UpstreamRecord } from './store.js';
 import { settlePendingTests } from './test-spend.js';
+import { nextTestRowsLook } from './schedule.js';
 import { TransportError, type ReadOptions, type UpstreamTransport } from './transport.js';
 
 /** A provider's stored sign-in, opened: what was stored, for the origin it was opened for, and whether it needs sealing with the current key. */
@@ -103,6 +104,14 @@ async function settleTests(context: UpstreamContext, id: string, now: number): P
     const record = await context.store.getProvider(id);
     const usdPerRaw = record ? usdPerRawOf(record, await context.store.readSnapshot(id), await context.store.readSettings()) : null;
     await settlePendingTests(context.store, id, { now, usdPerRaw });
+    // A test waiting for its rows: look again a little later, or stop looking early once none is waiting.
+    if (record?.testRowsDue) {
+      const waiting = (await context.store.pendingSpend(id, '0000-01-01')).length > 0;
+      await context.edit(id, async current => {
+        const next = nextTestRowsLook(current.testRowsDue, waiting, now);
+        if (next) current.testRowsDue = next; else delete current.testRowsDue;
+      });
+    }
   } catch { /* Settled at the next sync. */ }
 }
 

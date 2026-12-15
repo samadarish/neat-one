@@ -54,10 +54,11 @@ export function VerdictCard({ upstream, expanded, onSetup }: { upstream: Upstrea
   const Icon = look.icon;
   const useful = verdict.lines.filter(line => line.kind === 'cheaper' || line.kind === 'fills_gap');
   const shown = all ? verdict.lines : verdict.lines.slice(0, Math.max(5, useful.length));
-  /** The set-up dialog opens on the line's groups, with every model of that pair this provider would help. */
-  const preset = (line: VerdictLine): SetupPreset => ({
+  /** The set-up dialog opens on the line's groups, with every model of that pair this provider would help marked as suggested; a line's own Set up switches its model on. */
+  const preset = (line: VerdictLine, pressed = false): SetupPreset => ({
     upstreamId: upstream.id, upstreamName: upstream.name, group: line.providerGroup, groupId: line.groupId,
     models: useful.filter(other => other.groupId === line.groupId && other.providerGroup === line.providerGroup).map(other => other.model),
+    ...(pressed ? { turnOn: [line.model] } : {}),
   });
 
   return <Card className={`pd-verdict ${look.tone}`}>
@@ -91,7 +92,7 @@ export function VerdictCard({ upstream, expanded, onSetup }: { upstream: Upstrea
         <td className="align-right mono">{line.requests.toLocaleString('en-US')}</td>
         <td className="align-right">{line.kind === 'cheaper' ? <b className="mono pd-text-success">+{balance(line.gainUsd)}</b> : <span className="pd-muted">{kindText[line.kind]}</span>}</td>
         <td className="align-right">{line.kind === 'cheaper' || line.kind === 'fills_gap'
-          ? <button className="button button-secondary pd-button-sm" onClick={() => onSetup(preset(line))} title={writesOff ? `See what it would do. ${writesOff}` : undefined}><PlugZap size={13} /> Set up</button>
+          ? <button className="button button-secondary pd-button-sm" onClick={() => onSetup(preset(line, true))} title={writesOff ? `See what it would do. ${writesOff}` : undefined}><PlugZap size={13} /> Set up</button>
           : line.kind === 'serving' ? <span className="pd-muted">In use</span> : null}</td>
       </tr>)}</tbody>
     </table></div>}

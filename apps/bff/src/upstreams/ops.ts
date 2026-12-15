@@ -266,6 +266,11 @@ export type TestRequest = {
    * a cache pair's, and only they make the model's speed and cache figures.
    */
   quick?: true;
+  /**
+   * The reply it asks for, in tokens, when `maxTokens` is set higher (speed-and-cache requests:
+   * room for a thinking model to think, then still a short answer; 14 Dec 2026). Left out: `maxTokens`.
+   */
+  askTokens?: number;
 };
 
 /**

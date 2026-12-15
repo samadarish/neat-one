@@ -54,7 +54,7 @@ import type { DemoPanels } from './panels.js';
  */
 
 /** A fault for the next matching panel request. */
-export type FakePanelFault = { upstreamId: string; method?: HttpMethod; path: string | RegExp; as: 'timeout' | '500' | '401' | '429' | 'html404' | 'success_false' | 'no_reply' | 'charged_no_reply' | 'model_404' | 'balance_403'; applied: boolean; appearAfterMs?: number };
+export type FakePanelFault = { upstreamId: string; method?: HttpMethod; path: string | RegExp; as: 'timeout' | '500' | '401' | '429' | 'html404' | 'success_false' | 'no_reply' | 'charged_no_reply' | 'model_404' | 'balance_403' | 'hidden_thinking'; applied: boolean; appearAfterMs?: number };
 
 /** A request a sample panel received: no key, no Authorization value. */
 export type FakePanelRequest = { upstreamId: string; method: HttpMethod; path: string; body?: unknown; headers: Record<string, string>; at: number };
@@ -287,6 +287,8 @@ export class FakePanels {
       case 'no_reply': case 'charged_no_reply': throw new WireError('timeout', null, null, 'No reply within 15 s.');
       case 'model_404': throw new WireError('http', 404, null, 'The panel answered with HTTP 404.');
       case 'balance_403': throw new WireError('http', 403, null, 'The panel answered with HTTP 403.');
+      // A model's reply that leaves its thinking out: a panel call it meets is answered as usual.
+      case 'hidden_thinking': return run(this.now());
     }
   }
 
@@ -529,7 +531,12 @@ export class FakePanels {
     const parts = messages.map(message => promptPart(message.content));
     const prompt = parts.map(part => part.text).join(' ');
     const words = prompt.split(/\s+/).filter(Boolean).length;
-    const inputTokens = Math.max(1, words + 8), outputTokens = maxTokens;
+    // It writes what it was asked for (testPrompt: N numbered lines of about 8 tokens) when its limit leaves room for more; else up to the limit.
+    const asked = /Write exactly (\d+) numbered lines/.exec(prompt);
+    const askedTokens = asked ? Number(asked[1]) * 8 : null;
+    const inputTokens = Math.max(1, words + 8), outputTokens = askedTokens !== null && maxTokens > askedTokens + 8 ? askedTokens : maxTokens;
+    // A thinking model on a relay that leaves its thinking out of the reply (zzshu's gemini-3.8-flash, 14 Dec 2026): the text comes at the very end, the reply's usage says 0 output tokens, the row bills them all.
+    const hiddenThinking = fault?.as === 'hidden_thinking' && api === 'chat';
     // The prompt cache: a prompt of CACHE_MIN_TOKENS or more is cached, OpenAI-style by itself, Claude-format only when marked.
     // Its text is read from the cache when the same model was sent it within CACHE_TTL_MS; else a Claude-format one writes it.
     // One API keeps no cache figures, so it shows none.
@@ -604,7 +611,7 @@ export class FakePanels {
     const headers: Record<string, string> = panel.platform === 'sub2api' ? { 'x-client-request-id': requestId } : {};
     // The usage a reply gives: Claude's input leaves the cache out and names it apart; OpenAI's counts it in and names what was cached.
     const claudeUsage = `"input_tokens":${fresh},"cache_read_input_tokens":${cacheRead},"cache_creation_input_tokens":${cacheWrite}`;
-    const chatUsage = { prompt_tokens: inputTokens, completion_tokens: outputTokens, total_tokens: inputTokens + outputTokens, ...(caches ? { prompt_tokens_details: { cached_tokens: cacheRead } } : {}) };
+    const chatUsage = { prompt_tokens: inputTokens, completion_tokens: hiddenThinking ? 0 : outputTokens, total_tokens: inputTokens + (hiddenThinking ? 0 : outputTokens), ...(caches ? { prompt_tokens_details: { cached_tokens: cacheRead } } : {}) };
     if (request.stream === true) {
       const text = api === 'messages'
         ? `event: message_start\ndata: {"type":"message_start","message":{"model":"${model}","usage":{${claudeUsage},"output_tokens":1}}}\n\n`
@@ -614,7 +621,7 @@ export class FakePanels {
           + 'event: message_stop\ndata: {"type":"message_stop"}\n\n'
         : `data: {"choices":[{"delta":{"role":"assistant","content":""}}]}\n\ndata: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[],"usage":${JSON.stringify(chatUsage)}}\n\ndata: [DONE]\n\n`;
       // The first token arrives, then the rest at the panel's speed.
-      const cut = text.indexOf(api === 'messages' ? 'event: message_delta' : 'data: {"choices":[]');
+      const cut = text.indexOf(api === 'messages' ? 'event: message_delta' : hiddenThinking ? 'data: {"choices":[{"delta":{"content":"ok"' : 'data: {"choices":[]');
       input.onChunk?.(text.slice(0, cut));
       if (this.tokensPerSec && this.pause) await this.pause(outputTokens / this.tokensPerSec * 1000);
       input.onChunk?.(text.slice(cut));

@@ -529,6 +529,8 @@ a.pd-served-chip:hover { border-color: var(--primary); }
 .pd-serve-table td:last-child, .pd-serve-table th:last-child { width: 1%; padding-right: 16px; }
 .pd-serve-table tbody tr { cursor: pointer; }
 .pd-serve-table tbody tr.pd-serve-on td { background: color-mix(in srgb, var(--brand-soft) 55%, transparent); }
+.pd-serve-table tbody tr.pd-serve-in-use { cursor: default; }
+.pd-serve-table tbody tr.pd-serve-in-use td { background: color-mix(in srgb, var(--brand-soft) 25%, transparent); }
 .pd-serve-health { display: inline-flex; flex-direction: column; gap: 2px; }
 .pd-serve-health small { font-size: 11px; }
 .pd-serve-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }

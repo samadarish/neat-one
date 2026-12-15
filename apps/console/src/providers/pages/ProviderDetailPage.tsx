@@ -349,7 +349,7 @@ function PricesSection({ data, initialLayout, onNotice, onSetup }: { data: Upstr
     <td onClick={event => event.stopPropagation()}><SourceBadge price={price} upstreamName={data.upstream.name} onOpen={() => setDerivation(price)} /></td>
     <td className="pd-row-test" onClick={event => event.stopPropagation()}>
       <button className="button button-secondary pd-button-sm" onClick={() => setTesting(price)} disabled={Boolean(price.notServed)}
-        title={price.notServed ? 'The panel said it does not serve this model in this group.' : `Quick test of ${price.model}: latency, time to the first token, the cache and the speed, with a few paid requests (how many is set in Settings)`}>
+        title={price.notServed ? 'The panel said it does not serve this model in this group.' : `Test ${price.model}, as Test prices does: its price from the panel’s logs, then latency, time to the first token, the cache and the speed, with a few paid requests`}>
         <Timer size={13} /> Test
       </button>
     </td>

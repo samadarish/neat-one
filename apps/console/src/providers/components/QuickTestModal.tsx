@@ -7,10 +7,10 @@ import { WritesOffNote } from './Layout';
 import { TrialNote } from './ChangeSteps';
 import { ChangeResult, TrackedStatus, type FollowUp } from './ChangeRun';
 import { FollowUpModal } from './UndoModal';
-import { TestPlanView, budgetText, chargeSentence, smallUsd, spendLimitProblem, useDefaultLimit } from './ProbeModal';
+import { ProbeResults, TestPlanView, budgetText, chargeSentence, smallUsd, spendLimitProblem, useDefaultLimit } from './ProbeModal';
 import type { Notify } from './Toast';
 import { useTrackedSend } from '../lib/changes';
-import { changesApi, useChangeOff, useDashboardMode, useModelTestPlan, useSettings } from '../lib/upstreams';
+import { changesApi, useChangeOff, useDashboardMode, useModelTestPlan, useSettings, useUpstreamsMeta } from '../lib/upstreams';
 import { count, dateTime } from '../lib/format';
 import { SendProgress } from './SendProgress';
 
@@ -43,19 +43,23 @@ export function ModelTestFigures({ test }: { test: ModelTest }) {
 }
 
 /** The hover of a model's figures in the price table: when it was tested, and how many requests answered. */
-export const testedTitle = (test: ModelTest): string => `Quick test ${dateTime(test.at)}: ${test.answered} of ${test.requests} request${test.requests === 1 ? '' : 's'} answered.${test.message ? ` ${test.message}` : ''}`;
+export const testedTitle = (test: ModelTest): string => `Quick test ${dateTime(test.at)}: ${test.answered} of ${test.requests} request${test.requests === 1 ? '' : 's'} answered.${test.message ? ` ${test.message}` : ''}${test.note ? ` ${test.note}` : ''}`;
 
 /**
- * A quick test of one model in one provider group (the Test button at the
- * right of its price row): the number of requests Settings gives, each the
- * same streamed prompt of about CACHE_PROMPT_TOKENS tokens, through a
- * temporary key with a spending cap. The first goes alone and writes the
- * provider's cache; the rest then go together and can read it (13 Dec 2026). Previewed and sent as shown, like
- * the other tests; its figures show here when done, and in the price table.
+ * The Test button at the right of a price row: Test prices for that one
+ * model (14 Dec 2026, the owner: the button and the dialog do the same, the
+ * button is only quicker to reach). Its price requests, its cache pair where
+ * its cache price can be found, and its speed-and-cache requests (the number
+ * Settings gives, each the same streamed prompt of about CACHE_PROMPT_TOKENS
+ * tokens: the first alone, writing the provider's cache, the rest together,
+ * reading it), through one temporary key with a spending cap. Previewed and
+ * sent as shown; the price it found and its figures show here when done, and
+ * in the price table.
  */
 export function QuickTestModal({ upstream, item, onClose, onNotice }: { upstream: Upstream; item: { group: string; model: string } | undefined; onClose(): void; onNotice: Notify }) {
   const open = Boolean(item);
   const settings = useSettings();
+  const meta = useUpstreamsMeta();
   const requests = settings.data ? quickTestRequestsOf(settings.data) : null;
   const changesOff = useChangeOff('price_test', [upstream.platform]);
   const { trialOff } = useDashboardMode();
@@ -92,7 +96,7 @@ export function QuickTestModal({ upstream, item, onClose, onNotice }: { upstream
   if (open && followUp) return <FollowUpModal followUp={followUp} onClose={onClose} onNotice={onNotice} />;
   const prompt = CACHE_PROMPT_TOKENS.toLocaleString('en-US');
   return <Modal open={open} wide title={item ? `Quick test of ${item.model}` : 'Quick test'}
-    description={item ? `${item.group} on ${upstream.name}: ${requests ?? '…'} streamed request${requests === 1 ? '' : 's'} of the same prompt of about ${prompt} tokens, through a temporary key with a spending cap. The first goes alone and writes the provider’s cache; the rest then go together and read it, so the cache is tested too.` : undefined}
+    description={item ? `${item.group} on ${upstream.name}: the same test as Test prices, for this model. Its price requests find its price from the panel’s logs; then ${requests ?? '…'} streamed request${requests === 1 ? '' : 's'} of one prompt of about ${prompt} tokens time it and test the cache (the first goes alone and writes it, the rest read it). All through one temporary key with a spending cap.` : undefined}
     onClose={onClose} dismissDisabled={busy}
     footer={outcome || finished ? <button className="button button-primary" onClick={onClose}>Done</button> : <>
       <SendProgress tracking={tracked} {...(shown ? { aboutSeconds: shown.aboutSeconds } : {})} />
@@ -105,8 +109,11 @@ export function QuickTestModal({ upstream, item, onClose, onNotice }: { upstream
       : finished && !finished.test ? <p className="pd-muted">The server restarted while this test ran, so its figures were not worked out. {chargeSentence(finished.spend, finished.spentUsd, upstream.name)} The change log has the run; test again for the figures.</p>
       : finished ? <>
         {finished.test.answered ? <ModelTestFigures test={finished.test} /> : <p className="pd-plan-warning"><AlertTriangle size={14} /><span>{finished.test.message ?? 'No request was answered.'}</span></p>}
-        <p className="pd-muted">{finished.test.answered} of {finished.test.requests} request{finished.test.requests === 1 ? '' : 's'} answered. {chargeSentence(finished.spend, finished.spentUsd, upstream.name)} The price table shows these figures until the next quick test of this model.</p>
+        {finished.test.note && <p className="pd-plan-warning"><AlertTriangle size={14} /><span>{finished.test.note}</span></p>}
+        <p className="pd-muted">{finished.test.answered} of {finished.test.requests} speed-and-cache request{finished.test.requests === 1 ? '' : 's'} answered.{finished.price ? '' : ` ${chargeSentence(finished.spend, finished.spentUsd, upstream.name)}`} The price table shows these figures until the next test of this model.</p>
         {finished.billed && <p className="pd-plan-warning"><AlertTriangle size={14} /><span><span className="mono">{finished.billed.model}</span> in {finished.billed.group}: {finished.billed.note}</span></p>}
+        {finished.price && <ProbeResults result={finished.price} unit={upstream.funding.unit} scale={upstream.funding.unitsPerRawUnit} />}
+        {finished.spend.state === 'pending' && meta.data?.background && <p className="pd-hint">{upstream.name} is synced again in about 2 minutes to look for its log rows; the price and the charge show once they are listed.</p>}
       </>
       : <>
         <div className="pd-setup-pick">
@@ -114,7 +121,7 @@ export function QuickTestModal({ upstream, item, onClose, onNotice }: { upstream
             <span className="pd-amount"><span className="pd-amount-unit">$</span><input className="field-input" value={cap} disabled={busy} onChange={event => setCap(event.target.value.replace(/[^\d.]/g, ''))} inputMode="decimal" aria-label="Spend limit for this test" /></span></label>
         </div>
         <div className="pd-probe-summary">
-          <div><span className="pd-muted">Requests</span><strong>{requests ?? '…'}</strong><small className="pd-muted">set in Settings</small></div>
+          <div><span className="pd-muted">Requests</span><strong>{shown?.requests ?? '…'}</strong><small className="pd-muted">price, then {requests ?? '…'} for speed and cache (Settings)</small></div>
           <div><span className="pd-muted">Estimated cost</span><strong>{shown ? smallUsd(shown.estimateUsd) : '…'}</strong><small className="pd-muted">at most ${MAX_TEST_SPEND_USD} a test</small></div>
           <div><span className="pd-muted">Budget left today</span><strong className="pd-budget">{shown ? budgetText(shown) : '…'}</strong></div>
           <div><span className="pd-muted">Temporary key</span><strong>1</strong><small className="pd-muted">always deleted afterwards</small></div>

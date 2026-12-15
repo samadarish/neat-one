@@ -11,8 +11,8 @@ import {
   AllowList, isRef, newChangeId, type HandlerRegistry, type KeyBox, type Op, type OpHandler, type OpOutcome, type PanelWire, type RunContext, type StepRecord,
 } from '../apps/bff/src/upstreams/ops';
 import {
-  billedTokens, cacheTokensOf, hasFirstToken, marketplaceNotes, maxMsFor, measuredSpend, planModelTest, planProbeRun, QUICK_OUTPUT_TOKENS, readStream, showsParts, testBody, testWindowOf, TestRuns, tooManyAtOnce,
-  type ModelTestRunInput, type TestCandidate, type TestKey, type TestRun, type TestRunContext,
+  billedTokens, cacheTokensOf, hasFirstToken, marketplaceNotes, maxMsFor, measuredSpend, modelTestOf, planModelTest, planProbeRun, QUICK_MAX_TOKENS, QUICK_OUTPUT_TOKENS, readStream, showsParts, testBody, testWindowOf, TestRuns, tooManyAtOnce,
+  type ModelTestRunInput, type SentTest, type TestCandidate, type TestKey, type TestRun, type TestRunContext,
 } from '../apps/bff/src/upstreams/probe-live';
 import { isNotServedReply } from '../apps/bff/src/upstreams/not-served';
 import { createKeyBox } from '../apps/bff/src/upstreams/secrets';
@@ -22,7 +22,7 @@ import { billedNotes, createChangeService, type ChangeScope } from '../apps/bff/
 import { createExecutor, type RunWires } from '../apps/bff/src/upstreams/executor';
 import { DAILY_FIND_ADMIN, dailyFindScope, findModelsDaily } from '../apps/bff/src/upstreams/daily-find';
 import { UpstreamsError } from '../apps/bff/src/upstreams/errors';
-import { FIND_MODELS_EVERY_MS, jitter } from '../apps/bff/src/upstreams/schedule';
+import { FIND_MODELS_EVERY_MS, SYNC_EVERY_MS, TEST_ROWS_FIRST_LOOK_MS, TEST_ROWS_LOOKS, TEST_ROWS_LOOKS_EVERY_MS, jitter, nextSyncDue, nextTestRowsLook } from '../apps/bff/src/upstreams/schedule';
 import type { OwnService } from '../apps/bff/src/upstreams/own';
 import { MemoryUpstreamStore, type TestFormatChoice } from '../apps/bff/src/upstreams/store';
 import { runSync, splitTestRows } from '../apps/bff/src/upstreams/sync';
@@ -65,11 +65,11 @@ function pausesOn(clock: { now: number }): (ms: number) => Promise<void> {
   });
 }
 
-async function seeded(options: { firstByteMs?: (url: string) => number; tokensPerSec?: number } = {}) {
+async function seeded(options: { firstByteMs?: (url: string) => number; tokensPerSec?: number; background?: boolean } = {}) {
   const clock = { now: START };
   const transport = new FixtureTransport(() => 0);
   const panels = new FakePanels({ demo: transport.panels, now: () => clock.now, wait: pausesOn(clock), ...(options.firstByteMs ? { firstByteMs: options.firstByteMs } : {}), ...(options.tokensPerSec ? { tokensPerSec: options.tokensPerSec } : {}) });
-  const service = new UpstreamService(new MemoryUpstreamStore(), transport, new FixtureIconFetcher(() => 0), new FixtureRouteProber(0), { panels, now: () => clock.now });
+  const service = new UpstreamService(new MemoryUpstreamStore(), transport, new FixtureIconFetcher(() => 0), new FixtureRouteProber(0), { panels, now: () => clock.now, ...(options.background ? { background: true } : {}) });
   await service.seed(START);
   const keys = createKeyBox({ mode: 'demo' });
   const handlers = service.providerHandlers({ now: () => clock.now, wait: async ms => { clock.now += ms; }, clock: () => clock.now });
@@ -1942,31 +1942,46 @@ describe('quick tests of one model', () => {
   };
   const quick = (group: string, model: string): ModelTestRunInput => ({ group, model, maxSpendUsd: 0.5, test: 'model' });
 
-  it('sends the number of requests Settings gives, each the same long prompt marked for the cache, timed to the first token and the end', async () => {
+  it('is Test prices for its one model (14 Dec 2026): its price requests, then the number of speed-and-cache requests Settings gives, timed to the first token and the end', async () => {
     const w = await seeded({ firstByteMs: () => 300, tokensPerSec: 60 });
     await quickRequests(w, 4);
     const built = await w.service.planTests('harbor-relay', 'speed_test', quick('default', 'claude-sonnet-5-5'), w.clock.now);
     expect(built.title).toBe('Quick test of claude-sonnet-5-5 on Harbor Relay');
     expect(built.plan.blocked).toBeNull();
+    // The same requests a price test of this model with cache and speed sends, in the same order.
+    const context = await w.service.testHooks().context('harbor-relay', w.clock.now);
+    const same = planProbeRun(context, { items: [{ group: 'default', model: 'claude-sonnet-5-5' }], maxSpendUsd: 0.5, cache: true, measure: true });
+    const requestsOf = (ops: Op[]) => ops.flatMap(op => op.kind === 'provider.sendTests' ? op.requests : []);
+    expect(requestsOf(built.ops)).toEqual(requestsOf(same.ops));
     const sends = built.ops.find(op => op.kind === 'provider.sendTests');
-    expect(sends?.kind === 'provider.sendTests' && sends.mode).toBe('model');
-    const requests = sends?.kind === 'provider.sendTests' ? sends.requests : [];
-    expect(requests).toHaveLength(4);
-    expect(requests.every(request => request.cached && request.stream && request.inputTokens === CACHE_PROMPT_TOKENS && request.maxTokens === QUICK_OUTPUT_TOKENS)).toBe(true);
+    expect(sends?.kind === 'provider.sendTests' && sends.mode).toBe('price');
+    const requests = requestsOf(built.ops);
+    const speed = requests.filter(request => request.quick);
+    expect(requests.filter(request => !request.cached).length).toBeGreaterThan(0);
+    expect(built.plan.requests).toBe(requests.length);
+    expect(speed).toHaveLength(4);
+    // Each asks for a short answer, with room for a thinking model to think first.
+    expect(speed.every(request => request.cached && request.stream && request.inputTokens === CACHE_PROMPT_TOKENS && request.maxTokens === QUICK_MAX_TOKENS && request.askTokens === QUICK_OUTPUT_TOKENS)).toBe(true);
     // The first writes the cache, so it is estimated above the others.
-    expect(requests[0]!.estimateUsd).toBeGreaterThan(requests[1]!.estimateUsd);
+    expect(speed[0]!.estimateUsd).toBeGreaterThan(speed[1]!.estimateUsd);
 
     const { result, steps } = await test(w, 'speed_test', 'harbor-relay', quick('default', 'claude-sonnet-5-5'));
-    expect(steps.map(step => step.state)).toEqual(['done', 'done', 'done', 'done', 'done']);
+    expect(steps.every(step => step.state === 'done')).toBe(true);
     const reply = result as unknown as ModelTestResult;
+    // What the price test found, as Test prices shows it.
+    expect(reply.price?.items).toEqual([expect.objectContaining({ group: 'default', model: 'claude-sonnet-5-5', ok: true })]);
+    expect(reply.price?.requests).toBe(requests.length);
     expect(reply.test).toMatchObject({ group: 'default', model: 'claude-sonnet-5-5', api: 'messages', requests: 4, answered: 4, ttftMs: 300, latencyMs: 2_300, tokensPerSec: 60, outputTokens: QUICK_OUTPUT_TOKENS });
     expect(reply.test.cache.state).toBe('hit');
     expect(reply.test.cache.hitPct).toBeGreaterThan(99);
     expect(reply.test.cache.writeTokens).toBeGreaterThan(4_000);
-    // One prompt for all four, marked for the cache.
-    const bodies = sentTo(w, '/v1/messages').map(request => request.body as { messages: Array<{ content: Array<{ text: string; cache_control?: unknown }> }> });
-    expect(new Set(bodies.map(body => body.messages[0]!.content[0]!.text)).size).toBe(1);
-    expect(bodies.every(body => body.messages[0]!.content[0]!.cache_control)).toBe(true);
+    // One prompt for the four speed-and-cache requests, marked for the cache; the price requests each their own.
+    const bodies = sentTo(w, '/v1/messages').map(request => request.body as { max_tokens: number; messages: Array<{ content: string | Array<{ text: string; cache_control?: unknown }> }> });
+    const marked = bodies.filter(body => body.max_tokens === QUICK_MAX_TOKENS);
+    expect(marked).toHaveLength(4);
+    expect(new Set(marked.map(body => (body.messages[0]!.content as Array<{ text: string }>)[0]!.text)).size).toBe(1);
+    expect(marked.every(body => (body.messages[0]!.content as Array<{ cache_control?: unknown }>)[0]!.cache_control)).toBe(true);
+    expect((marked[0]!.messages[0]!.content as Array<{ text: string }>)[0]!.text).toContain(`Write exactly ${QUICK_OUTPUT_TOKENS / 8} numbered lines`);
     // Kept as the model's newest quick test, which the provider page shows.
     expect((await w.service.detail('harbor-relay')).modelTests).toEqual([reply.test]);
     expect(w.panels.keysOf('harbor-relay')[0]!.deleted).toBe(true);
@@ -2002,13 +2017,16 @@ describe('quick tests of one model', () => {
     expect(bodies.every(body => typeof body.messages[0]!.content === 'string')).toBe(true);
   });
 
-  it('cannot tell the cache on a panel that shows no cache figures, and keeps none of its rows among the prices', async () => {
+  it('cannot tell the cache on a panel that shows no cache figures, and keeps only its price rows among the prices', async () => {
     const w = await seeded();
     const before = (await w.service.store.readLogs('orbit-gate', 'test')).length;
-    const reply = (await test(w, 'speed_test', 'orbit-gate', quick('vip', 'deepseek-v4-pro'))).result as unknown as ModelTestResult;
+    const { result, built } = await test(w, 'speed_test', 'orbit-gate', quick('vip', 'deepseek-v4-pro'));
+    const reply = result as unknown as ModelTestResult;
     expect(reply.test.cache.state).toBe('unknown');
     expect(reply.test.cache.hitPct).toBeNull();
-    expect((await w.service.store.readLogs('orbit-gate', 'test')).length).toBe(before);
+    const priceRequests = built.ops.flatMap(op => op.kind === 'provider.sendTests' ? op.requests : []).filter(request => !request.quick).length;
+    expect(priceRequests).toBeGreaterThan(0);
+    expect((await w.service.store.readLogs('orbit-gate', 'test')).length).toBe(before + priceRequests);
   });
 
   it('is blocked for a model the group does not offer, and warns that one request cannot test the cache', async () => {
@@ -2019,7 +2037,64 @@ describe('quick tests of one model', () => {
     expect(one.plan.blocked).toBeNull();
     expect(one.plan.warnings.some(warning => warning.startsWith('One request cannot test the cache'))).toBe(true);
     // At most 10, whatever is stored.
-    expect(planModelTest({ ...context, quickRequests: 40 }, quick('default', 'claude-sonnet-5-5')).ops.flatMap(op => op.kind === 'provider.sendTests' ? op.requests : [])).toHaveLength(10);
+    expect(planModelTest({ ...context, quickRequests: 40 }, quick('default', 'claude-sonnet-5-5')).ops.flatMap(op => op.kind === 'provider.sendTests' ? op.requests : []).filter(request => request.quick)).toHaveLength(10);
+  });
+
+  it('finds the rows of a relay whose replies leave out what its rows bill, learns the price and says why there was no speed (zzshu, 14 Dec 2026)', async () => {
+    const w = await seeded({ firstByteMs: () => 300, tokensPerSec: 60 });
+    // Every request: the text at the very end, the reply's usage 0 output tokens, the row billing them all.
+    for (let index = 0; index < 20; index += 1) w.panels.failNext({ upstreamId: 'lumen-api', method: 'POST', path: '/v1/chat/completions', as: 'hidden_thinking', applied: false });
+    const { result, steps } = await test(w, 'speed_test', 'lumen-api', quick('default', 'deepseek-v4-pro'));
+    const reply = result as unknown as ModelTestResult;
+    const read = steps.find(step => / log rows?/.test(step.note ?? ''))!;
+    // Every row found, though no reply's output tokens matched its row.
+    expect(read.note).toMatch(/^Read back (\d+) of \1 log rows\.$/);
+    expect(read.warning).toBeUndefined();
+    expect(reply.spend.state).toBe('known');
+    expect(reply.price?.items[0]).toMatchObject({ ok: true });
+    expect(reply.test.answered).toBe(DEFAULT_QUICK_TEST_REQUESTS);
+    expect(reply.test.tokensPerSec).toBeNull();
+    expect(reply.test.note).toBe(`Its replies had no text to time, so its speed is not known: the panel billed about ${QUICK_OUTPUT_TOKENS} output tokens a reply, most likely spent thinking.`);
+  });
+
+  it('works the cache share out from the rows when the replies count less of the prompt, and says when a reply had no text (zzshu’s figures)', () => {
+    const item = { group: 'Gemini-Ultra', model: 'gemini-3.8-flash' };
+    const sent = (index: number, read: number): SentTest => ({
+      ...item, address: null, at: index * 1_000, reached: true, status: 200, ok: true, billed: 'yes', requestId: null, estimateUsd: 0.001, firstByteMs: 3_900,
+      inputTokens: index ? 2_567 : 4_608, outputTokens: 0, firstTokenMs: 3_912, totalMs: 3_913, cacheReadTokens: read, cacheWriteTokens: 0, cached: true, quick: true, api: 'chat_completions', rowId: `r${index}`,
+    });
+    const row = (index: number, input: number, read: number): UsageLog => ({ id: `r${index}`, at: new Date(index * 1_000).toISOString(), upstreamId: 'zzshu', ...item, inputTokens: input, outputTokens: 116, cacheReadTokens: read, cacheWriteTokens: 0, chargedQuotaUsd: 0.001, test: true } as UsageLog);
+    const key = { position: 0, group: item.group, name: 'kr-pt-x-1', keyId: '1', quotaUsd: null, firstEstimateUsd: 0, plannedUsd: 0, sent: [sent(0, 0), sent(1, 2_567), sent(2, 2_567)], counterRaw: null, rows: [] } as unknown as TestKey;
+    const test = modelTestOf({ keys: new Map([[0, key]]), rows: [row(0, 4_608, 0), row(1, 2_041, 2_566), row(2, 2_041, 2_566)], items: [item] }, 'c1', '2026-12-14T00:00:00.000Z')!;
+    // 2,567 of 4,607 prompt tokens from the cache, not all of them as the replies said.
+    expect(test.cache.state).toBe('hit');
+    expect(test.cache.hitPct).toBeCloseTo(55.7, 1);
+    expect(test.note).toBe('Its replies had no text to time, so its speed is not known: the panel billed about 116 output tokens a reply, most likely spent thinking.');
+  });
+
+  it('looks for rows a test did not find again soon: a sync 2 minutes after, then every 5, 3 looks in all (14 Dec 2026)', async () => {
+    const last = Date.parse('2026-12-14T02:23:00.000Z');
+    const record = { id: 'zzshu', credentialsRejected: false, auth: { method: 'access_token' }, lastSync: { status: 'ok', at: new Date(last).toISOString() } } as Parameters<typeof nextSyncDue>[0];
+    const regular = nextSyncDue(record, last)!;
+    expect(regular).toBe(last + SYNC_EVERY_MS + jitter('zzshu'));
+    const testedAt = last + 15 * 60_000;
+    const due = { at: new Date(testedAt + TEST_ROWS_FIRST_LOOK_MS).toISOString(), left: TEST_ROWS_LOOKS };
+    expect(nextSyncDue({ ...record, testRowsDue: due }, testedAt)).toBe(testedAt + TEST_ROWS_FIRST_LOOK_MS);
+    // After a look: the next, while rows are still waiting; none once they are found or the looks run out.
+    const looked = testedAt + TEST_ROWS_FIRST_LOOK_MS;
+    expect(nextTestRowsLook(due, true, looked)).toEqual({ at: new Date(looked + TEST_ROWS_LOOKS_EVERY_MS).toISOString(), left: TEST_ROWS_LOOKS - 1 });
+    expect(nextTestRowsLook(due, false, looked)).toBeUndefined();
+    expect(nextTestRowsLook({ ...due, left: 1 }, true, looked)).toBeUndefined();
+
+    // A test whose rows were late, with background work on: the provider is due again soon; a sync that finds them stops looking.
+    const w = await seeded({ background: true });
+    w.panels.failNext({ upstreamId: 'lumen-api', method: 'POST', path: /^\/v1\//, as: 'charged_no_reply', applied: true, appearAfterMs: 60_000 });
+    await test(w, 'speed_test', 'lumen-api', quick('default', 'deepseek-v4-pro'));
+    const after = (await w.service.store.getProvider('lumen-api'))!;
+    expect(after.testRowsDue).toEqual({ at: new Date(w.clock.now + TEST_ROWS_FIRST_LOOK_MS).toISOString(), left: TEST_ROWS_LOOKS });
+    w.clock.now += TEST_ROWS_FIRST_LOOK_MS;
+    await w.service.sync('lumen-api', w.clock.now);
+    expect((await w.service.store.getProvider('lumen-api'))!.testRowsDue).toBeUndefined();
   });
 
   it('takes its request count from Settings: 1 to 10, kept when an older page saves without it', () => {
@@ -2207,9 +2282,9 @@ describe('price tests send their requests side by side (13 Dec 2026)', () => {
     // Timed as before: each request its own first token and end.
     expect(reply.test).toMatchObject({ requests: 5, answered: 5, ttftMs: 300, latencyMs: 2_300, tokensPerSec: 60 });
     expect(reply.test.cache.state).toBe('hit');
-    expect(built.plan.steps.find(step => step.text.startsWith('Send '))?.text).toContain('the first alone, writing the cache, then the rest together');
-    // About the time it takes: the first, then the others at once.
-    expect(built.plan.aboutSeconds).toBeLessThan(5 * 4);
+    expect(built.plan.steps.find(step => step.text.startsWith('Send '))?.text).toContain('measure speed and cache as the Test button does, each model’s sharing one prompt of about');
+    // About the time it takes: its price requests, then the speed requests' first, then the others at once.
+    expect(built.plan.aboutSeconds).toBeLessThan(30);
   });
 
   it('knows a refusal for too many at once by its status, or by its words on another status (13 Dec 2026)', () => {
@@ -2384,7 +2459,7 @@ describe('measure speed and cache in Test prices (13 Dec 2026)', () => {
     const built = await w.service.planTests('harbor-relay', 'price_test', input, w.clock.now);
     const sent = built.ops.flatMap(op => op.kind === 'provider.sendTests' ? op.requests : []);
     expect(sent.map(request => request.quick ? 'quick' : request.cached ? 'pair' : 'price')).toEqual(['price', 'price', 'quick', 'quick', 'quick']);
-    expect(sent.filter(request => request.quick).every(request => request.cached && request.inputTokens === CACHE_PROMPT_TOKENS && request.maxTokens === QUICK_OUTPUT_TOKENS)).toBe(true);
+    expect(sent.filter(request => request.quick).every(request => request.cached && request.inputTokens === CACHE_PROMPT_TOKENS && request.maxTokens === QUICK_MAX_TOKENS && request.askTokens === QUICK_OUTPUT_TOKENS)).toBe(true);
     expect(built.plan.steps.find(step => step.text.startsWith('Send '))?.text).toContain('3 measure speed and cache as the Test button does');
     const plain = await w.service.planTests('harbor-relay', 'price_test', { ...input, measure: false }, w.clock.now);
     expect(plain.plan.hash).not.toBe(built.plan.hash);

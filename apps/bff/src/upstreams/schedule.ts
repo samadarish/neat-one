@@ -14,6 +14,15 @@ import type { UpstreamRecord } from './store.js';
 
 /** A provider is synced again this long after its last sync. */
 export const SYNC_EVERY_MS = 30 * 60_000;
+/**
+ * A test whose log rows the panel had not listed yet (14 Dec 2026: zzshu
+ * listed a test's rows within 15 minutes, at its next sync, long after the
+ * test gave up): the provider is synced again this long after the test, then
+ * TEST_ROWS_LOOKS_EVERY_MS after each look, TEST_ROWS_LOOKS looks in all.
+ */
+export const TEST_ROWS_FIRST_LOOK_MS = 2 * 60_000;
+export const TEST_ROWS_LOOKS_EVERY_MS = 5 * 60_000;
+export const TEST_ROWS_LOOKS = 3;
 /** Each provider's syncs are shifted by up to this much (`jitter`), so providers synced together drift apart after a restart. */
 export const SYNC_JITTER_MS = 3 * 60_000;
 /** Your Sub2API's traffic is read this often with the admin key. */
@@ -60,14 +69,23 @@ export function syncSkipReason(record: Pick<UpstreamRecord, 'credentialsRejected
 /**
  * When the next background sync of a provider is due (ms), or null when it
  * is skipped (`syncSkipReason`). Never synced: now. Otherwise its last sync,
- * ok or failed, plus SYNC_EVERY_MS and its jitter. It can be in the past: the
+ * ok or failed, plus SYNC_EVERY_MS and its jitter, or sooner when a test is
+ * waiting for its log rows (`testRowsDue`). It can be in the past: the
  * sync is then overdue.
  */
-export function nextSyncDue(record: Pick<UpstreamRecord, 'id' | 'credentialsRejected' | 'auth' | 'lastSync'>, now: number): number | null {
+export function nextSyncDue(record: Pick<UpstreamRecord, 'id' | 'credentialsRejected' | 'auth' | 'lastSync' | 'testRowsDue'>, now: number): number | null {
   if (syncSkipReason(record) !== null) return null;
   const at = record.lastSync.at ? Date.parse(record.lastSync.at) : NaN;
   if (record.lastSync.status === 'never' || !Number.isFinite(at)) return now;
-  return at + SYNC_EVERY_MS + jitter(record.id);
+  const regular = at + SYNC_EVERY_MS + jitter(record.id);
+  const rows = record.testRowsDue ? Date.parse(record.testRowsDue.at) : NaN;
+  return Number.isFinite(rows) ? Math.min(regular, rows) : regular;
+}
+
+/** What a test waiting for its log rows leaves after a look at `now` (a sync): the next look, or none (`stillWaiting`: rows are still not known). */
+export function nextTestRowsLook(due: { at: string; left: number } | undefined, stillWaiting: boolean, now: number): { at: string; left: number } | undefined {
+  if (!due || !stillWaiting || due.left <= 1) return undefined;
+  return { at: new Date(now + TEST_ROWS_LOOKS_EVERY_MS).toISOString(), left: due.left - 1 };
 }
 
 /**

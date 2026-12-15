@@ -198,6 +198,11 @@ describe.each(modes)('%s mode: change controls', (mode, meta) => {
     await click(button('Use in my groups', host.querySelector<HTMLElement>('.pd-verdict')!));
     await flush(); await flush();
     const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+    // The models it would help start off, marked as suggested, until switched on (13 Dec 2026).
+    expect(dialog.textContent).not.toContain('What Set up will do');
+    expect(dialog.textContent).toContain('Suggested');
+    await click(button('Switch on the suggested one', dialog));
+    await flush();
     expect(dialog.textContent).toContain('What Set up will do');
     expectOffInLive(button('Set up', dialog), mode);
     expect(Boolean(dialog.querySelector('.pd-writes-off')), 'reason beside Set up').toBe(mode === 'live');
@@ -257,7 +262,7 @@ describe.each(modes)('%s mode: change controls', (mode, meta) => {
   });
 
   it('Set up in the set-up dialog', async () => {
-    await show(<SetupModal preset={{ upstreamId: id, upstreamName: 'Alpha Relay', group: 'default', groupId: '11' }} onClose={() => undefined} onNotice={() => undefined} />);
+    await show(<SetupModal preset={{ upstreamId: id, upstreamName: 'Alpha Relay', group: 'default', groupId: '11', turnOn: ['gpt-5.5'] }} onClose={() => undefined} onNotice={() => undefined} />);
     expect(host.textContent).toContain('What Set up will do');
     expectOffInLive(button('Set up'), mode);
     expect(Boolean(host.querySelector('.pd-writes-off')), 'reason beside Set up').toBe(mode === 'live');

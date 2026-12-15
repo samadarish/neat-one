@@ -53,13 +53,14 @@ import { modelIdsOf } from './found-models.js';
  *   row that charged nothing on a paid model says nothing about the price.
  *   Each key's own used counter is read too. `wait` and `now` are injected,
  *   so tests run instantly.
- * - **Quick tests** (`planModelTest`, a `speed_test` change with `test:
- *   'model'`): one key, then the number of requests Settings gives, each the
- *   same prompt of about CACHE_PROMPT_TOKENS tokens asking for about
- *   QUICK_OUTPUT_TOKENS back. The first writes the provider's cache, the rest
- *   can read it. Each is timed to its first token (the first text or
- *   thinking in its stream) and to its end; `modelTestOf` works out the
- *   medians, the speed and what the cache did.
+ * - **The Test button** (`planModelTest`, a `speed_test` change with `test:
+ *   'model'`; 14 Dec 2026): a price test of its one model with cache and
+ *   speed measured (planProbeRun). Its speed-and-cache requests share a
+ *   prompt of about CACHE_PROMPT_TOKENS tokens asking for about
+ *   QUICK_OUTPUT_TOKENS back, within QUICK_MAX_TOKENS. The first writes the
+ *   provider's cache, the rest can read it. Each is timed to its first token
+ *   (the first text or thinking in its stream) and to its end; `modelTestOf`
+ *   works out the medians, the speed and what the cache did.
  * - **Cache prices** (price tests with `cache`): a pair of requests sharing
  *   one long prompt (`cached`), added for models whose cache price is not
  *   known, where the panel's logs show each part's cost. Every other request
@@ -81,7 +82,8 @@ export type TestHandlers = Pick<HandlerRegistry, 'provider.sendTests' | 'provide
 /** The API a test request is sent to. */
 export type TestApi = TestRequest['api'];
 /** One request's size and rough real cost. */
-export type TestShape = { inputTokens: number; outputTokens: number; estimateUsd: number; cached?: true; quick?: true };
+/** `maxTokens`: the request's limit when it is above the reply it asks for (`outputTokens`, what it is estimated at). */
+export type TestShape = { inputTokens: number; outputTokens: number; estimateUsd: number; cached?: true; quick?: true; maxTokens?: number };
 /**
  * A model a price test may test: a ProbeCandidate with each request's size and cost, and its API (null: not tested this way, `why`).
  * `shapes`: what Automatic sends (its `requests`); `allShapes`: every size in order, for the owner's own count (`requestsPerModel`).
@@ -159,6 +161,14 @@ const AT_ONCE_RESENDS = 3;
 const SPEED_INPUT_TOKENS = 20;
 /** A quick test request asks for about this many output tokens: enough to time the speed after the first token. */
 export const QUICK_OUTPUT_TOKENS = 120;
+/**
+ * The limit a speed-and-cache request sets (it still asks for about
+ * QUICK_OUTPUT_TOKENS): a thinking model spends its thinking inside it, and
+ * with only QUICK_OUTPUT_TOKENS it had nothing left to answer with, so its
+ * speed could not be timed (zzshu's gemini-3.8-flash, 14 Dec 2026: 116 of
+ * 120 tokens billed, none of them text).
+ */
+export const QUICK_MAX_TOKENS = 1_000;
 /** A price test's cache pair asks for one word back (its prompt is what is priced). */
 export const CACHE_PAIR_OUTPUT = 20;
 /**
@@ -184,7 +194,8 @@ const money = (usd: number) => usd >= 0.01 || usd <= 0 ? `$${Math.max(0, usd).to
 const dedupe = <T extends { group: string; model: string }>(items: T[]) => items.filter((item, index) => items.findIndex(other => other.group === item.group && other.model === item.model) === index);
 
 /** About how long a request takes: its first token in a second or two, then its output at about 60 tokens a second. */
-const requestSeconds = (request: Pick<TestRequest, 'maxTokens'>) => request.maxTokens <= 1 ? 1.5 : 2 + request.maxTokens / 60;
+/** About how long one request takes: by the reply it asks for (`askTokens`, below its limit on speed-and-cache requests), else its limit. */
+const requestSeconds = (request: Pick<TestRequest, 'maxTokens' | 'askTokens'>) => { const tokens = request.askTokens ?? request.maxTokens; return tokens <= 1 ? 1.5 : 2 + tokens / 60; };
 
 type Chained = Pick<TestRequest, 'model' | 'cached' | 'quick'>;
 /** Which requests share a prompt: `cached` ones of one model (its cache pair, and apart from it its speed and cache requests); the first of them writes the cache before the others read it. Any other request has a prompt of its own. */
@@ -232,7 +243,7 @@ export function ranksOf(requests: readonly Chained[], keyPosition: number): numb
  * wait for one another (leadsOf), or all of them shared out, whichever is
  * longer.
  */
-export function sendSeconds(groups: ReadonlyArray<ReadonlyArray<Chained & Pick<TestRequest, 'maxTokens'>>>, parallel = PARALLEL_TEST_REQUESTS): number {
+export function sendSeconds(groups: ReadonlyArray<ReadonlyArray<Chained & Pick<TestRequest, 'maxTokens' | 'askTokens'>>>, parallel = PARALLEL_TEST_REQUESTS): number {
   let total = 0, longest = 0;
   for (const requests of groups) {
     const leads = leadsOf(requests);
@@ -454,7 +465,8 @@ export function planProbeRun(context: TestRunContext, input: ProbePlanInput): Bu
   for (const [index, group] of [...groups].entries()) {
     if (finding.includes(group)) { keys.push(keyOps(ops, upstream, index + 1, group, 'price_test', 'models', [], { together: true, maxMs })); continue; }
     const sized: SizedTestRequest[] = chosen.filter(candidate => candidate.group === group).flatMap(candidate => candidate.shapes.map(shape => ({
-      group, model: candidate.model, api: candidate.api!, maxTokens: Math.max(1, shape.outputTokens), stream: true, estimateUsd: shape.estimateUsd, inputTokens: shape.inputTokens,
+      group, model: candidate.model, api: candidate.api!, maxTokens: shape.maxTokens ?? Math.max(1, shape.outputTokens), stream: true, estimateUsd: shape.estimateUsd, inputTokens: shape.inputTokens,
+      ...(shape.maxTokens ? { askTokens: shape.outputTokens } : {}),
       ...(shape.cached ? { cached: true as const } : {}), ...(shape.quick ? { quick: true as const } : {}),
     })));
     keys.push(keyOps(ops, upstream, index + 1, group, 'price_test', 'price', sized, { together: true, atOnce, maxMs }));
@@ -485,7 +497,7 @@ export function planProbeRun(context: TestRunContext, input: ProbePlanInput): Bu
       upstreamId: upstream.id, steps: stepsOf(ops, upstream, upstream.platform), warnings,
       items: chosen.map(candidate => ({ group: candidate.group, model: candidate.model })), later, skipped,
       ...(asked.length ? { find: finding, findLater } : {}),
-      estimateUsd: Number(estimateUsd.toPrecision(3)), aboutSeconds, ...(sent.length ? { atOnce } : {}), capUsd, budget: context.budget, blocked,
+      estimateUsd: Number(estimateUsd.toPrecision(3)), requests: sent.length, aboutSeconds, ...(sent.length ? { atOnce } : {}), capUsd, budget: context.budget, blocked,
       hash: planHash({ kind: 'price_test', request, ops }),
     },
   };
@@ -538,56 +550,41 @@ export function planSpeedTest(context: TestRunContext, input: SpeedTestPlanInput
   };
 }
 
-/** A quick test request's rough cost: the first writes the cache (up to CACHE_WRITE_FACTOR × the input price); the rest are costed at the full input price, as if the cache missed. */
-function quickEstimate(model: TestModel, index: number): number {
-  if (model.perRequestUsd !== null) return model.perRequestUsd;
-  if (!model.perMillionUsd) return UNPRICED_REQUEST_USD;
-  const factor = index === 0 ? CACHE_WRITE_FACTOR : 1;
-  return (CACHE_PROMPT_TOKENS * model.perMillionUsd.input * factor + QUICK_OUTPUT_TOKENS * model.perMillionUsd.output) / 1e6;
-}
 
 /**
- * POST …/:id/model-test/plan, and the plan rebuilt at apply time: a quick
- * test of one model in one provider group. One temporary key, then the
- * number of requests Settings gives (context `quickRequests`), each the same
- * prompt of about CACHE_PROMPT_TOKENS tokens: the first writes the cache, the
- * rest can read it; the log read; the delete. A `speed_test` change.
+ * POST …/:id/model-test/plan, and the plan rebuilt at apply time: the Test
+ * button at the right of a price row, the same test as Test prices for its
+ * one model (14 Dec 2026, asked for by the owner: one test, quicker to
+ * reach). Its price requests (as many as Automatic sends), its cache pair
+ * where its cache price can be found, and its speed-and-cache requests (the
+ * number Settings gives, context `quickRequests`: the first writes the
+ * cache, the rest can read it), through one temporary key; the log read,
+ * which learns its price; the delete. A `speed_test` change with
+ * `test: 'model'`, so its reply is the model's figures with the price
+ * test's own result (service.ts modelTestResult).
  */
 export function planModelTest(context: TestRunContext, input: ModelTestPlanInput): BuiltTestRun {
   const { upstream } = context;
-  const warnings: string[] = [];
   const count = Math.max(1, Math.min(MAX_QUICK_TEST_REQUESTS, Math.round(context.quickRequests ?? DEFAULT_QUICK_TEST_REQUESTS)));
-  const model = context.models.find(item => item.group === input.group && item.model === input.model);
-  const ops: Op[] = [];
-  let blocked: string | null = null;
-  if (!model) blocked = `${input.model} is not offered in ${input.group} on ${upstream.name}.`;
-  else if (!model.api) blocked = model.why ?? `${input.model} is not tested this way yet.`;
-  else if (!upstream.apiAddresses.length) blocked = `${upstream.name} has no API address to test.`;
-  if (model?.api && upstream.apiAddresses.length) {
-    const requests: SizedTestRequest[] = Array.from({ length: count }, (_, index) => ({
-      group: input.group, model: input.model, api: model.api!, maxTokens: QUICK_OUTPUT_TOKENS, stream: true, estimateUsd: quickEstimate(model, index), inputTokens: CACHE_PROMPT_TOKENS, cached: true as const,
-    }));
-    const key = keyOps(ops, upstream, 1, input.group, 'speed_test', 'model', requests, { atOnce: atOnceOf(context) });
-    closingOps(ops, upstream, [key]);
-  }
-  if (model?.perRequestUsd !== null && model?.perRequestUsd !== undefined) warnings.push(`${input.model} is charged per call, so each request costs the same and the cache saves nothing.`);
-  if (count < 2) warnings.push('One request cannot test the cache: a second one reads what the first wrote. Settings sets how many requests a quick test sends.');
-  const sent = ops.flatMap(op => op.kind === 'provider.sendTests' ? op.requests : []);
-  const estimateUsd = sent.reduce((sum, request) => sum + request.estimateUsd, 0);
-  const { capUsd, warning } = capOf(context, input.maxSpendUsd);
-  if (warning) warnings.push(warning);
-  if (upstream.marketplace) warnings.push(marketplaceWarning(upstream.name));
-  if (estimateUsd > capUsd && sent.length) warnings.push(`These requests could cost about ${money(estimateUsd)}, above the cap of ${money(capUsd)}: they stop before the key would pass it.`);
-  blocked ??= blockedBy(context, capUsd, sent[0]?.estimateUsd ?? 0, estimateUsd);
-  const request = { upstreamId: upstream.id, test: 'model', group: input.group, model: input.model, maxSpendUsd: input.maxSpendUsd, requests: count };
+  const item = { group: input.group, model: input.model };
+  const candidate = context.candidates.find(option => option.group === item.group && option.model === item.model);
+  // Its speed-and-cache requests, as many as Settings gives: the first writes the cache, each other reads it.
+  const shapes = candidate?.quickShapes;
+  const quickShapes = shapes?.length ? Array.from({ length: count }, (_, index) => shapes[Math.min(index, shapes.length - 1)]!) : undefined;
+  const sized: TestRunContext = candidate ? { ...context, candidates: context.candidates.map(option => option === candidate ? { ...option, ...(quickShapes ? { quickShapes } : {}) } : option) } : context;
+  const built = planProbeRun(sized, { items: [item], maxSpendUsd: input.maxSpendUsd, cache: true, measure: true });
+  const sent = built.ops.flatMap(op => op.kind === 'provider.sendTests' ? op.requests : []);
+  const blocked = !candidate ? `${input.model} is not offered in ${input.group} on ${upstream.name}.`
+    : !candidate.api ? candidate.why ?? candidate.skip ?? `${input.model} is not tested this way yet.`
+    : !upstream.apiAddresses.length ? `${upstream.name} has no API address to test.`
+    : built.plan.blocked;
+  // A model charged per call has no speed-and-cache requests: its price requests are timed instead.
+  const warnings = built.plan.warnings.map(warning => warning.startsWith('Speed and cache are not measured') ? `${input.model} is charged per call: its test requests are timed, and the cache saves nothing.` : warning);
+  if (quickShapes && count < 2) warnings.push('One request cannot test the cache: a second one reads what the first wrote. Settings sets how many speed-and-cache requests a test sends.');
+  const request = { upstreamId: upstream.id, test: 'model', group: input.group, model: input.model, maxSpendUsd: input.maxSpendUsd, requests: sent.length };
   return {
-    kind: 'speed_test', title: `Quick test of ${input.model} on ${upstream.name}`, request, ops,
-    plan: {
-      upstreamId: upstream.id, steps: stepsOf(ops, upstream, upstream.platform), warnings,
-      items: model ? [{ group: input.group, model: input.model }] : [], later: [], skipped: [],
-      estimateUsd: Number(estimateUsd.toPrecision(3)), aboutSeconds: Math.ceil(sendSeconds([sent], atOnceOf(context)) + (ops.length ? 6 : 0)), ...(sent.length ? { atOnce: atOnceOf(context) } : {}),
-      capUsd, budget: context.budget, blocked, hash: planHash({ kind: 'speed_test', request, ops }),
-    },
+    ...built, kind: 'speed_test', title: `Quick test of ${input.model} on ${upstream.name}`, request,
+    plan: { ...built.plan, warnings, blocked, hash: planHash({ kind: 'speed_test', request, ops: built.ops }) },
   };
 }
 
@@ -1066,7 +1063,9 @@ export function modelTestOf(run: Pick<TestRun, 'keys' | 'rows' | 'items'>, chang
     const row = rowOf(request);
     const read = cached(request, 'read') ?? 0, write = cached(request, 'write') ?? 0;
     const said = !known(request.inputTokens) ? null : request.api === 'messages' ? request.inputTokens + read + write : request.inputTokens;
-    const total = said ?? (row ? row.inputTokens + row.cacheReadTokens + row.cacheWriteTokens : request.sizedInputTokens ?? CACHE_PROMPT_TOKENS);
+    // Never less than its row says it billed: zzshu's replies counted 2,567 prompt tokens, all from the cache, where its rows billed 4,607 with 2,566 from it (14 Dec 2026).
+    const logged = row ? row.inputTokens + row.cacheReadTokens + row.cacheWriteTokens : null;
+    const total = said !== null || logged !== null ? Math.max(said ?? 0, logged ?? 0) : request.sizedInputTokens ?? CACHE_PROMPT_TOKENS;
     // Never less than what was read from the cache (a relay that counts its input another way).
     return Math.max(total, read);
   };
@@ -1078,6 +1077,10 @@ export function modelTestOf(run: Pick<TestRun, 'keys' | 'rows' | 'items'>, chang
   const hitPct = later.length && reads.some(known) && prompts > 0 ? Math.min(100, Number((readTokens / prompts * 100).toFixed(1))) : null;
   const state: ModelTest['cache']['state'] = !later.length ? 'not_tested' : hitPct === null ? 'unknown' : hitPct >= 50 ? 'hit' : hitPct > 0 ? 'partial' : 'miss';
   const failed = sent.find(request => !request.ok && request.message)?.message ?? [...run.keys.values()].find(key => key.stopped)?.stopped;
+  // Answered, but with too little text to time: say so, with what the rows billed when they show more (thinking the reply left out).
+  const silent = answered.length > 0 && tokensPerSec === null && answered.every(request => known(request.outputTokens) && request.outputTokens < SPEED_MIN_TOKENS);
+  const billedOut = median(answered.map(request => rowOf(request)?.outputTokens).filter(known));
+  const note = silent ? `Its replies had ${outputTokens === 0 ? 'no text' : 'too little text'} to time, so its speed is not known${billedOut !== null && billedOut >= SPEED_MIN_TOKENS ? `: the panel billed about ${Math.round(billedOut)} output tokens a reply, most likely spent thinking` : ''}.` : undefined;
   return {
     group: item.group, model: item.model, at, changeId, api: sent[0]?.api ?? 'chat_completions',
     requests: sent.filter(request => request.reached).length, answered: answered.length,
@@ -1085,6 +1088,7 @@ export function modelTestOf(run: Pick<TestRun, 'keys' | 'rows' | 'items'>, chang
     tokensPerSec: tokensPerSec === null ? null : Number(tokensPerSec.toFixed(1)), outputTokens: outputTokens === null ? null : Math.round(outputTokens),
     cache: { state, hitPct, readTokens, writeTokens },
     ...(answered.length ? {} : { message: (failed ? failed.replace(/[.!]*$/, '.') : 'No request was answered.').slice(0, 300) }),
+    ...(note ? { note } : {}),
     ...(spentUsd !== undefined ? { spentUsd } : {}),
   };
 }
@@ -1131,7 +1135,7 @@ export function testPrompt(inputTokens: number, maxTokens: number, tag?: string)
  * enough prompt by themselves.
  */
 export function testBody(request: SizedTestRequest, tag?: string): Record<string, unknown> {
-  const prompt = testPrompt(request.inputTokens ?? SPEED_INPUT_TOKENS, request.maxTokens, tag);
+  const prompt = testPrompt(request.inputTokens ?? SPEED_INPUT_TOKENS, request.askTokens ?? request.maxTokens, tag);
   const content = request.cached && request.api === 'messages' ? [{ type: 'text', text: prompt, cache_control: { type: 'ephemeral' } }] : prompt;
   const messages = [{ role: 'user', content }];
   return request.api === 'messages'
@@ -1307,7 +1311,12 @@ const awaitingRow = (sent: SentTest) => sent.reached && billedOf(sent) !== 'no' 
  * Matches a key's requests to its rows: Sub2API by `request_id`, else by
  * model, time and output tokens (a request with no reply has no tokens to
  * compare); each row once. Every row read is the key's own (the read is
- * filtered by it), so a request with no reply takes a row of its model too.
+ * filtered by it), so a request with no reply takes a row of its model too,
+ * and so does one whose reply said other output tokens than its row: a
+ * reply can leave out what its row bills (zzshu's gemini-3.8-flash, 14 Dec
+ * 2026: replies said 0 output tokens, rows billed 116 of thinking, so no row
+ * matched and neither the price nor the charge was found). Those take the
+ * nearest row of their model in time, after every exact match.
  */
 function match(run: TestRun, key: TestKey, rows: RawRow[], taken: Set<string>): Array<{ sent: SentTest; row: RawRow }> {
   const found: Array<{ sent: SentTest; row: RawRow }> = [];
@@ -1326,6 +1335,17 @@ function match(run: TestRun, key: TestKey, rows: RawRow[], taken: Set<string>): 
     free.splice(free.indexOf(pick), 1);
     taken.add(pick.id);
     found.push({ sent, row: pick.row });
+  }
+  // Then the key's own rows of each model left, nearest in time, for requests whose reply said other output tokens.
+  for (const sent of key.sent) {
+    if (!awaitingRow(sent) || found.some(pair => pair.sent === sent)) continue;
+    const near = free.filter(item => rowModel(run.platform, item.row) === sent.model && rowTime(run.platform, item.row) >= sent.at - 5_000)
+      .sort((left, right) => Math.abs(rowTime(run.platform, left.row) - sent.at) - Math.abs(rowTime(run.platform, right.row) - sent.at))[0];
+    if (!near) continue;
+    sent.rowBy = 'guess';
+    free.splice(free.indexOf(near), 1);
+    taken.add(near.id);
+    found.push({ sent, row: near.row });
   }
   return found;
 }
@@ -1640,7 +1660,7 @@ export function createTestHandlers(options: TestHandlerOptions): TestHandlers {
       }
       run.rows.push(...rows);
       // A quick test's rows (and a price test's speed and cache rows) join the prices only where each shows what its parts cost: elsewhere a row of one long cached prompt could keep a fitted price from separating.
-      const kept = rows.filter(row => (run.test !== 'model' && !quickRows.has(row.id)) || showsParts(row));
+      const kept = rows.filter(row => !quickRows.has(row.id) || showsParts(row));
       if (kept.length) {
         try { await options.saveRows(op.upstreamId, kept); } catch (error) { failures.push(error instanceof Error ? error.message : 'The rows could not be kept.'); }
       }

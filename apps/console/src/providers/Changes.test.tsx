@@ -16,7 +16,7 @@ import { ProviderDetailPage } from './pages/ProviderDetailPage';
 import { ModelRoutingModal, BACKUP_TEXT, NO_BACKUP_TEXT } from './components/ModelRoutingModal';
 import { MAX_PROBE_ITEMS, ProbeModal } from './components/ProbeModal';
 import { SettingsModal } from './components/SettingsModal';
-import { SetupModal, startText } from './components/SetupModal';
+import { SetupModal, startText, type SetupPreset } from './components/SetupModal';
 import { PlanPreview, StepsFold, stepsNeedALook, stepsOutcomeText } from './components/ChangeSteps';
 import { Toast } from './components/Toast';
 import { elapsedText, progressOf } from './components/SendProgress';
@@ -162,7 +162,16 @@ const button = (text: string, scope: ParentNode = host) => {
 };
 const maybeButton = (text: string, scope: ParentNode = host) => buttons(scope).find(item => item.textContent?.trim() === text);
 const click = async (element: HTMLElement) => { await act(async () => { element.click(); }); await flush(); };
-const setupDialog = (onClose = vi.fn(), onNotice = vi.fn()) => show(<SetupModal preset={{ upstreamId: id, upstreamName: 'Alpha Relay', group: 'default', groupId: '12' }} onClose={onClose} onNotice={onNotice} />);
+/** Alpha Relay · default serves the sample model already (account 'yes'), so it shows in use: these tests set up a provider group that does not serve it yet. */
+const notServingYet = (report: MarginReport): MarginReport => ({ ...report, groups: report.groups.map(group => ({ ...group, rows: group.rows.map(item => ({ ...item, options: item.options.map(option => option.upstreamId === id && option.account === 'yes' ? { ...option, account: 'no' as const } : option) })) })) });
+const setupDialog = (onClose = vi.fn(), onNotice = vi.fn()) => {
+  const plain = vi.mocked(portalApi).getMockImplementation();
+  if (plain) vi.mocked(portalApi).mockImplementation(async (path: string, init?: RequestInit) => {
+    const reply = await plain(path, init);
+    return path === '/admin/upstreams/margins' ? notServingYet(reply as MarginReport) : reply;
+  });
+  return show(<SetupModal preset={{ upstreamId: id, upstreamName: 'Alpha Relay', group: 'default', groupId: '12', turnOn: ['claude-sonnet-5-5'] }} onClose={onClose} onNotice={onNotice} />);
+};
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -224,6 +233,68 @@ describe('which change controls work, and why not', () => {
     await setupDialog();
     expect(host.textContent).toContain('In this demo nothing is sent.');
     expect(button('Set up').disabled).toBe(false);
+  });
+});
+
+describe('which models the set-up dialog starts with (13 Dec 2026)', () => {
+  beforeEach(() => { vi.mocked(portalApi).mockReset(); });
+  // In claude: claude-sonnet-5-5 uses Alpha Relay · default already; claude-haiku-5 and claude-opus-5 do not (opus: an account of it leaves the model out).
+  const served = { ...row, options: [row.options[0]!, row.options[1]!] };
+  const fresh: MarginRow = { ...row, model: 'claude-haiku-5', catalogModelId: 'claude-haiku-5', options: [{ ...row.options[0]!, account: 'no' }, row.options[1]!] };
+  const left: MarginRow = { ...row, model: 'claude-opus-5', catalogModelId: 'claude-opus-5', options: [{ ...row.options[0]!, account: 'add', addTo: [{ id: '345', name: 'alpha-main', sharedWith: [] }] }, row.options[1]!] };
+  const three = { ...margins, groups: [{ ...claude, rows: [served, fresh, left] }] };
+  const switchOf = (model: string) => host.querySelector<HTMLButtonElement>(`.pd-serve-table [role="switch"][aria-label$="${model}"], .pd-serve-table [role="switch"][aria-label^="${model} "]`)!;
+  const rowOf = (model: string) => [...host.querySelectorAll<HTMLTableRowElement>('.pd-serve-table tbody tr')].find(item => item.textContent?.includes(model))!;
+  const open = (preset: Partial<SetupPreset> = {}, report = three) => {
+    vi.mocked(portalApi).mockImplementation(api(liveOn, { '/admin/upstreams/margins': report }));
+    return show(<SetupModal preset={{ upstreamId: id, upstreamName: 'Alpha Relay', group: 'default', groupId: '12', ...preset }} onClose={() => undefined} onNotice={() => undefined} />);
+  };
+
+  it('shows what the provider group serves already on and locked, and starts everything else off', async () => {
+    await open();
+    expect(switchOf('claude-sonnet-5-5').getAttribute('aria-checked')).toBe('true');
+    expect(switchOf('claude-sonnet-5-5').disabled).toBe(true);
+    expect(switchOf('claude-sonnet-5-5').getAttribute('aria-label')).toBe('claude-sonnet-5-5 uses Alpha Relay · default already');
+    expect(rowOf('claude-sonnet-5-5').textContent).toContain('In use already, left as it is');
+    expect(switchOf('claude-haiku-5').getAttribute('aria-checked')).toBe('false');
+    expect(switchOf('claude-opus-5').getAttribute('aria-checked')).toBe('false');
+    expect(host.querySelector('.pd-setup-count')?.textContent).toBe('1 of these models use Alpha Relay · default already: they show on and stay as they are. Switch on the models to add.');
+    expect(host.querySelector('.pd-form-error')).toBeNull();
+    // Nothing to add yet: no preview, and Set up waits.
+    expect(calls('/admin/upstreams/own/plan')).toHaveLength(0);
+    expect(button('Set up').disabled).toBe(true);
+    // Clicking the row in use changes nothing.
+    await click(rowOf('claude-sonnet-5-5'));
+    expect(switchOf('claude-sonnet-5-5').getAttribute('aria-checked')).toBe('true');
+    expect(calls('/admin/upstreams/own/plan')).toHaveLength(0);
+
+    await click(switchOf('claude-haiku-5'));
+    expect(switchOf('claude-haiku-5').getAttribute('aria-checked')).toBe('true');
+    expect(host.querySelector('.pd-setup-count')?.textContent).toContain('1 model to add.');
+    // Only the model switched on is set up; the one in use is not sent again.
+    expect(bodyOf(calls('/admin/upstreams/own/plan').at(-1))).toMatchObject({ kind: 'setup', models: ['claude-haiku-5'] });
+  });
+
+  it('marks the suggested models, switches on only the one whose Set up was pressed, and offers to switch on the rest', async () => {
+    await open({ models: ['claude-sonnet-5-5', 'claude-haiku-5', 'claude-opus-5'], turnOn: ['claude-opus-5'] });
+    expect(switchOf('claude-opus-5').getAttribute('aria-checked')).toBe('true');
+    expect(switchOf('claude-haiku-5').getAttribute('aria-checked')).toBe('false');
+    expect(rowOf('claude-haiku-5').textContent).toContain('Suggested');
+    // One in use is never "suggested": it is used already.
+    expect(rowOf('claude-sonnet-5-5').textContent).not.toContain('Suggested');
+    await click(button('Switch on the suggested one'));
+    expect(switchOf('claude-haiku-5').getAttribute('aria-checked')).toBe('true');
+    expect(bodyOf(calls('/admin/upstreams/own/plan').at(-1)).models).toEqual(['claude-haiku-5', 'claude-opus-5']);
+  });
+
+  it('says there is nothing to add when every model is in use, and Change opens the model’s provider chooser', async () => {
+    await open({ turnOn: ['claude-sonnet-5-5'] }, { ...margins, groups: [{ ...claude, rows: [served] }] });
+    expect(host.querySelector('.pd-setup-count')?.textContent).toBe('Every one of these models uses Alpha Relay · default already, so there is nothing to add. To change how one is served, press Change on its row.');
+    expect(button('Set up').disabled).toBe(true);
+    expect(calls('/admin/upstreams/own/plan')).toHaveLength(0);
+    await click(button('Change', rowOf('claude-sonnet-5-5')));
+    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('claude-sonnet-5-5 in claude');
+    expect(host.textContent).toContain('Which providers serve this model in your claude group');
   });
 });
 
@@ -1791,18 +1862,25 @@ describe('quick tests on the price table', () => {
     expect(haikuRow.querySelectorAll('td')[2]!.title).toBe('Not tested yet: press Test at the right of the row.');
   });
 
-  it('Test previews the requests Settings gives and sends the quick test with the hash shown, then shows its figures', async () => {
-    const reply: ModelTestResult = { test: { ...tested, changeId: 'c10', ttftMs: 250 }, changeId: 'c10', spentUsd: 0.004, spend: { state: 'known', usd: 0.004, raw: 0.004, from: ['logs'] }, leftover: [] };
+  it('Test previews the same test as Test prices for the model and sends it with the hash shown, then shows its price and figures (14 Dec 2026)', async () => {
+    const price: ProbeResult = {
+      items: [{ group: 'default', model: 'claude-haiku-5', ok: true, message: 'Price found', requests: 2, listed: { input: 0.8, output: 4 }, real: { input: 0.8, output: 4 } }],
+      requests: 6, spentRaw: 0.004, spentUsd: 0.004, spend: { state: 'known', usd: 0.004, raw: 0.004, from: ['logs'] }, keys: { created: ['kr-pt-c10-1'], deleted: true }, changeId: 'c10', leftover: [],
+    };
+    const reply: ModelTestResult = { test: { ...tested, changeId: 'c10', ttftMs: 250, requests: 4, answered: 4 }, changeId: 'c10', spentUsd: 0.004, spend: { state: 'known', usd: 0.004, raw: 0.004, from: ['logs'] }, leftover: [], price };
     vi.mocked(portalApi).mockReset().mockImplementation(api(liveOn, {
       [`/admin/upstreams/${id}`]: withTests, '/admin/upstreams/settings': settings,
-      [`/admin/upstreams/${id}/model-test/plan`]: { ...runPlan([{ group: 'default', model: 'claude-haiku-5' }], HASH2), estimateUsd: 0.006 },
+      [`/admin/upstreams/${id}/model-test/plan`]: { ...runPlan([{ group: 'default', model: 'claude-haiku-5' }], HASH2), estimateUsd: 0.006, requests: 6 },
       [`/admin/upstreams/${id}/model-test`]: reply,
     }));
     await show(<Routes><Route path="/admin/providers/:id" element={<ProviderDetailPage />} /></Routes>, `/admin/providers/${id}`);
     await click(button('Test', rowOf('claude-haiku-5')));
     const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
     expect(dialog.querySelector('h2, [class*="title"]')?.textContent).toContain('Quick test of claude-haiku-5');
-    expect(dialog.textContent).toContain('4 streamed requests of the same prompt of about 4,600 tokens');
+    expect(dialog.textContent).toContain('the same test as Test prices, for this model');
+    expect(dialog.textContent).toContain('then 4 streamed requests of one prompt of about 4,600 tokens time it and test the cache');
+    // Every request the run sends: its price requests, then the 4 for speed and cache.
+    expect(dialog.querySelector('.pd-probe-summary strong')?.textContent).toBe('6');
     expect(bodyOf(calls(`/admin/upstreams/${id}/model-test/plan`).at(-1))).toEqual({ group: 'default', model: 'claude-haiku-5', maxSpendUsd: 0.5 });
     expect(dialog.querySelector('.pd-budget')?.textContent).toBe('$1.40 at this provider, $8.10 in all');
     await click(button('Send', dialog));
@@ -1811,7 +1889,31 @@ describe('quick tests on the price table', () => {
     expect(bodyOf(sent).clientToken).toMatch(TOKEN);
     expect(sent?.[2]).toBe(TEST_WAIT_MS);
     expect([...dialog.querySelectorAll('.pd-quick-figures strong')].map(cell => cell.textContent)).toEqual(['250 ms', '2.3 s', '60.0 tok/s', 'Hit 100%']);
-    expect(dialog.textContent).toContain('3 of 3 requests answered.');
+    expect(dialog.textContent).toContain('4 of 4 speed-and-cache requests answered.');
+    // The price it found, as Test prices shows it.
+    expect(dialog.querySelector('.pd-mini-table')?.textContent).toContain('Price found');
+    expect(dialog.textContent).toContain('Requests sent6');
+  });
+
+  it('says why a test gave no speed, and that the provider is synced again soon when its log rows were late', async () => {
+    const note = 'Its replies had no text to time, so its speed is not known: the panel billed about 116 output tokens a reply, most likely spent thinking.';
+    const pending = { state: 'pending' as const, usd: 0, raw: 0.004, from: ['counter' as const], why: 'Its log rows had not arrived; the charge shows once Alpha Relay’s logs list them.' };
+    const reply: ModelTestResult = {
+      test: { ...tested, changeId: 'c12', tokensPerSec: null, outputTokens: 0, note }, changeId: 'c12', spentUsd: 0, spend: pending, leftover: [],
+      price: { items: [{ group: 'default', model: 'claude-haiku-5', ok: false, message: 'No log row arrived in time, so its price is not known yet. It shows after the next sync.', requests: 2 }], requests: 5, spentRaw: 0.004, spentUsd: 0, spend: pending, keys: { created: ['kr-pt-c12-1'], deleted: true }, changeId: 'c12', leftover: [] },
+    };
+    vi.mocked(portalApi).mockReset().mockImplementation(api({ ...liveOn, background: true }, {
+      [`/admin/upstreams/${id}`]: withTests, '/admin/upstreams/settings': settings,
+      [`/admin/upstreams/${id}/model-test/plan`]: { ...runPlan([{ group: 'default', model: 'claude-haiku-5' }], HASH2), estimateUsd: 0.006, requests: 5 },
+      [`/admin/upstreams/${id}/model-test`]: reply,
+    }));
+    await show(<Routes><Route path="/admin/providers/:id" element={<ProviderDetailPage />} /></Routes>, `/admin/providers/${id}`);
+    await click(button('Test', rowOf('claude-haiku-5')));
+    const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+    await click(button('Send', dialog));
+    expect(dialog.textContent).toContain(note);
+    expect(dialog.textContent).toContain('Alpha Relay is synced again in about 2 minutes to look for its log rows; the price and the charge show once they are listed.');
+    expect(dialog.querySelector('.pd-mini-table')?.textContent).toContain('No log row arrived in time');
   });
 
   it('shows in the footer, while the test is sent, the step running and how many of its requests went out', async () => {
@@ -1889,7 +1991,7 @@ describe('quick tests on the price table', () => {
     expect(sent[1]?.testRequestsAtOnce).toBe(12);
   });
 
-  it('Test prices offers to find cache prices where a model can have one found, and sends it with each run', async () => {
+  it('Test prices finds cache prices where a model can have one found, on each time it opens as the Test button does (14 Dec 2026), unless switched off', async () => {
     const cacheable: ProbePlan = { ...probePlan, candidates: [{ ...probePlan.candidates[0]!, cacheable: true }, probePlan.candidates[1]!] };
     vi.mocked(portalApi).mockReset().mockImplementation(api(liveOn, {
       [`/admin/upstreams/${id}/probe`]: cacheable,
@@ -1898,9 +2000,11 @@ describe('quick tests on the price table', () => {
     await show(<ProbeModal upstream={upstream} open onClose={() => undefined} onDone={() => undefined} />);
     const row = host.querySelector<HTMLElement>('.pd-probe-cache')!;
     expect(row.textContent).toContain('For 1 ticked model whose cache price is not known: 2 more requests each');
-    expect(bodyOf(calls(`/admin/upstreams/${id}/probe/plan`).at(-1))).not.toHaveProperty('cache');
-    await click(row.querySelector<HTMLButtonElement>('[role="switch"]')!);
+    const toggle = row.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
     expect(bodyOf(calls(`/admin/upstreams/${id}/probe/plan`).at(-1))).toMatchObject({ cache: true });
+    await click(toggle);
+    expect(bodyOf(calls(`/admin/upstreams/${id}/probe/plan`).at(-1))).not.toHaveProperty('cache');
   });
 
   it('Test prices measures speed and cache unless switched off, and counts what that adds (13 Dec 2026)', async () => {

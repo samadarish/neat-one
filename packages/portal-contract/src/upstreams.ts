@@ -927,6 +927,8 @@ export type ProbeRunPlan = {
   findLater?: string[];
   /** Rough real cost of the run, in USD. */
   estimateUsd: number;
+  /** How many paid requests the run sends in all (price, cache and speed requests). Always set by the server (14 Dec 2026). */
+  requests?: number;
   /** About how long the run takes, for the dialog ("about N s"). */
   aboutSeconds: number;
   /** How many of its requests are in flight at once at most: Settings, or fewer when the panel refused more lately. */
@@ -1049,6 +1051,8 @@ export type ModelTest = {
   cache: ModelTestCache;
   /** Why it gave no figure (refused, no reply, …), in plain words. */
   message?: string;
+  /** Answered, but a figure could not be worked out: why, in plain words (replies with no text to time). */
+  note?: string;
   /** What the panel showed it charged, in USD, when known. */
   spentUsd?: number;
 };
@@ -1059,6 +1063,12 @@ export type ModelTestResult = {
   /** Temporary keys that could not be deleted. The change log offers Clean up for them. */
   leftover: Array<{ name: string; keyId: string | null }>;
   billed?: BilledTokens;
+  /**
+   * The Test button is Test prices for one model (14 Dec 2026): what that
+   * price test found, as Test prices shows it (its price, the charge, the
+   * keys). Left out on tests run before.
+   */
+  price?: ProbeResult;
 };
 
 /**

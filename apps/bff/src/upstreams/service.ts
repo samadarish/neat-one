@@ -13,7 +13,7 @@ import { offlineSessionClient, type PanelSessionClient } from './panel-session.j
 import { ERROR_LOG_DAYS, currentSync, listingStartsOf, priceHistory, providerChanges } from './price-history.js';
 import { createCredentialBox, type CredentialBox } from './secrets.js';
 import { MemoryUpstreamStore, type KeptSnapshot, type LogBounds, type PendingSpend, type ProviderEntry, type ProviderSnapshot, type UpstreamRecord, type UpstreamStore } from './store.js';
-import { nextDailyFindDue, nextRouteTestDue, nextSyncDue, syncSkipReason } from './schedule.js';
+import { TEST_ROWS_FIRST_LOOK_MS, TEST_ROWS_LOOKS, nextDailyFindDue, nextRouteTestDue, nextSyncDue, syncSkipReason } from './schedule.js';
 import { openStored, runSync, sealAgain } from './sync.js';
 import { FixtureTransport, type PanelAccess, type TransportTarget, type UpstreamTransport } from './transport.js';
 import { HttpTransport } from './http-transport.js';
@@ -21,7 +21,7 @@ import { BrowserRelay } from './relay.js';
 import { isRef, resolveSymbols, type PanelWire, type StepRecord } from './ops.js';
 import { createPanelKeyHandlers, quotaPerUnitOf, type PanelKeyHandlers } from './panel-keys.js';
 import {
-  billedOf, billedTokens, CACHE_PAIR_OUTPUT, CACHE_WRITE_FACTOR, createTestHandlers, marketplaceNotes, measuredSpend, modelTestOf, pingsOf, planModelTest, planProbeRun, planSpeedTest, QUICK_OUTPUT_TOKENS, TestRuns,
+  billedOf, billedTokens, CACHE_PAIR_OUTPUT, CACHE_WRITE_FACTOR, createTestHandlers, marketplaceNotes, measuredSpend, modelTestOf, pingsOf, planModelTest, planProbeRun, planSpeedTest, QUICK_MAX_TOKENS, QUICK_OUTPUT_TOKENS, TestRuns,
   type BuiltTestRun, type ModelTestRunInput, type SentTest, type TestCandidate, type TestHandlers, type TestModel, type TestRun, type TestRunContext, type TestShape,
 } from './probe-live.js';
 import type { TestPlanInputs } from './changes.js';
@@ -1172,6 +1172,8 @@ export class UpstreamService implements UpstreamContext {
       if (run.found.size) record.foundModels = mergeFound(record.foundModels, run.found, at);
       // The panel refused requests for too many at once: its next tests start at the number it took (atOnceFor).
       if (run.gate?.narrowed) record.testAtOnce = { value: run.gate.limit, at: new Date(this.clock()).toISOString() };
+      // Rows the panel had not listed yet: the background syncs it again soon to find them (schedule.ts TEST_ROWS_*), so the price and charge show then.
+      if (pending && this.background) record.testRowsDue = { at: new Date(this.clock() + TEST_ROWS_FIRST_LOOK_MS).toISOString(), left: TEST_ROWS_LOOKS };
       if (!current) return;
       // `testedAt` tells every BFF that the provider's prices are to be worked out again.
       await this.store.saveSnapshot(run.upstreamId, { ...current, sync: { ...current.sync, ...(balanceRaw === null ? {} : { balanceRaw }) }, testedAt: at });
@@ -1291,13 +1293,21 @@ export class UpstreamService implements UpstreamContext {
   }
 
   /**
-   * A quick test's reply: the model's figures (probe-live.ts modelTestOf),
-   * kept as its newest quick test on the provider (one per group and model,
-   * the newest MODEL_TESTS_KEPT in all), which the price table shows.
+   * The Test button's reply (14 Dec 2026: Test prices for its one model):
+   * what that price test found (`price`, probeResult: its price from the log
+   * rows, the charge, the keys), and the model's figures (probe-live.ts
+   * modelTestOf) from its speed-and-cache requests, kept as its newest quick
+   * test on the provider (one per group and model, the newest
+   * MODEL_TESTS_KEPT in all), which the price table shows. A model charged
+   * per call has no such requests: its price requests are timed instead, and
+   * the cache is not tested.
    */
   private async modelTestResult(run: TestRun, changeId: string, spend: TestSpend, leftover: Array<{ name: string; keyId: string | null }>, stopped: string | null): Promise<ModelTestResult> {
+    const price = await this.probeResult(run, changeId, spend, leftover, stopped);
     const at = new Date(this.clock()).toISOString();
-    const found = modelTestOf(run, changeId, at, spend.state === 'known' ? spend.usd : undefined);
+    const quick = [...run.keys.values()].some(key => key.sent.some(request => request.quick));
+    const timed = modelTestOf(run, changeId, at, spend.state === 'known' ? spend.usd : undefined, quick ? request => request.quick === true : undefined);
+    const found = timed && !quick ? { ...timed, cache: { state: 'not_tested' as const, hitPct: null, readTokens: 0, writeTokens: 0 } } : timed;
     const item = run.items[0] ?? { group: '', model: '' };
     // A run that stopped before its model was named (it never had one) still answers, with why.
     const test: ModelTest = found ?? {
@@ -1310,7 +1320,7 @@ export class UpstreamService implements UpstreamContext {
       record.modelTests = [test, ...others].slice(0, MODEL_TESTS_KEPT);
     });
     const billed = run.items[0] ? billedTokens(run, run.items[0]) : undefined;
-    return { test, changeId, spentUsd: spend.usd, spend, leftover, ...(billed ? { billed } : {}) };
+    return { test, changeId, spentUsd: spend.usd, spend, leftover, ...(billed ? { billed } : {}), price };
   }
 }
 
@@ -1439,8 +1449,9 @@ export function quickShapesOf(perMillion: PriceComponents, count: number): TestS
   if (perMillion.perRequest !== undefined || count < 1) return undefined;
   const input = perMillion.input ?? 0, output = perMillion.output ?? 0;
   const write = perMillion.cacheWrite ?? input * CACHE_WRITE_FACTOR;
+  // Asking for about QUICK_OUTPUT_TOKENS (estimated at that), with room up to QUICK_MAX_TOKENS for a thinking model's thinking.
   return Array.from({ length: count }, (_, index) => ({
-    inputTokens: CACHE_PROMPT_TOKENS, outputTokens: QUICK_OUTPUT_TOKENS,
+    inputTokens: CACHE_PROMPT_TOKENS, outputTokens: QUICK_OUTPUT_TOKENS, maxTokens: QUICK_MAX_TOKENS,
     estimateUsd: (CACHE_PROMPT_TOKENS * (index === 0 ? Math.max(write, input) : input) + QUICK_OUTPUT_TOKENS * output) / 1e6,
     cached: true as const, quick: true as const,
   }));
