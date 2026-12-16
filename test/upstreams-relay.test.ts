@@ -166,6 +166,24 @@ describe('BrowserRelay', () => {
     expect(relay.result(pairing.providerId, { jobId: jobs[0]!.jobId, outcome: { kind: 'reply', status: 200, contentType: 'application/json', body: '{}' } })).toEqual({ accepted: false });
   });
 
+  it('rechecks a pairing before giving a waiting poll a job, and leaves the job for the current pairing', async () => {
+    let active = true;
+    const relay = new BrowserRelay(async () => active ? { secretHash: sha256Hex(SECRET) } : null);
+    const waiting = relay.poll({ pairings: [pairing] });
+    await vi.waitFor(() => expect(relay.online(pairing.providerId)).toBe(true));
+    active = false;
+    const reply = relay.send(pairing.providerId, { method: 'GET', path: '/api/v1/user/profile', headers: {}, body: null });
+    expect(await waiting).toEqual({ jobs: [], forget: [pairing.providerId] });
+    active = true;
+    const controller = new AbortController();
+    controller.abort();
+    expect((await relay.poll({ pairings: [pairing] }, controller.signal)).jobs).toEqual([]);
+    const { jobs } = await relay.poll({ pairings: [pairing] });
+    expect(jobs).toHaveLength(1);
+    relay.result(pairing.providerId, { jobId: jobs[0]!.jobId, outcome: { kind: 'reply', status: 200, contentType: 'application/json', body: '{}' } });
+    expect(await reply).toMatchObject({ status: 200 });
+  });
+
   it('names the request, without its query, when the panel does not answer it in Chrome', async () => {
     const relay = relayFor({ pickupMs: 2_000, pollWaitMs: 2_000 });
     const poll = relay.poll({ pairings: [pairing] });
@@ -381,6 +399,11 @@ describe('relay routes', () => {
     // Preflights: the extension's origin only.
     const preflight = (origin: string) => f.app.request('/portal/v1/upstreams-relay/result', { method: 'OPTIONS', headers: { origin, 'access-control-request-method': 'POST' } });
     expect((await preflight('https://evil.example')).status).toBe(403);
+    for (const path of ['upstreams-relay/poll', 'upstreams-relay/result']) {
+      expect((await f.extension(path, '{}', { origin: 'https://other.example' })).status).toBe(403);
+      expect((await f.extension(path, '{}', { origin: '' })).status).toBe(403);
+      expect((await f.extension(path, '{}', { 'content-type': 'text/plain' })).status).toBe(400);
+    }
     const allowed = await preflight(EXTENSION);
     expect(allowed.status).toBe(204);
     expect(allowed.headers.get('access-control-allow-headers')).toContain(PROVIDER_RELAY_PAIRING_HEADERS.secret);
@@ -409,6 +432,9 @@ describe('relay routes', () => {
     expect((await f.extension('upstreams-relay/result', body, pairingHeaders)).status).toBe(400);
     const huge = await f.extension('upstreams-relay/result', body, { ...pairingHeaders, 'content-length': String(40 * 1024 * 1024) });
     expect(huge.status).toBe(413);
+    const unicode = body.replace('{}', '✓');
+    expect((await f.extension('upstreams-relay/result', unicode, { ...pairingHeaders, 'content-length': String(unicode.length) })).status).toBe(400);
+    expect((await f.extension('upstreams-relay/result', unicode, { ...pairingHeaders, 'content-length': String(Buffer.byteLength(unicode)) })).status).toBe(200);
     const unknownJob = await f.extension('upstreams-relay/result', body, { ...pairingHeaders, 'content-length': String(body.length) });
     expect(unknownJob.status).toBe(200);
     expect(await dataOf(unknownJob)).toEqual({ accepted: false });

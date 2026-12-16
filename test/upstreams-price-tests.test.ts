@@ -2116,6 +2116,8 @@ describe('cache prices in a price test', () => {
     const built = await w.service.planTests('harbor-relay', 'price_test', input, w.clock.now);
     const sent = built.ops.flatMap(op => op.kind === 'provider.sendTests' ? op.requests : []);
     expect(sent.map(request => Boolean(request.cached))).toEqual([false, false, true, true]);
+    const pairCost = sent.filter(request => request.cached).reduce((sum, request) => sum + request.estimateUsd, 0);
+    expect(plan.candidates.find(candidate => candidate.group === 'codex' && candidate.model === 'gpt-6-luna')?.cacheEstimateUsd).toBeCloseTo(pairCost, 8);
     const { result } = await test(w, 'price_test', 'harbor-relay', input);
     const item = (result as unknown as ProbeResult).items[0]!;
     // luna's base cache read is $0.01 per 1M, in a ×0.25 group: what the pair's rows show, in USD.

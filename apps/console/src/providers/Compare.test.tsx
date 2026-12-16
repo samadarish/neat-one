@@ -92,7 +92,7 @@ afterEach(async () => { await act(async () => root.unmount()); host.remove(); cl
 describe('Compare prices with hundreds of providers', () => {
   it('shows each model’s 5 cheapest and what serves it now, in one column, with Show all', async () => {
     await show(<Compare onNotice={() => undefined} />);
-    expect([...host.querySelectorAll('.pd-compare thead th')].map(cell => cell.textContent)).toEqual(['Model', 'claude earns', 'Cheapest 5, and what serves it now', 'Providers']);
+    expect([...host.querySelectorAll('.pd-compare thead th')].map(cell => cell.textContent)).toEqual(['Model', 'claude earns', 'Lowest 5 + in use', 'Providers']);
     const sonnet = rowOf('Claude Sonnet 5.5');
     expect(offers(sonnet)).toEqual(['Provider 0', 'Provider 1', 'Provider 2', 'Provider 3', 'Provider 4', 'Provider 250']);
     // The cheapest is outlined; what serves it now is marked.
@@ -117,15 +117,21 @@ describe('Compare prices with hundreds of providers', () => {
     expect(list()).toHaveLength(300);
     expect(list()[0]!.textContent).toContain('Provider 0');
     expect(document.querySelector('.pd-show-all-now')?.textContent).toContain('Provider 250');
-    await type(document.querySelector<HTMLInputElement>('input[aria-label="Search providers"]')!, 'provider 25');
+    const search = document.querySelector<HTMLInputElement>('input[aria-label="Search providers"]')!;
+    await type(search, 'provider 25');
     expect(list().map(row => row.querySelector('.pd-pg-name')?.textContent)).toEqual(['Provider 25', 'Provider 250', 'Provider 251', 'Provider 252', 'Provider 253', 'Provider 254', 'Provider 255', 'Provider 256', 'Provider 257', 'Provider 258', 'Provider 259']);
+    await act(async () => { search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+    expect(search.value).toBe('');
+    expect(list()).toHaveLength(300);
+    await act(async () => { search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+    expect(document.querySelector('.pd-show-all-table')).toBeNull();
   });
 
   it('shows one provider’s groups when one is chosen, and finds models by name', async () => {
     await show(<Compare onNotice={() => undefined} />);
     await choose(host.querySelector<HTMLSelectElement>('select[aria-label="Provider"]')!, 'p7');
     expect(reads()).toContain('/admin/upstreams/compare?provider=p7');
-    expect(host.querySelector('.pd-compare thead')?.textContent).toContain('Provider 7, and what serves it now');
+    expect(host.querySelector('.pd-compare thead')?.textContent).toContain('Provider 7 + in use');
     // Sonnet: Provider 7's group, and what serves it now. Haiku: Provider 7 does not list it.
     expect(offers(rowOf('Claude Sonnet 5.5'))).toEqual(['Provider 7', 'Provider 250']);
     expect(rowOf('Claude Haiku 5')).toBeUndefined();
@@ -141,7 +147,7 @@ describe('Compare prices with hundreds of providers', () => {
     expect(sold.textContent).toContain('Not in your catalog');
     expect(rowOf('Claude Sonnet 5.5').textContent).not.toContain('Not in your catalog');
     expect(offers(sold)).toEqual(['Provider 10', 'Provider 11', 'Provider 12', 'Provider 13', 'Provider 14']);
-    expect(host.textContent).toContain('Models claude sells that are not in your catalog come last, matched to providers by name.');
+    expect(host.textContent).toContain('Models outside the catalog appear last, matched by name.');
     await click(sold.querySelector('.pd-show-all')!);
     await flush(); await flush();
     expect(reads()).toContain(`/admin/upstreams/compare?group=11&model=${encodeURIComponent('raw:house-sold')}`);

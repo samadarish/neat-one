@@ -4,7 +4,7 @@
  * written: public-errors.ts would rewrite names such as Sub2API, and a
  * provider's 401 must never sign the administrator out.
  */
-export type UpstreamsErrorStatus = 400 | 403 | 404 | 409 | 423 | 429 | 502 | 503;
+export type UpstreamsErrorStatus = 400 | 403 | 404 | 409 | 413 | 423 | 429 | 502 | 503;
 
 export class UpstreamsError extends Error {
   /**

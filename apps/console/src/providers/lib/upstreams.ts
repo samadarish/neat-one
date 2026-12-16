@@ -564,16 +564,16 @@ function useRefresh() {
 /** Saving a provider reloads everything: its name, addresses and funding feed every report, and its addresses decide which of your accounts buy from it. */
 export function useSaveUpstream() {
   const refresh = useRefresh();
-  return useMutation({
-    mutationFn: ({ id, input }: { id?: string; input: UpstreamInput }) => id
-      ? portalApi<Upstream>(`${base}/${encodeURIComponent(id)}`, { method: 'PATCH', ...jsonBody(input) })
-      : portalApi<Upstream>(base, { method: 'POST', ...jsonBody(input) }),
-    onSuccess: () => refresh(touchedBy.everything),
-  });
+  // Login material must not become mutation variables or wait in an offline retry queue.
+  return useCallback(async (input: UpstreamInput, id?: string) => {
+    const saved = await portalApi<Upstream>(id ? `${base}/${encodeURIComponent(id)}` : base, { method: id ? 'PATCH' : 'POST', redirect: 'error', ...jsonBody(input) });
+    await refresh(touchedBy.everything);
+    return saved;
+  }, [refresh]);
 }
 
-export function useTestConnection() {
-  return useMutation({ mutationFn: ({ id, input }: { id?: string; input: UpstreamInput }) => portalApi<ConnectionTest>(`${base}/test-connection`, { method: 'POST', ...jsonBody({ ...input, id }) }, 30_000) });
+export function testConnection(input: UpstreamInput, id: string | undefined, signal: AbortSignal) {
+  return portalApi<ConnectionTest>(`${base}/test-connection`, { method: 'POST', redirect: 'error', signal, ...jsonBody({ ...input, id }) }, 30_000);
 }
 
 export function useSyncUpstream() {

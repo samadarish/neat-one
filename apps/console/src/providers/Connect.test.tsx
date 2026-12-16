@@ -150,7 +150,7 @@ describe('the provider form: sign-in choices', () => {
 
     await click(button('Sign in through your browser', methods));
     expect(host.querySelector('input[type="password"]')).toBeNull();
-    expect(host.textContent).toContain('For panels with a captcha (Cloudflare Turnstile, Tencent or Aliyun) or a two-step code.');
+    expect(host.textContent).toContain('For CAPTCHA or two-step verification, sign in directly on the provider’s panel.');
     expect(host.textContent).toContain('Click the kineticRouter button in the toolbar and press Send.');
     expect(button('Add, then connect').disabled).toBe(false);
     const test = buttons().find(item => item.textContent?.includes('Test connection'))!;
@@ -268,6 +268,7 @@ describe('the provider form: sign-in choices', () => {
     expect(host.textContent).toContain('Security → Access tokens → Create');
     expect(host.textContent).toContain('profile:read');
     expect(host.textContent).toContain('usage:read');
+    expect(host.textContent).toContain('Set an expiry');
     expect(host.textContent).toContain('Personal settings → Security settings → System access token → Generate');
     expect(host.textContent).toContain('pressing Generate again on the panel replaces it, and the dashboard loses access');
 
@@ -291,6 +292,10 @@ describe('the provider form: sign-in choices', () => {
     await submit(); await flush();
     expect(bodies).toHaveLength(2);
     expect(bodies[1]!.auth).toEqual({ method: 'access_token', accessToken: expect.stringMatching(/^nap_/) });
+    expect(client.getMutationCache().getAll()).toHaveLength(0);
+    await typeInto(fieldOf('Panel address').querySelector('input')!, 'https://other.example.test');
+    expect(token.value).toBe('');
+    expect(token.placeholder).not.toContain('keep the saved token');
     expect(saved).toHaveBeenCalledTimes(1);
   });
 
@@ -356,7 +361,7 @@ describe('the Connect dialog', () => {
     expect(sent.map(entry => entry.message.type)).toEqual(['kr-connect/ping', 'kr-connect/start']);
     expect(sent[1]!.message).toEqual({ type: 'kr-connect/start', ticket });
     expect(sent.every(entry => entry.extensionId === PROVIDER_CONNECT_EXTENSION_ID)).toBe(true);
-    expect(host.textContent).toContain('Sign in on the tab that opened and solve the captcha.');
+    expect(host.textContent).toContain('Use the new tab to sign in. Complete any verification the panel requests.');
     expect(host.textContent).toContain('Then click the kineticRouter button in the toolbar and press Send.');
     expect(host.textContent).toContain('Waiting for the sign-in.');
 

@@ -1,9 +1,9 @@
 import { useEffect, useId, useMemo, useReducer, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, FlaskConical, KeyRound, ScanSearch, Search, Square, Store, Wrench, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, FlaskConical, KeyRound, ScanSearch, Square, Store, Wrench, XCircle } from 'lucide-react';
 import { DEFAULT_SPEND_LIMITS, FIND_GROUPS_PER_RUN, FIND_SPEND_USD, MAX_REQUESTS_PER_MODEL, MAX_TEST_SPEND_USD, PROBE_RUN_LIMITS, platformLabels, spendLimitsOf, testRequestsAtOnceOf, type AppliedChange, type BilledTokens, type FindableGroup, type PriceComponents, type ProbeCandidate, type ProbePlan, type ProbePlanInput, type ProbeResult, type ProbeRunPlan, type TestFormat, type TestRequestApi, type TestSpend, type Upstream } from '@kineticrouter/portal-contract/upstreams';
 import { Modal } from '../../components/Modal';
 import { Button, ErrorState, LoadingState } from '../../components/Ui';
-import { Switch, WritesOffNote } from './Layout';
+import { SearchField, Switch, WritesOffNote } from './Layout';
 import { StepsFold, TrialNote } from './ChangeSteps';
 import { ChangeResult, TrackedStatus, type FollowUp } from './ChangeRun';
 import { FollowUpModal, UndoModal } from './UndoModal';
@@ -101,7 +101,7 @@ export function TestPlanView({ plan, loading, error, more, findOnly }: { plan?: 
     {plan.blocked && <div className="pd-banner pd-banner-danger" role="alert"><AlertTriangle size={16} /><div><strong>This cannot run yet</strong><span>{plan.blocked}</span></div></div>}
     {plan.steps.length > 0
       ? <StepsFold title={more ? 'What the first run will do' : 'What Send will do'} steps={plan.steps}
-        summary={`${plan.steps.length} request${plan.steps.length === 1 ? '' : 's'} in this order, about ${Math.max(1, Math.round(plan.aboutSeconds))} s. ${findOnly ? 'Deleting the temporary keys runs even if an ask fails.' : 'Reading what the panel charged and deleting the temporary keys run even if a test fails.'}${more ? ` ${more}` : ''}`} />
+        summary={`${plan.steps.length} request${plan.steps.length === 1 ? '' : 's'} in this order, about ${Math.max(1, Math.round(plan.aboutSeconds))} s. ${findOnly ? 'Key cleanup runs even if discovery fails.' : 'Billing checks and key cleanup run even if a test fails.'}${more ? ` ${more}` : ''}`} />
       : <div className="pd-plan-head"><h3>{more ? 'What the first run will do' : 'What Send will do'}</h3><span className="pd-muted">Nothing to send.</span></div>}
     {plan.warnings.map(warning => <p key={warning} className="pd-plan-warning"><AlertTriangle size={14} /><span>{warning}</span></p>)}
     {plan.steps.length > 0 && !live && <p className="pd-hint">In this demo nothing is sent: the panel’s answers and logs are simulated.</p>}
@@ -187,10 +187,16 @@ export function withCount(candidate: ProbeCandidate, perModel: number | undefine
   return { ...candidate, requests: perModel, estimateUsd: candidate.estimateUsd / Math.max(1, candidate.requests) * perModel };
 }
 
-/** A model as tested with "Measure speed and cache" on: its quick test's requests and their cost added (ProbeCandidate `measure`). */
-export function withMeasure(candidate: ProbeCandidate, on: boolean | undefined): ProbeCandidate {
-  if (!on || !candidate.measure) return candidate;
-  return { ...candidate, requests: candidate.requests + candidate.measure.requests, estimateUsd: candidate.estimateUsd + candidate.measure.estimateUsd };
+/** Both switches add paid requests on top of the selected price test size. */
+function withExtras(candidate: ProbeCandidate, measure: boolean | undefined, cache: boolean | undefined): ProbeCandidate {
+  const speed = measure ? candidate.measure : undefined;
+  const pair = cache && candidate.cacheable;
+  if (!speed && !pair) return candidate;
+  return {
+    ...candidate,
+    requests: candidate.requests + (speed?.requests ?? 0) + (pair ? 2 : 0),
+    estimateUsd: candidate.estimateUsd + (speed?.estimateUsd ?? 0) + (pair ? candidate.cacheEstimateUsd ?? 0 : 0),
+  };
 }
 
 /** Models and groups a Send's runs have done so far: each once, and not those waiting for another try. */
@@ -219,10 +225,10 @@ export function unsentOf(result: ProbeResult, again: readonly string[]): Item[] 
  */
 function CacheSwitch({ count, on, onChange, disabled }: { count: number; on: boolean; onChange(next: boolean): void; disabled: boolean }) {
   const what = count
-    ? `For ${count === 1 ? '1 ticked model' : `${count} ticked models`} whose cache price is not known: 2 more requests each, one long prompt sent twice, the first writing the cache and the second reading it.`
-    : 'None of the ticked models has a cache price a test can find.';
+    ? `2 extra requests per model to check cache writes and reads · ${count} eligible`
+    : 'No selected model needs a cache price check.';
   return <div className="pd-probe-cache">
-    <span><strong>Also find cache prices</strong><small className="pd-muted pd-block">{`${what} Only where the panel’s logs show what each part of a request cost.`}</small></span>
+    <span><strong>Also find cache prices</strong><small className="pd-muted pd-block">{what}</small></span>
     <Switch checked={on} onChange={onChange} label="Also find cache prices" disabled={disabled} />
   </div>;
 }
@@ -236,8 +242,8 @@ function CacheSwitch({ count, on, onChange, disabled }: { count: number; on: boo
  */
 function MeasureSwitch({ count, requests, on, onChange, disabled }: { count: number; requests: number; on: boolean; onChange(next: boolean): void; disabled: boolean }) {
   const what = count
-    ? `For ${count === 1 ? '1 ticked model' : `${count} ticked models`}: ${requests} more request${requests === 1 ? '' : 's'} each, the same as its Test button, so Latency, TTFT, Cache and Speed fill in the price table.`
-    : 'None of the ticked models can be measured this way: each is charged per call.';
+    ? `${requests} extra request${requests === 1 ? '' : 's'} per model for latency, TTFT, speed and cache hits · ${count} eligible`
+    : 'No selected model supports this test.';
   return <div className="pd-probe-cache pd-probe-measure">
     <span><strong>Measure speed and cache</strong><small className="pd-muted pd-block">{what}</small></span>
     <Switch checked={on} onChange={onChange} label="Measure speed and cache" disabled={disabled} />
@@ -461,7 +467,7 @@ export function ProbeModal({ upstream, open, onClose, onDone, onNotice, mode = '
   const current = shown && !plan.isFetching && !plan.isPlaceholderData && !plan.isError ? shown : undefined;
   const inFirstRun = (candidate: Item) => !shown || shown.items.some(item => item.group === candidate.group && item.model === candidate.model);
   // Everything ticked is sent, run after run: each model's own count on Automatic, else the count chosen.
-  const sized = selected.map(candidate => withMeasure(withCount(candidate, requestsPerModel), measure));
+  const sized = selected.map(candidate => withExtras(withCount(candidate, requestsPerModel), measure, cache));
   const requests = sized.reduce((sum, candidate) => sum + candidate.requests, 0);
   const estimate = sized.reduce((sum, candidate) => sum + candidate.estimateUsd, 0);
   const runs = runsGuess(sized, finds.length);
@@ -559,7 +565,7 @@ export function ProbeModal({ upstream, open, onClose, onDone, onNotice, mode = '
         </span>
       </div>
       {!folded && items.map(listed => {
-        const candidate = withCount(listed, requestsPerModel);
+        const candidate = withExtras(withCount(listed, requestsPerModel), measure, cache);
         const key = pairKey(candidate.group, candidate.model);
         // A plan's skipped models count here at once; they join `untestable` straight after.
         const why = cannotTest(candidate) ?? shown?.skipped.find(item => item.group === candidate.group && item.model === candidate.model)?.reason;
@@ -600,7 +606,7 @@ export function ProbeModal({ upstream, open, onClose, onDone, onNotice, mode = '
   };
 
   /** How many runs this Send is likely to take in all, the one in flight included. */
-  const runsAbout = sending ? sending.runs + runsGuess(candidates.filter(candidate => sending.items.some(item => item.group === candidate.group && item.model === candidate.model)).map(candidate => withMeasure(withCount(candidate, sending.requestsPerModel), sending.measure)), sending.finds.length) : 0;
+  const runsAbout = sending ? sending.runs + runsGuess(candidates.filter(candidate => sending.items.some(item => item.group === candidate.group && item.model === candidate.model)).map(candidate => withExtras(withCount(candidate, sending.requestsPerModel), sending.measure, sending.cache)), sending.finds.length) : 0;
   const progress = sending && <div className="pd-banner pd-probe-progress" role="status">
     {finding ? <ScanSearch size={16} /> : <FlaskConical size={16} />}
     <div>
@@ -612,8 +618,8 @@ export function ProbeModal({ upstream, open, onClose, onDone, onNotice, mode = '
 
   const title = finding ? `Model discovery on ${upstream.name}` : `Test prices on ${upstream.name}`;
   const description = finding
-    ? 'Asks the panel which models each group serves, for the groups whose models its price list does not name. No model is called, so nothing is paid.'
-    : 'Sends a few tiny paid requests, then reads what the panel charged for them from its own logs. Prices appear within seconds instead of waiting for traffic.';
+    ? 'Find models missing from the panel’s price list. This checks group listings without sending paid model requests.'
+    : 'This sends paid requests. Prices come from the provider’s billing logs and may take a few minutes to appear.';
   return <Modal open={open} wide title={title} description={description} onClose={onClose} dismissDisabled={busy}
     footer={(result || outcome) && !sending
       ? <>
@@ -644,7 +650,7 @@ export function ProbeModal({ upstream, open, onClose, onDone, onNotice, mode = '
       : finding ? <>
         <DailyFindLine upstream={upstream} daily={candidatesQuery.data?.daily} />
         {!findable.length && <p className="pd-muted">{upstream.platform === 'sub2api' ? 'The panel’s price list or channel list names the models of every group: there is nothing to find.' : 'Only Sub2API panels can be asked which models a group serves.'}</p>}
-        {findable.length > 8 && <label className="search-field pd-search pd-probe-search"><Search size={15} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search groups" aria-label="Search groups" /></label>}
+        {findable.length > 8 && <SearchField label="Search groups" value={search} onChange={setSearch} dialog className="pd-probe-search" />}
         {findSection()}
         {findable.length > 0 && <>
           <div className="pd-probe-summary">
@@ -655,21 +661,21 @@ export function ProbeModal({ upstream, open, onClose, onDone, onNotice, mode = '
           {runs > 1 && <p className="pd-hint pd-later">One run asks at most {FIND_GROUPS_PER_RUN} groups, so Send asks them all in about {runs} runs, one after another. You can stop after any run.</p>}
           <div className="pd-probe-keys">
             <KeyRound size={15} />
-            <span>A temporary key named <code>kr-pt-…</code> is made in each group asked, through the panel’s own key settings, with the smallest spending cap, only to ask <code>GET /v1/models</code>. It is deleted straight after; one that cannot be deleted is listed as left over.</span>
+            <span>Each group gets a temporary key with the lowest spending cap for <code>GET /v1/models</code>. Check the change log if cleanup fails.</span>
           </div>
-          {input && <TestPlanView plan={planShown} loading={plan.isFetching} error={plan.error} findOnly {...(runs > 1 ? { more: 'The runs after it are worked out and sent the same way.' } : {})} />}
+          {input && <TestPlanView plan={planShown} loading={plan.isFetching} error={plan.error} findOnly {...(runs > 1 ? { more: 'Later runs follow the same steps.' } : {})} />}
         </>}
         <WritesOffNote reason={sendOff} />
         <TrialNote />
       </>
       : <>
         {candidates.length === 0 && <p className="pd-muted">This provider has no models to test yet. Sync it first{upstream.platform === 'sub2api' ? ', or use Model discovery for groups whose models its panel does not name' : ''}.</p>}
-        {candidates.length > 0 && <label className="search-field pd-search pd-probe-search"><Search size={15} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search models or groups" aria-label="Search models or groups" /></label>}
+        {candidates.length > 0 && <SearchField label="Search models or groups" value={search} onChange={setSearch} dialog className="pd-probe-search" />}
         {upstream.platform === 'sub2api' && <FormatPicker upstream={upstream} candidates={candidates} disabled={busy || setFormat.isPending} onPick={pickFormat} error={setFormat.error} />}
         {section('missing', 'Missing prices', 'Not listed by the panel and no usable logs yet')}
-        {section('spot_check', 'Check a listed price', 'The cheapest in each group: is the panel charging what it lists?')}
-        {section('known', 'Prices already known', `Listed, checked or learned from requests. Tick any to test it again: ${requestsPerModel ? `${requestsPerModel} request${requestsPerModel === 1 ? '' : 's'}` : 'one request'} each.`)}
-        {findable.some(group => group.empty && !group.skip) && <p className="pd-hint">{(() => { const empty = findable.filter(group => group.empty && !group.skip).length; return `${empty} group${empty === 1 ? ' names' : 's name'} no models, so none of ${empty === 1 ? 'its' : 'their'} models are here yet. Model discovery, on this provider’s page, asks the panel for them.`; })()}</p>}
+        {section('spot_check', 'Check a listed price', 'Compare the lowest listed price in each group with actual charges.')}
+        {section('known', 'Prices already known', 'Select models to verify their prices again.')}
+        {findable.some(group => group.empty && !group.skip) && <p className="pd-hint">{(() => { const empty = findable.filter(group => group.empty && !group.skip).length; return `${empty} group${empty === 1 ? ' has' : 's have'} no listed models. Run Model discovery to include them.`; })()}</p>}
         {candidates.length > 0 && <>
           <div className="pd-probe-summary">
             <div>
@@ -682,9 +688,9 @@ export function ProbeModal({ upstream, open, onClose, onDone, onNotice, mode = '
                 </select>
               </label>
             </div>
-            <div><span className="pd-muted">Estimated cost</span><strong>{smallUsd(estimate)}</strong><small className="pd-muted">a ceiling, from official prices</small></div>
+            <div><span className="pd-muted">Estimated cost</span><strong>{smallUsd(estimate)}</strong><small className="pd-muted">Actual charges may vary</small></div>
             <div><span className="pd-muted">Budget left today</span><strong className="pd-budget">{shown ? budgetText(shown) : '…'}</strong><small className="pd-muted">Panel balance {balance(candidatesQuery.data?.balanceUsd)}</small></div>
-            <label><span className="pd-muted">Stop if it would cost over</span><span className="pd-amount"><span className="pd-amount-unit">$</span><input className="field-input" value={cap} disabled={busy} onChange={event => setCap(event.target.value.replace(/[^\d.]/g, ''))} inputMode="decimal" aria-label="Spend limit for this test" /></span><small className="pd-muted">for this whole Send, at most ${MAX_TEST_SPEND_USD}</small></label>
+            <label><span className="pd-muted">Spending limit</span><span className="pd-amount"><span className="pd-amount-unit">$</span><input className="field-input" value={cap} disabled={busy} onChange={event => setCap(event.target.value.replace(/[^\d.]/g, ''))} inputMode="decimal" aria-label="Spend limit for this test" /></span><small className="pd-muted">all runs combined · max ${MAX_TEST_SPEND_USD}</small></label>
           </div>
           {!finding && candidates.some(candidate => candidate.measure) && <MeasureSwitch count={selected.filter(candidate => candidate.measure).length} requests={candidates.find(candidate => candidate.measure)?.measure?.requests ?? 0} on={measureOn} onChange={setMeasureOn} disabled={busy} />}
           {!finding && candidates.some(candidate => candidate.cacheable) && <CacheSwitch count={selected.filter(candidate => candidate.cacheable).length} on={findCache} onChange={setFindCache} disabled={busy} />}
@@ -692,9 +698,9 @@ export function ProbeModal({ upstream, open, onClose, onDone, onNotice, mode = '
           {runs > 1 && <p className="pd-hint pd-later">One run takes at most {PROBE_RUN_LIMITS.groups} groups and {PROBE_RUN_LIMITS.requests} requests, sent up to {atOnce} at a time, so Send tests everything ticked in about {runs} runs, one after another. You can stop after any run.</p>}
           <div className="pd-probe-keys">
             <KeyRound size={15} />
-            <span>A temporary key named <code>kr-pt-…</code> (with this test’s id) is created in each group tested, through the {platformLabels[upstream.platform]} panel’s own key settings, with a spending cap. Temporary keys are always deleted afterwards; one that cannot be deleted is listed as left over.</span>
+            <span>Each {platformLabels[upstream.platform]} group gets a temporary key (<code>kr-pt-…</code>) with a spending cap. If automatic deletion fails, use Clean up in the change log.</span>
           </div>
-          {input && <TestPlanView plan={planShown} loading={plan.isFetching} error={plan.error} {...(runs > 1 ? { more: 'The runs after it are worked out and sent the same way.' } : {})} />}
+          {input && <TestPlanView plan={planShown} loading={plan.isFetching} error={plan.error} {...(runs > 1 ? { more: 'Later runs follow the same steps.' } : {})} />}
         </>}
         <WritesOffNote reason={sendOff} />
         <TrialNote />
@@ -788,19 +794,20 @@ function DailyFindLine({ upstream, daily }: { upstream: Upstream; daily: ProbePl
   const meta = useUpstreamsMeta().data;
   if (!daily || !meta) return null;
   const trial = meta.trial;
-  const offWhy = meta.mode !== 'live' ? 'in demo mode nothing runs by itself'
-    : !meta.background ? 'background work is off (UPSTREAMS_BACKGROUND)'
-    : !meta.writes ? 'changes are off (ENABLE_UPSTREAM_WRITES)'
-    : !meta.findModelsDaily ? 'UPSTREAMS_FIND_MODELS_DAILY is off, or price tests or Sub2API panels are left out of the write lists'
-    : trial && !trial.providers.includes(upstream.id) ? `${upstream.name} isn’t on the trial list (UPSTREAMS_WRITE_ALLOW)`
+  const offWhy = meta.mode !== 'live' ? 'Demo mode uses sample data.'
+    : !meta.background ? 'Background jobs are disabled (UPSTREAMS_BACKGROUND).'
+    : !meta.writes ? 'Writes are disabled (ENABLE_UPSTREAM_WRITES).'
+    : !meta.findModelsDaily ? 'Check UPSTREAMS_FIND_MODELS_DAILY and the write permissions for price tests and Sub2API.'
+    : trial && !trial.providers.includes(upstream.id) ? `${upstream.name} is outside the trial list (UPSTREAMS_WRITE_ALLOW).`
     : null;
   const last = daily.last;
   const lastText = last && (last.ok
-    ? `Last daily discovery ${dateTime(last.at)}: ${last.groups ? `asked ${last.groups} group${last.groups === 1 ? '' : 's'}, models found in ${last.found}` : 'nothing to ask'}.`
-    : `The last daily discovery, ${dateTime(last.at)}, stopped: ${last.message ?? 'it did not finish'}`);
+    ? last.groups ? `Models found in ${last.found} of ${last.groups} group${last.groups === 1 ? '' : 's'}.` : 'No groups needed a check.'
+    : last.message ?? 'Discovery stopped before it finished.');
   return <p className="pd-hint pd-daily-find">
     <ScanSearch size={14} />
-    <span>{offWhy ? `Not asked by itself every day: ${offWhy}.` : `Asked by itself once a day${daily.nextAt ? `, next ${dateTime(daily.nextAt)}` : ''}.`}{lastText ? ` ${lastText}` : ''}</span>
+    <span>{offWhy ? `Daily discovery is off. ${offWhy}` : daily.nextAt ? `Next daily check ${dateTime(daily.nextAt)}.` : 'Daily discovery is on.'}
+      {last && ` Last check ${dateTime(last.at)} · ${lastText}`}</span>
   </p>;
 }
 

@@ -6,7 +6,9 @@ An admin-only page in the console at `/admin/providers`. It looks after the upst
 - the margin on every group and model of the owner's Sub2API;
 - which providers serve each group and model, chosen per model (on, backup or off);
 - health and errors per provider, group and model, price changes, and API addresses with speed tests;
-- every change previewed first, logged, and undoable.
+- previews, a change log and recovery actions for supported changes. Paid requests cannot be undone.
+
+See the [BFF security review](#bff-security-review) for the controls, test coverage and rollout checks.
 
 The demo in `C:\Users\Arish\Documents\GitHub\Provider dashboard v2` (sample data only) is the reference for every screen. Its `README.md` describes each feature and how each number is worked out. Where the build plan changes how something works underneath (secrets, IDs, model lists, the address switch), the plan wins.
 
@@ -444,7 +446,7 @@ Each kind is tried with the owner, one at a time, on throwaway things only, befo
 Many panels guard password sign-in with a captcha (Cloudflare Turnstile, Tencent or Aliyun) or a two-step code, so the server cannot sign in by itself. Sign in by hand once instead.
 
 **New API and One API: paste an access token.** Sign in to the panel in your browser, make a token there, and paste it into the provider's sign-in as **Access token**. The captcha guards only the sign-in page, never the token.
-- **New API, newer versions (`nap_` tokens):** Security page → Access tokens → Create. Give it `profile:read` and `usage:read` for reading, plus `api_key:read`, `api_key:write` and `api_key:reveal` for set-ups, price tests and speed tests (they make, read back and delete keys), and a long expiry, or none. No user ID is needed.
+- **New API, newer versions (`nap_` tokens):** Security page → Access tokens → Create. Give it `profile:read` and `usage:read` for reading, plus `api_key:read`, `api_key:write` and `api_key:reveal` for set-ups, price tests and speed tests (they make, read back and delete keys), and set an expiry. Renew before it lapses. No user ID is needed.
 - **New API, older versions:** Personal settings → Security settings → System access token → Generate, and copy the user ID shown on the same page. Pressing Generate again later stops the old token at once.
 - **One API:** Personal settings → Generate system token. Stock One API has no captcha on sign-in, so email and password work there too.
 
@@ -483,17 +485,50 @@ The extension checks the sign-in from Chrome (`GET /api/v1/auth/me`) and sends t
 
 ## Safety rules
 
-- **Secrets never leave the server.** Provider passwords, tokens and keys are never sent to the browser or written to logs, and in live mode they are stored encrypted. A saved login is only ever sent to the panel address it was saved for. No agent types, reads or stores a password, token or key.
-- **Outside requests are guarded.** Every request to a provider goes through `safe-fetch.ts`: HTTPS only, public addresses only (checked again after every DNS lookup and redirect), a time limit and a size limit on every reply, and no redirects for requests that carry a login. A provider's 401 never signs the admin out.
-- **No change without preview and undo.** Anything that changes the owner's Sub2API or a provider's panel shows its requests first, is applied only as previewed (the preview's hash), is recorded in **My groups → Change log** step by step, and can be undone or cleaned up.
+- **Sign-ins.** In live mode the server encrypts stored sign-ins and binds them to the saved panel address. Provider reads omit stored passwords, tokens and keys. A browser relay keeps its panel sign-in in the paired browser. Keep secrets out of logs, issue descriptions and screenshots.
+- **Outbound requests.** Direct server requests use `safe-fetch.ts` to check public HTTPS destinations and limit response time and size. Only an explicitly allowed public read can follow a redirect. The extension has separate permissions and destination checks.
+- **Previews and recovery.** The change service checks a plan hash and records the results in the change log. Undo depends on the operation and current state. Clean up can remove a temporary key. It cannot refund a request.
 - **Writes are off by default.** A real change needs both `UPSTREAMS_MODE=live` and `ENABLE_UPSTREAM_WRITES=true`, then the kind (`UPSTREAMS_WRITE_KINDS`), the panel type (`UPSTREAMS_WRITE_PLATFORMS`) and, in trial mode, the allow-list (`UPSTREAMS_WRITE_ALLOW`). Demo mode and every test run on sample stand-ins.
-- **One attempt per step.** Every write is sent once and never retried automatically; an outcome that is not known is read back, and only the owner's Retry sends it again (with the same Idempotency-Key).
+- **Uncertain results.** Check the change log before retrying. The service reads back uncertain outcomes and avoids replaying creates or edits automatically.
 - **A panel that says "too many requests"** (HTTP 429 from its limiter, so the request was not handled; asked for on 9 Dec 2026, after dafeiai refused three key deletes a minute into a Model discovery run): while a change runs, a read on a provider's panel, and a key delete, are asked again after 5, 10 and 20 seconds (35 s in all). A create or an edit is never sent twice, a step that is not `always` waits only within the run's time limit, and a preview or Check again never waits. If the panel still refuses, the step says so ("The panel kept answering “too many requests” for 35 s, so nothing was sent. Try again in a minute.") and Clean up or Retry asks again. A read before a key delete that fails for another reason also says why ("The key could not be read first…") rather than that the key changed, and it no longer blocks the Clean up preview.
 - **Inside the admin's request.** Changes, the group check, and the version and run-mode reads run inside the signed-in admin's own HTTP request with their session, never from a timer (Sub2API's session binding would end the session otherwise). The group check, the one POST among the reads, is awaited inside the read that starts it. The only background requests to your Sub2API are GETs of `admin/usage`, `admin/ops/request-errors` and `admin/ops/upstream-errors` with `SUB2API_ADMIN_API_KEY`, never a write; the key is never logged, put on an error or sent anywhere else, and a refusal of it never signs an admin out.
 - **Ids as integers.** Ids go to Sub2API and to panels as JSON integers; a plan refuses an id that is not one. A `bulk-update` always names exactly one account and one credential key, never a filter.
 - **Keys made here are sealed** at once (`k1.` + encrypted, with the provider and the addresses they may be sent to; an address added later never gets them) and kept only while needed: until the new account has it, or until a test's last request. They never appear in a log line, a stored step, a reply or an error.
-- **Admins only.** Every route sits behind the console's admin checks: a signed-in session, the admin role and the live admin re-check, plus Origin and CSRF checks on changes.
+- **Access.** The dashboard requires an active administrator. The extension has three separate endpoints for Connect capture, relay polling and relay results. These use tickets or pairings instead of a portal session.
 - **English only.** The 11-language translation check skips `apps/console/src/providers/` and `apps/bff/src/upstreams/`. Keep the dashboard's text inside those two folders; text anywhere else needs an entry in all 11 `console.json` catalogs.
+
+## BFF security review
+
+Reviewed on 15 December 2026 against the local console, BFF, shared contract and Connect extension. The logging checks on 16 December used Caddy 2.11.4 in isolated containers. The tests use simulated panels. Production proxy settings, database permissions, host isolation and third-party panels require separate verification.
+
+### What changed
+
+| Area | Behavior after the review | Regression coverage |
+| --- | --- | --- |
+| Admin access | Provider reads share an in-flight profile check for the same session. The next read rechecks the active role, even within the usual 30-second cache window. Each write verifies independently. | `upstreams-bff` |
+| Connect and relay | Only capture, poll and result POSTs and their preflights can bypass portal session checks in this feature. POSTs need the configured extension Origin and JSON. A one-use ticket or a current pairing remains required for access. | `upstreams-bff`, `upstreams-connect-routes`, `upstreams-relay` |
+| Request handling | Extension routes count received UTF-8 bytes, check declared lengths and time out the body read after 20 seconds. A relay result needs a length and a valid pairing before reading and again before delivery. Malformed address tests stop before a test can run. | `upstreams-connect-routes`, `upstreams-relay`, `upstreams-bff` |
+| Relay lifetime | A waiting poll rechecks pairings before taking queued work. A cancelled poll leaves the jobs queued. | `upstreams-relay` |
+| Relay logs | Caddy removes both pairing headers from access records and proxy error logs. The BFF redacts pairing headers and structured secrets. The local proxy tests cover successful forwarding and an unavailable BFF. | `upstreams-caddy`, `upstreams-background-config` |
+| Credentials | Sign-in tests and saves refuse redirects and keep inputs out of the console mutation cache. Changing the panel origin or sign-in method clears pasted credentials. Public icon redirects allow only the Accept header from the caller. | `Connect.test.tsx`, `upstreams-safe-fetch` |
+| Live configuration | Startup rejects separator-only write lists and identical current and previous encryption keys. An unset or blank list still imposes no restriction in its category. | `upstreams-foundation` |
+| Billing | The bulk preview counts the two cache-pricing requests for each eligible model when selected, separately from speed measurement. The estimate can differ from the panel charge. The profit breakdown excludes revenue from requests with unknown costs. | `upstreams-price-tests`, `Changes.test.tsx` |
+
+### Existing controls covered by the test suites
+
+The BFF tests below live in `test/upstreams-*.test.ts`. The console tests live in `apps/console/src/providers/`.
+
+- **Sessions and secrets** — `bff`, `foundation`, `transport`, `connect` and `connect-store` cover CSRF enforcement, sealed credentials, binding to a panel, single-use handoff and what can appear in responses.
+- **Network boundaries** — `safe-fetch`, `routes-icons` and `relay` cover destination validation, redirects, response limits and pairing scope. The relay relies on the security of the paired browser.
+- **Writes and spend** — `changes-plan`, `changes-apply`, `changes-e2e`, `executor` and `test-spend` cover write switches, preview consistency, duplicate submissions, uncertain outcomes, spending limits and temporary key cleanup.
+- **Concurrent work** — `store`, `scheduler`, `rollup` and `background-reader` cover locks, background work and retained data. Run the PostgreSQL variants as described under [Tests](#tests) when changing storage or locking.
+
+### Before enabling live writes
+
+1. [Install both Caddy log filters](../deploy/README.md#install-the-console-caddy-configuration) before using the relay, even with writes disabled. Confirm the proxy forwards the extension Origin, preflight and result length. Verify request size and time limits and exclude bodies, cookies and pairing headers from logs and traces.
+2. In staging, check admin role removal, Connect and reconnect, browser relay sign-out and cancellation with a test account. A local Chromium check confirmed the extension's Origin on all three routes with empty requests. It did not transfer a real sign-in.
+3. Review access to the database, backups and encryption keys. Test key rotation with disposable data. Removing the old key before re-encryption can make existing sign-ins unreadable.
+4. Begin with writes off. Review background jobs and restrict providers, groups, operation types and platforms before a trial. Check the panel's own limits and the change log for leftover temporary keys. A spending estimate cannot guarantee the final bill.
 
 ## Try it locally in demo mode
 

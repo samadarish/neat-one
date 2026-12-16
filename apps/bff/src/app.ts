@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { bodyLimit } from 'hono/body-limit';
+import { PROVIDER_CONNECT_CAPTURE_PREFIX, PROVIDER_RELAY_PREFIX } from '@kineticrouter/portal-contract/upstreams';
 import { secureHeaders } from 'hono/secure-headers';
 import {
   createApiKeySchema,
@@ -140,7 +141,7 @@ export function createApp(
   const settingsCache: SettingsCache = { expiresAt: 0 };
   const app = new Hono<{ Variables: Variables }>();
   const analytics = new AnalyticsService({ store: options.analyticsStore, enabled: options.analyticsEnabled, now: options.analyticsNow, identify: async cookie => (await store.get(cookie))?.user });
-  const adminProfiles = new Map<string, { until: number; value: Promise<boolean> }>();
+  const adminProfiles = new Map<string, { until: number; pending: boolean; value: Promise<boolean> }>();
   const metrics = new MetricsService(analytics, config.serverTimezone, options.analyticsNow);
   const liveTraffic = options.liveTraffic ?? new LiveTrafficService({
     pollMs: config.liveTraffic.pollSeconds * 1000,
@@ -194,8 +195,9 @@ export function createApp(
     // A body without a length is buffered to measure it. For uploads that would be
     // megabytes before sign-in is checked, so their limit is applied in the route,
     // after the session, Origin, CSRF and rate-limit checks.
-    // The provider dashboard's relay results (a panel's reply, up to 8 MiB) are limited in their route, after the pairing is checked.
-    if (c.req.method === 'POST' && c.req.path === '/portal/v1/upstreams-relay/result') return next();
+    // Extension routes enforce their own streaming limits after checking the origin.
+    // The default middleware would buffer chunked requests before those checks.
+    if (c.req.method === 'POST' && isProviderExtensionPath(c.req.path)) return next();
     return supportImageUpload ? next() : standardBodyLimit(c, next);
   });
   app.use('*', async (c, next) => {
@@ -329,7 +331,7 @@ export function createApp(
   }
 
   app.use('/portal/v1/*', async (c, next) => {
-    if (isPublicPortalPath(c.req.path)) {
+    if (isPublicPortalPath(c.req.path, c.req.method)) {
       await next();
       return;
     }
@@ -367,7 +369,10 @@ export function createApp(
     if (session.user.role !== 'admin' || session.user.status !== 'active') return failure(c, 403, 'ADMIN_REQUIRED', 'Administrator access is required.');
     try {
       let entry = adminProfiles.get(session.id);
-      if (!SAFE_METHODS.has(c.req.method) || !entry || entry.until <= Date.now()) {
+      // A dashboard page starts several reads together. Share a pending check, never a
+      // completed approval. Writes still verify independently on every request.
+      const dashboard = c.req.path === '/portal/v1/admin/upstreams' || c.req.path.startsWith('/portal/v1/admin/upstreams/');
+      if (!SAFE_METHODS.has(c.req.method) || !entry || entry.until <= Date.now() || (dashboard && !entry.pending)) {
         if (adminProfiles.size >= 100) adminProfiles.delete(adminProfiles.keys().next().value!);
         const value = authRequest(c, store, client, token => client.request('user/profile', {}, authOptions(token))).then(raw => {
           const profile = asRecord(raw);
@@ -376,9 +381,12 @@ export function createApp(
           if (profileNeedsSaving(session, user)) void settleSessionUpdate(updateSessionUser(store, session.id, user, session.revision), session.id, 'profile');
           return String(profile.id) === session.user.id && profile.role === 'admin' && profile.status === 'active';
         });
-        entry = { until: Date.now() + 30_000, value }; adminProfiles.set(session.id, entry);
+        entry = { until: Date.now() + 30_000, pending: true, value };
+        adminProfiles.set(session.id, entry);
       }
-      if (!await entry.value) return failure(c, 403, 'ADMIN_REQUIRED', 'Administrator access is required.');
+      const allowed = await entry.value;
+      entry.pending = false;
+      if (!allowed) return failure(c, 403, 'ADMIN_REQUIRED', 'Administrator access is required.');
     } catch { adminProfiles.delete(session.id); return failure(c, 503, 'ADMIN_VERIFICATION_UNAVAILABLE', 'Administrator access could not be verified. Try again shortly.'); }
     await next();
   });
@@ -799,10 +807,15 @@ export function createApp(
   return { app, store, analytics, playground, playgroundSettings, websiteSettings, playgroundIntroduction, conversations, authFlows, supportStore, supportRealtime, upstreams };
 }
 
-function isPublicPortalPath(path: string) {
+function isProviderExtensionPath(path: string) {
+  if (path === `${PROVIDER_RELAY_PREFIX}poll` || path === `${PROVIDER_RELAY_PREFIX}result`) return true;
+  return path.startsWith(PROVIDER_CONNECT_CAPTURE_PREFIX) && /^[^/]+$/.test(path.slice(PROVIDER_CONNECT_CAPTURE_PREFIX.length));
+}
+
+function isPublicPortalPath(path: string, method: string) {
+  // Only the three extension endpoints use a ticket or pairing instead of a portal session.
+  if ((method === 'POST' || method === 'OPTIONS') && isProviderExtensionPath(path)) return true;
   return path.startsWith('/portal/v1/auth/')
-    || path.startsWith('/portal/v1/upstreams-connect/')
-    || path.startsWith('/portal/v1/upstreams-relay/')
     || path === '/portal/v1/config'
     || path === '/portal/v1/capabilities'
     || path === '/portal/v1/public-session';

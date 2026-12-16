@@ -1,12 +1,12 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, ArrowLeft, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, FlaskConical, Pencil, PlugZap, RefreshCw, Route, ScanSearch, Search, Timer } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, FlaskConical, Pencil, PlugZap, RefreshCw, Route, ScanSearch, Timer } from 'lucide-react';
 import { CHARGED_MISMATCH_PCT, PRICE_MOVE_PCT, platformLabels, type Currency, type GroupModelPrice, type MarginGroup, type MarginRow, type ModelTest, type PriceComponents, type Upstream, type UpstreamDetail } from '@kineticrouter/portal-contract/upstreams';
 import { blended, modelKey, realCost } from '@kineticrouter/upstream-client';
 import { Badge, Button, Card, EmptyState, ErrorState, LoadingState } from '../../components/Ui';
 import { LISTED_ONLY, NO_REQUESTS_YET, PlatformBadge, Segmented, SourceBadge, StateTabs, SyncBadge } from '../components/ProviderUi';
 import { PaidLine, PaidModal } from '../components/PaidPrices';
-import { CopyButton, Fact, FactStrip, OpenLink, SourceLine, Toolbar } from '../components/Layout';
+import { CopyButton, Fact, FactStrip, OpenLink, SourceLine, SearchField, Toolbar } from '../components/Layout';
 import { ProviderForm } from '../components/ProviderForm';
 import { DerivationModal } from '../components/DerivationModal';
 import { UpstreamIcon } from '../components/UpstreamIcon';
@@ -110,7 +110,7 @@ export function ProviderDetailPage() {
     {!failed && upstream.counts.missing > 0 && !upstream.syncing && upstream.lastSync.status === 'ok' && <div className={`pd-banner ${justAdded ? 'pd-banner-brand' : 'pd-banner-warning'}`} role="status">
       <FlaskConical size={17} />
       <div><strong>{justAdded ? `${upstream.name} is synced. ` : ''}{upstream.counts.missing} price{upstream.counts.missing === 1 ? ' is' : 's are'} still missing</strong>
-        <span>The panel doesn’t list {upstream.counts.missing === 1 ? 'it' : 'them'} and there are no usable logs yet. A price test sends a few tiny paid requests and reads the price back in seconds.{testOff && ` ${testOff}`}</span></div>
+        <span>The panel and usage logs don’t show enough pricing data. Review the estimated cost before sending paid test requests.{testOff && ` ${testOff}`}</span></div>
       <Button onClick={() => setTesting(true)} disabled={Boolean(testOff)} title={testOff}>Test now</Button>
     </div>}
 
@@ -155,7 +155,7 @@ export function ProviderDetailPage() {
     {tab === 'logs' && <SyncTab data={data} />}
     {tab === 'changes' && (changes.isLoading ? <LoadingState shape="table" /> : changes.isError ? <ErrorState error={changes.error} retry={() => void changes.refetch()} /> : <>
       <Card className="table-card"><ChangesTable changes={changes.data!} showProvider={false} /></Card>
-      <SourceLine>From comparing this panel’s syncs, and from what its logs show each request was charged at. Logs also catch changes the price list never showed.{changes.data!.some(change => change.average) ? ` On this marketplace every request can cost a different amount, so only moves of ${PRICE_MOVE_PCT}% or more in a model’s 4-hour average are recorded.` : ''}</SourceLine>
+      <SourceLine>Syncs track listed prices. Billing logs also reveal unlisted changes.{changes.data!.some(change => change.average) ? ` Marketplace changes require a ${PRICE_MOVE_PCT}% move in the 4-hour average.` : ''}</SourceLine>
     </>)}
     <ProbeModal upstream={upstream} open={testing} onClose={() => setTesting(false)} onDone={message => setNotice(message)} onNotice={setNotice} />
     <ProbeModal mode="find" upstream={upstream} open={findingModels} onClose={() => setFindingModels(false)} onDone={message => setNotice(message)} onNotice={setNotice} />
@@ -301,13 +301,13 @@ function PricesSection({ data, initialLayout, onNotice, onSetup }: { data: Upstr
   const priceChange = (group: string, model: string) => changes.data?.find(change => change.group === group && change.model === model);
   const term = search.trim().toLowerCase();
   const filtering = Boolean(term) || show !== 'all';
-  const matches = (price: GroupModelPrice) => (!term || price.model.toLowerCase().includes(term))
+  const matches = (price: GroupModelPrice) => (!term || price.model.toLowerCase().includes(term) || price.group.toLowerCase().includes(term))
     && (show === 'all' || (show === 'missing' && isMissing(price)) || (show === 'unconfirmed' && Boolean(price.listedOnly)) || (show === 'changed' && Boolean(priceChange(price.group, price.model))) || (show === 'uncatalogued' && !price.catalogModelId));
   const visible = data.prices.filter(matches);
   const counts = { missing: data.prices.filter(isMissing).length, unconfirmed: data.prices.filter(price => price.listedOnly).length, changed: data.prices.filter(price => priceChange(price.group, price.model)).length, uncatalogued: data.prices.filter(price => !price.catalogModelId).length };
   const toggle = (name: string) => setOpen(current => { const next = new Set(current); if (next.has(name)) next.delete(name); else next.add(name); return next; });
   const allOpen = data.groups.filter(group => group.modelCount).every(group => open.has(group.name));
-  if (!data.groups.length) return <EmptyState title="No groups yet" description="Sync the provider to read its groups and prices." />;
+  if (!data.groups.length) return <EmptyState title="No groups yet" description="Sync this provider to load groups and prices." />;
 
   /** Each of your groups that sells this model: the margin this price would give it, and whether it is served from here now. */
   const yours = (price: GroupModelPrice) => (margins.data?.groups ?? []).flatMap(group => group.rows
@@ -333,7 +333,7 @@ function PricesSection({ data, initialLayout, onNotice, onSetup }: { data: Upstr
     const shown = shownMove(price);
     const move = shown?.move;
     return <td>
-      <div className="pd-model"><span className={`pd-vendor-dot pd-vendor-${price.vendor}`} /><span className="mono">{price.model}</span><CopyButton text={price.model} /></div>
+      <div className="pd-model"><span className={`pd-vendor-dot pd-vendor-${price.vendor}`} /><button type="button" className="mono pd-model-details" onClick={event => { event.stopPropagation(); setCompare(price); }} aria-label={`Price history for ${price.model} in ${price.group}`}>{price.model}</button><CopyButton text={price.model} /></div>
       {move ? <small className={`pd-block pd-was ${movePct(move).pct > 0 ? 'up' : 'down'}`} title={`${shown.key ? `${keyName(shown.key)}: ` : ''}${moveTitle(move, showPrice)}`}>{moveLabel(move)}{shown.key ? ` · ${keyName(shown.key)}` : ''}</small>
       : moved && <small className={`pd-block pd-was ${moved.changePct > 0 ? 'up' : 'down'}`} title={moved.note}>{moved.changePct > 0 ? 'Raised' : 'Cut'} {percent(moved.changePct)} on {dateTime(moved.at)}{moved.silent ? ' (silently)' : ''}</small>}
       {!price.catalogModelId && <small className="pd-block"><Badge tone="warning">Not in catalog</Badge></small>}
@@ -364,17 +364,23 @@ function PricesSection({ data, initialLayout, onNotice, onSetup }: { data: Upstr
   </tr>;
   const priceHead = <>
     <th title={view === 'real' ? 'Per 1M tokens, what you really pay: input and output, then the cache’s read and write.' : 'Per 1M tokens, the panel’s own prices: input and output, then the cache’s read and write.'}>Price per 1M</th>
-    <th className="align-right" title="Your newest quick test: the middle time from sending to the end of the reply.">Latency</th>
-    <th className="align-right" title="Your newest quick test: the middle time from sending to the first token.">TTFT</th>
-    <th className="align-right" title="Your newest quick test: how much of the repeated prompt the provider served from its cache.">Cache</th>
-    <th className="align-right" title="Your newest quick test: output tokens a second after the first token.">Speed</th>
+    <th className="align-right" title="Median time to a complete response in the latest test.">Latency</th>
+    <th className="align-right" title="Time to first token (median) in the latest test.">TTFT</th>
+    <th className="align-right" title="Share of repeated prompt tokens served from cache in the latest test.">Cache</th>
+    <th className="align-right" title="Output tokens per second after the first token in the latest test.">Speed</th>
     <th title="Your groups that sell this model, with the margin this price gives them. A route mark means it serves that group now.">In your groups</th><th>Price from</th>
     <th className="pd-row-test"><span className="sr-only">Quick test</span></th>
   </>;
 
-  // By model: one block per model, its groups cheapest first.
-  const byModel = [...new Set(visible.map(price => price.model))].sort((left, right) => left.localeCompare(right)).map(model => {
-    const rows = visible.filter(price => price.model === model).sort((left, right) => (rankCost(left) ?? Infinity) - (rankCost(right) ?? Infinity));
+  // Index the active view once per search instead of rescanning all prices for each model.
+  const buckets = new Map<string, GroupModelPrice[]>();
+  for (const price of visible) {
+    const key = layout === 'models' ? price.model : price.group;
+    const bucket = buckets.get(key);
+    if (bucket) bucket.push(price); else buckets.set(key, [price]);
+  }
+  const byModel = layout !== 'models' ? [] : [...buckets].sort(([a], [b]) => a.localeCompare(b)).map(([model, rows]) => {
+    rows.sort((left, right) => (rankCost(left) ?? Infinity) - (rankCost(right) ?? Infinity));
     const priced = rows.filter(price => rankCost(price) !== null);
     return { model, rows, cheapest: priced.length > 1 ? priced[0] : undefined };
   });
@@ -383,7 +389,7 @@ function PricesSection({ data, initialLayout, onNotice, onSetup }: { data: Upstr
     <Card className="pd-toolbar-card">
       <Toolbar end={<Segmented label="Prices shown" value={view} onChange={setView} options={[{ id: 'real', label: 'Real cost (USD)' }, { id: 'listed', label: `Listed (${symbol(unit)})` }]} />}>
         <Segmented label="Layout" value={layout} onChange={setLayout} options={[{ id: 'groups', label: 'By group' }, { id: 'models', label: 'By model' }]} />
-        <label className="search-field pd-search"><Search size={15} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search models" aria-label="Search models" /></label>
+        <SearchField label="Search models" placeholder="Model or group" value={search} onChange={setSearch} count={visible.length} />
         <select className="compact-select" value={show} onChange={event => setShow(event.target.value as Show)} aria-label="Show">
           <option value="all">All prices ({data.prices.length})</option>
           <option value="missing" disabled={!counts.missing}>Missing price ({counts.missing})</option>
@@ -394,11 +400,16 @@ function PricesSection({ data, initialLayout, onNotice, onSetup }: { data: Upstr
         {layout === 'groups' && !filtering && <Button variant="ghost" onClick={() => setOpen(allOpen ? new Set() : new Set(data.groups.filter(group => group.modelCount).map(group => group.name)))}>{allOpen ? <ChevronsDownUp size={15} /> : <ChevronsUpDown size={15} />} {allOpen ? 'Collapse all' : 'Expand all'}</Button>}
       </Toolbar>
     </Card>
-    <p className="pd-hint pd-table-hint">{view === 'real'
-      ? `Per 1M tokens, what you really pay: the panel’s price × ${usd(data.upstream.usdPerUnit)} per ${symbol(unit)}1 of balance (your top-ups).`
-      : `Per 1M tokens, the panel’s own prices, group multiplier included, in ${unit === 'CNY' ? '¥' : '$'}.`}{data.prices.some(price => price.seller) ? ' On this marketplace every request can cost a different amount, so a price is the average of what your requests paid in the last 4 hours, and “paid ×” is the sellers’ multiplier of the official price: click it for each channel.' : data.prices.some(price => price.charged) ? ` Where its logs charge ${CHARGED_MISMATCH_PCT}% or more away from its price list, the price shown is what the logs charge: the average of the last 4 hours of requests.` : ''} Latency, TTFT, Cache and Speed are from your newest quick test of each model: Test, at the right of its row. Click a model for its price history and the full sum against your own price.</p>
+    <details className="pd-hint pd-table-hint pd-explain">
+      <summary>{view === 'real' ? `Real cost · ${usd(data.upstream.usdPerUnit)} per ${symbol(unit)}1 of balance` : `Listed prices · ${unit}, including group multiplier`} · How prices work</summary>
+      <p>Token prices are per million. Select a model for price history and margins. Latency, time to first token (TTFT), cache hits and speed come from its latest test.</p>
+      {data.prices.some(price => price.seller) ? <p>Marketplace prices use the last 4 hours of billed requests. Select “paid ×” to see each channel’s multiplier against the official price.</p>
+        : data.prices.some(price => price.charged) && <p>When charges differ from the price list by at least {CHARGED_MISMATCH_PCT}%, the 4-hour billing average takes precedence.</p>}
+    </details>
 
-    {!visible.length ? <EmptyState title="No models match" description="Change the search or the Show filter." />
+    {!visible.length ? filtering
+      ? <EmptyState title="No models match" description="No prices match this model, group or status." action={<Button variant="secondary" onClick={() => { setSearch(''); setShow('all'); }}>Clear filters</Button>} />
+      : <EmptyState title="No model prices yet" description="Sync the provider or run model discovery for groups with no listed models." />
     : layout === 'models' ? <Card className="table-card"><div className="data-table-wrap"><table className="data-table pd-by-model">
       <thead><tr><th>Model</th><th>Group</th>{priceHead}</tr></thead>
       {byModel.map(block => <tbody key={block.model} className="pd-model-block">{block.rows.map((price, index) => <Fragment key={`${price.group}/${price.model}`}>
@@ -411,7 +422,7 @@ function PricesSection({ data, initialLayout, onNotice, onSetup }: { data: Upstr
       </Fragment>)}</tbody>)}
     </table></div></Card>
     : <div className="pd-group-list">{data.groups.map(group => {
-      const models = visible.filter(price => price.group === group.name);
+      const models = buckets.get(group.name) ?? [];
       if (filtering && !models.length) return null;
       const expanded = models.length > 0 && (filtering || open.has(group.name));
       const change = lastChange(group.name);

@@ -12,10 +12,10 @@ import { balance, multiplier, percent } from '../lib/format';
 
 const GUIDE_KEY = 'kineticrouter-providers-guide';
 const steps = [
-  { title: 'Add a provider', text: 'Sign in to a panel you buy from. Its groups, prices and balance are read for you.', to: '/admin/providers/list', link: 'Providers' },
-  { title: 'Check its prices', text: 'See what each model really costs after your top-ups, and whether the provider is worth using.', to: '/admin/providers/compare', link: 'Prices' },
-  { title: 'Choose who serves each model', text: 'Set each provider on, backup or off. The key and the account are made for you, and every change can be undone.', to: '/admin/providers/margins', link: 'My groups' },
-  { title: 'Watch it run', text: 'Success rate, speed, caching and errors, for every provider and model.', to: '/admin/providers/health', link: 'Health' },
+  { title: 'Add a provider', text: 'Connect a panel to sync its groups, prices and balance.', to: '/admin/providers/list', link: 'Providers' },
+  { title: 'Compare costs', text: 'Check each model’s cost after top-ups against your selling price.', to: '/admin/providers/compare', link: 'Prices' },
+  { title: 'Set routing', text: 'Choose primary and backup providers. Preview account and key changes before applying.', to: '/admin/providers/margins', link: 'My groups' },
+  { title: 'Check health', text: 'Review success rates, speed, cache hits and errors by model.', to: '/admin/providers/health', link: 'Health' },
 ];
 
 /** The four steps the tabs follow. Shown until dismissed; “How it works” in the header brings it back. */
@@ -30,7 +30,7 @@ function Guide() {
     if (asked) setParams(current => { const copy = new URLSearchParams(current); copy.delete('guide'); return copy; }, { replace: true });
   };
   return <Card className="pd-guide">
-    <div className="pd-guide-head"><strong>How this dashboard works</strong><span className="pd-muted">Four steps, in the same order as the tabs.</span>
+    <div className="pd-guide-head"><strong>How this dashboard works</strong>
       <button className="pd-guide-close" onClick={close} aria-label="Hide this guide"><X size={15} /></button></div>
     <ol>{steps.map((step, index) => <li key={step.title}>
       <span className="pd-guide-step">{index + 1}</span>
@@ -104,7 +104,9 @@ export function Overview() {
   const health = attention.health;
   // Needs attention without what you hid for a week (red ones are never hidden).
   const items = hiding.shown;
-  const shown = kind === 'all' ? items : items.filter(item => item.kind === kind);
+  // Hiding or resolving the last item of a kind should never leave an empty list under a disabled chip.
+  const activeKind = items.some(item => item.kind === kind) ? kind : 'all';
+  const shown = activeKind === 'all' ? items : items.filter(item => item.kind === activeKind);
   const statusOf = (id: string) => health?.providers.find(entry => entry.upstreamId === id);
   const runwayOf = (id: string) => attention.runway?.find(entry => entry.upstreamId === id);
   // Down or out of balance first, then degraded or running low, then the rest by health; each by name.
@@ -122,28 +124,28 @@ export function Overview() {
   const topUps = balances?.filter(runwayNeedsTopUp).length ?? 0;
   const perDay = balances?.reduce((sum, entry) => sum + entry.perDayUsd, 0) ?? 0;
   const balanceHelper = !balances ? 'Reading balances…'
-    : [topUps ? `${topUps} need${topUps === 1 ? 's' : ''} a top-up soon` : 'None need a top-up soon', perDay >= 0.01 ? `about ${balance(perDay)} spent a day` : ''].filter(Boolean).join(' · ');
+    : [topUps ? `${topUps} need${topUps === 1 ? 's' : ''} a top-up soon` : balances.length ? 'No top-ups due' : 'No balances yet', perDay >= 0.01 ? `about ${balance(perDay)} spent a day` : ''].filter(Boolean).join(' · ');
 
   return <>
     <Guide />
     <div className="stats-grid">
-      <StatCard label={`Profit · last ${data.days} days`} value={balance(total.profit)} helper={`${balance(total.revenue)} earned − ${balance(total.cost)} paid to providers`} icon={<TrendingUp size={18} />} />
-      <StatCard label={`Margin · last ${data.days} days`} value={total.marginPct === null ? '—' : percent(total.marginPct)} helper={total.unknownCostRequests ? `${total.unknownCostRequests.toLocaleString('en-US')} requests with unknown cost left out` : 'Every request priced'} icon={<Coins size={18} />} />
-      <StatCard label="Requests that worked · 24 h" value={pct(health?.totals.successPct)} helper={health ? (problems ? `${health.totals.statuses.down} models down · ${health.totals.statuses.degraded} degraded` : 'Every model with traffic is healthy') : 'Reading your Sub2API…'} icon={<Activity size={18} />} />
-      <StatCard label="Balance at providers" value={balanceWorth === null ? '…' : balance(balanceWorth)} helper={balanceHelper} icon={<Wallet size={18} />} />
+      <StatCard label={`Profit · last ${data.days} days`} value={balance(total.profit)} helper={`${balance(total.revenue - total.unknownCostRevenue)} earned − ${balance(total.cost)} paid`} icon={<TrendingUp size={18} />} />
+      <StatCard label={`Margin · last ${data.days} days`} value={total.marginPct === null ? '—' : percent(total.marginPct)} helper={total.unknownCostRequests ? `${total.unknownCostRequests.toLocaleString('en-US')} request${total.unknownCostRequests === 1 ? '' : 's'} excluded · cost unknown` : total.requests ? 'Every request priced' : 'No traffic'} icon={<Coins size={18} />} />
+      <StatCard label="Success rate · 24 h" value={pct(health?.totals.successPct)} helper={health ? (problems ? `${health.totals.statuses.down} models down · ${health.totals.statuses.degraded} degraded` : health.totals.requests + health.totals.failed ? 'No degraded or down models' : 'No traffic') : 'Reading your Sub2API…'} icon={<Activity size={18} />} />
+      <StatCard label="Provider balances" value={balanceWorth === null ? '…' : balance(balanceWorth)} helper={balanceHelper} icon={<Wallet size={18} />} />
     </div>
 
     <div className="pd-overview">
       <Card className="pd-attn">
-        <div className="pd-card-head"><div><h2>Needs attention</h2><p>Gathered from every tab, most serious first. Each one links to where you fix it.</p></div></div>
+        <div className="pd-card-head"><div><h2>Needs attention</h2>{items.some(item => item.tone === 'danger') && <p className="pd-text-danger">{items.filter(item => item.tone === 'danger').length} urgent</p>}</div></div>
         {items.length > 0 && <div className="pd-chips" role="group" aria-label="Show one kind">
-          <button type="button" className={`pd-chip${kind === 'all' ? ' active' : ''}`} aria-pressed={kind === 'all'} onClick={() => setKind('all')}>All<b>{items.length}</b></button>
+          <button type="button" className={`pd-chip${activeKind === 'all' ? ' active' : ''}`} aria-pressed={activeKind === 'all'} onClick={() => setKind('all')}>All<b>{items.length}</b></button>
           {attentionKinds.map(entry => {
             const count = items.filter(item => item.kind === entry.id).length;
-            return <button key={entry.id} type="button" className={`pd-chip${kind === entry.id ? ' active' : ''}`} aria-pressed={kind === entry.id} disabled={!count} title={entry.about} onClick={() => setKind(entry.id)}>{entry.label}<b>{count}</b></button>;
+            return <button key={entry.id} type="button" className={`pd-chip${activeKind === entry.id ? ' active' : ''}`} aria-pressed={activeKind === entry.id} disabled={!count} title={entry.about} onClick={() => setKind(entry.id)}>{entry.label}<b>{count}</b></button>;
           })}
         </div>}
-        {items.length === 0 ? <p className="pd-muted pd-pad">{hiding.hidden.length ? 'Nothing else needs checking.' : 'Nothing needs checking.'}</p> : <ul className="pd-attn-list">{shown.map(item => <AttentionRow key={item.key} item={item} onHide={item.tone === 'danger' ? undefined : () => hiding.hide(item)} />)}</ul>}
+        {items.length === 0 ? <p className="pd-muted pd-pad">{hiding.hidden.length ? 'No other open issues.' : 'No open issues.'}</p> : <ul className="pd-attn-list">{shown.map(item => <AttentionRow key={item.key} item={item} onHide={item.tone === 'danger' ? undefined : () => hiding.hide(item)} />)}</ul>}
         {hiding.hidden.length > 0 && <div className="pd-attn-hidden">
           <button type="button" className="pd-link" onClick={() => setShowHidden(open => !open)} aria-expanded={showHidden}>
             <EyeOff size={12} /> {hiding.hidden.length} hidden for a week · {showHidden ? 'hide them' : 'show them'}
@@ -157,7 +159,7 @@ export function Overview() {
           <div className="pd-card-head"><div><h2>Your groups</h2><p>Last {data.days} days on your Sub2API</p></div><Link className="pd-link" to="/admin/providers/margins">All groups <ArrowRight size={13} /></Link></div>
           <div className="data-table-wrap"><table className="data-table pd-mini-list">
             <thead><tr><th>Group</th><th className="align-right">Margin</th><th className="align-right">Profit</th></tr></thead>
-            <tbody>{data.groups.map(group => <tr key={group.group.id}>
+            <tbody>{!data.groups.length && <tr><td colSpan={3} className="pd-muted">No groups in Sub2API.</td></tr>}{data.groups.map(group => <tr key={group.group.id}>
               <td><Link className="pd-row-link" to={`/admin/providers/margins#group-${group.group.id}`}><span className="pd-model">{group.group.name}</span><span className="pd-group-mult">{multiplier(group.group.multiplier)}</span></Link></td>
               <td className="align-right"><MarginBadge value={group.realised.marginPct} /></td>
               <td className={`align-right mono${group.realised.profit < 0 ? ' pd-text-danger' : ''}`}>{balance(group.realised.profit)}</td>
@@ -166,10 +168,10 @@ export function Overview() {
         </Card>
 
         <Card className="table-card">
-          <div className="pd-card-head"><div><h2>Providers</h2><p>The ones that need you first: health over 24 hours, balance, and how long it lasts</p></div><Link className="pd-link" to="/admin/providers/list">All providers <ArrowRight size={13} /></Link></div>
+          <div className="pd-card-head"><div><h2>Providers</h2><p>24-hour health · outages and low balances first</p></div><Link className="pd-link" to="/admin/providers/list">All providers <ArrowRight size={13} /></Link></div>
           <div className="data-table-wrap"><table className="data-table pd-mini-list">
             <thead><tr><th>Provider</th><th>Health</th><th className="align-right">Balance</th></tr></thead>
-            <tbody>{providers.slice(0, OVERVIEW_PROVIDERS).map(upstream => {
+            <tbody>{!providers.length && <tr><td colSpan={3}><Link className="pd-link" to="/admin/providers/list">Connect your first provider <ArrowRight size={13} /></Link></td></tr>}{providers.slice(0, OVERVIEW_PROVIDERS).map(upstream => {
               const status = statusOf(upstream.id);
               return <tr key={upstream.id}>
                 <td><Link className="pd-row-link" to={`/admin/providers/${upstream.id}`}><UpstreamIcon upstream={upstream} size={18} /><span className="pd-model">{upstream.name}</span></Link></td>

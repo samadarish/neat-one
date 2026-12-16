@@ -51,7 +51,7 @@ async function fixture({ role = 'admin', status = 'active', verification = 'ok',
   await instance.store.set(session);
   const headers = { cookie: `${config.sessionCookieName}=${session.id}`, origin: config.portalOrigin, 'x-csrf-token': session.csrfToken, 'content-type': 'application/json' };
   const request = (path: string, init: RequestInit = {}) => instance.app.request(path, { ...init, headers: { ...headers, ...init.headers as Record<string, string> } });
-  return { ...instance, requests, headers, request };
+  return { ...instance, requests, headers, request, setProfileRole: (next: string) => { role = next; } };
 }
 
 const errorOf = async (response: Response) => ((await response.json()) as { error: { code: string; message: string } }).error;
@@ -73,6 +73,44 @@ describe('provider dashboard access', () => {
     const response = await offline.request(base);
     expect(response.status).toBe(503);
     expect(await errorOf(response)).toMatchObject({ code: 'ADMIN_VERIFICATION_UNAVAILABLE' });
+  });
+
+  it('checks the current role again on the next dashboard read, even on the same session', async () => {
+    const f = await fixture();
+    expect((await f.request(`${base}/meta`)).status).toBe(200);
+    f.setProfileRole('user');
+    const denied = await f.request(base);
+    expect(denied.status).toBe(403);
+    expect(denied.headers.get('cache-control')).toContain('no-store');
+    expect(await errorOf(denied)).toMatchObject({ code: 'ADMIN_REQUIRED' });
+  });
+
+  it('keeps session checks on non-extension routes and methods', async () => {
+    const f = await fixture();
+    for (const [method, path] of [['GET', 'upstreams-relay/poll'], ['POST', 'upstreams-connect/other/path'], ['POST', 'upstreams-relay/other']]) {
+      expect((await f.app.request(`/portal/v1/${path}`, { method })).status).toBe(401);
+    }
+  });
+
+  it('checks the extension origin before buffering a request without a declared length', async () => {
+    const f = await fixture();
+    for (const path of ['upstreams-connect/ticket', 'upstreams-relay/poll', 'upstreams-relay/result']) {
+      const response = await f.app.request(`/portal/v1/${path}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: ' '.repeat(150_000),
+      });
+      expect(response.status).toBe(403);
+      expect(await errorOf(response)).toMatchObject({ code: 'ORIGIN_INVALID' });
+    }
+  });
+
+  it('only defaults an empty address test to quick mode, not invalid JSON or null', async () => {
+    const f = await fixture();
+    for (const body of ['{', 'null']) {
+      const response = await f.request(`${base}/lumen-api/routes/test`, { method: 'POST', body });
+      expect(response.status).toBe(400);
+      expect(await errorOf(response)).toMatchObject({ code: 'VALIDATION_ERROR' });
+    }
+    expect((await f.request(`${base}/lumen-api/routes/test`, { method: 'POST' })).status).toBe(200);
   });
 
   it('refuses a write without the console Origin or the CSRF token, and changes nothing', async () => {

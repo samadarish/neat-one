@@ -244,7 +244,7 @@ describe.each(modes)('%s mode: change controls', (mode, meta) => {
   it('undo in the change log and in the toast', async () => {
     await page('/admin/providers/log');
     expectOffInLive(button('Undo', host.querySelector('.pd-log-table')!), mode);
-    expect(host.querySelector('.pd-source-line')?.textContent).toContain(mode === 'live' ? WRITES_OFF : 'In this demo no request is sent');
+    expect(host.querySelector('.pd-source-line')?.textContent).toContain(mode === 'live' ? WRITES_OFF : 'Demo requests are simulated.');
 
     await act(async () => root.unmount());
     root = createRoot(host);
@@ -355,7 +355,7 @@ describe('settings', () => {
     await click(button('Save'));
     await flush();
     expect(sent.map(body => body.revision)).toEqual([4]);
-    expect(host.querySelector('.pd-form-error')?.textContent).toContain('saved elsewhere');
+    expect(host.querySelector('.pd-form-error')?.textContent).toContain('Settings changed in another session');
     expect(host.querySelector<HTMLInputElement>('input[inputmode="decimal"]:not([aria-label])')?.value).toBe('7.3');
     expect(close).not.toHaveBeenCalled();
 
@@ -392,7 +392,7 @@ describe('settings', () => {
     await click(button('Save'));
     await flush();
     expect(sent.map(body => body.revision)).toEqual([4]);
-    expect(host.querySelector('.pd-form-error')?.textContent).toContain('saved elsewhere');
+    expect(host.querySelector('.pd-form-error')?.textContent).toContain('Settings changed in another session');
     expect(rate()).toBe('7.3');
     expect(close).not.toHaveBeenCalled();
   });
@@ -461,5 +461,11 @@ describe('what your Sub2API says about who serves a model, and what it retried',
     const seenIn = [...host.querySelectorAll('.pd-err-table tbody tr')].map(line => line.children[1]?.textContent ?? '');
     expect(seenIn).toEqual(['Your Sub2API, retriedalpha-main', 'Your Sub2APIalpha-main']);
     expect(host.textContent).toContain('The latest 2 of 3.');
+    const urgent = host.querySelector<HTMLInputElement>('.pd-check input')!;
+    await click(urgent);
+    expect(host.textContent).toContain('No matching errors');
+    await click(button('Clear filters'));
+    expect(urgent.checked).toBe(false);
+    expect(host.querySelector('.pd-err-summary')?.textContent).toContain('Alpha Relay');
   });
 });

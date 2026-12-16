@@ -107,8 +107,8 @@ const MAX_REDIRECTS = 3;
 const USER_AGENT = 'Mozilla/5.0 (compatible)';
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
-/** Headers that make a request authenticated: such a request never follows a redirect. */
-const CREDENTIAL_HEADERS = ['authorization', 'proxy-authorization', 'cookie', 'new-api-user', 'x-api-key'];
+// Only public icon requests follow redirects. New panel-specific headers must stay on the original host.
+const REDIRECT_HEADERS = new Set(['accept']);
 /** Headers the guarded fetch sets itself, or that only the connection may set. */
 const OWN_HEADERS = new Set(['host', 'connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'te', 'upgrade', 'expect', 'content-length', 'accept-encoding', 'user-agent']);
 /** Names that only mean something on a private network. */
@@ -339,7 +339,7 @@ type Limits = { maxBytes: number; truncate: boolean; onFirstByte?: () => void; o
 const headerText = (value: string | string[] | undefined) => Array.isArray(value) ? value[0] : value;
 
 function outgoingHeaders(init: HeadersInit | undefined): Record<string, string> {
-  const result: Record<string, string> = {};
+  const result: Record<string, string> = Object.create(null);
   new Headers(init).forEach((value, name) => { if (!OWN_HEADERS.has(name)) result[name] = value; });
   return result;
 }
@@ -498,7 +498,7 @@ export function createSafeFetch(options: SafeFetchOptions = {}): SafeFetch {
     const deadline = AbortSignal.timeout(timeoutMs);
     const signal = init.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
     const followable = Boolean(call.allowRedirects) && (method === 'GET' || method === 'HEAD') && body === undefined
-      && !CREDENTIAL_HEADERS.some(name => name in headers);
+      && Object.keys(headers).every(name => REDIRECT_HEADERS.has(name));
 
     let url = checkedUrl(input, ports);
     for (let redirects = 0; ; redirects++) {

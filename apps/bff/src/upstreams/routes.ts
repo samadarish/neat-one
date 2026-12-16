@@ -1,5 +1,4 @@
 import type { Context, Hono } from 'hono';
-import { bodyLimit } from 'hono/body-limit';
 import {
   PROVIDER_CONNECT_CAPTURE_PREFIX, PROVIDER_CONNECT_EXTENSION_ID, PROVIDER_CONNECT_MAX_BODY_BYTES,
   PROVIDER_RELAY_MAX_REPLY_BYTES, PROVIDER_RELAY_PAIRING_HEADERS, PROVIDER_RELAY_PREFIX, relayPollInputSchema, relayResultInputSchema,
@@ -84,6 +83,53 @@ const LIMITS = {
 /** The extension's own origin: the only one the capture route answers across origins. */
 const EXTENSION_ORIGIN = `chrome-extension://${PROVIDER_CONNECT_EXTENSION_ID}`;
 
+// The extension sends credential-free JSON POSTs. Origin checks supplement, never replace,
+// the single-use ticket or the pairing check. CORS response headers alone don't gate POSTs.
+function checkExtensionRequest(c: Context) {
+  if (c.req.header('origin') !== EXTENSION_ORIGIN) throw new UpstreamsError(403, 'ORIGIN_INVALID', 'Use the kineticRouter Connect extension.');
+  if (c.req.header('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
+    throw new UpstreamsError(400, 'VALIDATION_ERROR', 'Expected a JSON request.');
+  }
+}
+
+// Measure the actual UTF-8 bytes, including when the HTTP adapter has buffered the request.
+// Large relay results also require a declared size and are read only after verifying the pairing.
+async function extensionJson(c: Context, maxBytes: number, requireLength = false): Promise<unknown> {
+  const length = c.req.header('content-length');
+  const invalid = () => new UpstreamsError(400, 'VALIDATION_ERROR', 'Invalid extension request.');
+  const tooLarge = () => new UpstreamsError(413, 'PAYLOAD_TOO_LARGE', 'The extension request is too large.');
+  if (requireLength && !length) throw new UpstreamsError(400, 'LENGTH_REQUIRED', 'The reply size is required.');
+  if (length !== undefined && !/^\d+$/.test(length)) throw invalid();
+  if (Number(length) > maxBytes) throw tooLarge();
+  const reader = c.req.raw.body?.getReader();
+  if (!reader) throw invalid();
+  let size = 0;
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let text = '';
+  const deadline = AbortSignal.timeout(20_000);
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  deadline.addEventListener('abort', cancel, { once: true });
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (deadline.aborted) throw invalid();
+      if (chunk.done) break;
+      size += chunk.value.byteLength;
+      if (size > maxBytes) throw tooLarge();
+      if (length !== undefined && size > Number(length)) throw invalid();
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+    if (length !== undefined && size !== Number(length)) throw invalid();
+    return JSON.parse(text + decoder.decode()) as unknown;
+  } catch (error) {
+    cancel();
+    throw error instanceof UpstreamsError ? error : invalid();
+  } finally {
+    deadline.removeEventListener('abort', cancel);
+    reader.releaseLock();
+  }
+}
+
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 /** Why live mode refuses a change (403 UPSTREAM_WRITES_OFF). The console shows the same reason beside each control it switches off. */
@@ -158,7 +204,7 @@ export function installUpstreamRoutes(app: Hono<any>, options: UpstreamRoutesOpt
     c.header('Vary', 'Origin');
     if (c.req.header('origin') === EXTENSION_ORIGIN) c.header('Access-Control-Allow-Origin', EXTENSION_ORIGIN);
   };
-  const captureFailure = (c: Context, error: UpstreamsError | { status: 413; code: string; message: string }) => {
+  const captureFailure = (c: Context, error: UpstreamsError) => {
     allowExtension(c);
     return c.json({ ok: false as const, error: { code: error.code, message: error.message }, requestId: c.get('requestId') }, error.status);
   };
@@ -170,14 +216,11 @@ export function installUpstreamRoutes(app: Hono<any>, options: UpstreamRoutesOpt
     c.header('Access-Control-Max-Age', '600');
     return c.body(null, 204);
   });
-  app.post(capturePath, bodyLimit({
-    maxSize: PROVIDER_CONNECT_MAX_BODY_BYTES,
-    onError: c => captureFailure(c, { status: 413, code: 'PAYLOAD_TOO_LARGE', message: 'What was sent is too large to be a sign-in.' }),
-  }), async c => {
+  app.post(capturePath, async c => {
     try {
+      checkExtensionRequest(c);
       if (options.captureLimit.hit(clientAddress(c) || 'local')) throw new UpstreamsError(429, 'RATE_LIMITED', 'Too many tries. Wait a few minutes, then press Connect again.');
-      let body: unknown;
-      try { body = await c.req.json(); } catch { throw new UpstreamsError(400, 'VALIDATION_ERROR', 'What was sent could not be read as a sign-in.'); }
+      const body = await extensionJson(c, PROVIDER_CONNECT_MAX_BODY_BYTES);
       const parsed = connectCaptureInputSchema.safeParse(body);
       // Only the first issue's own words: they never repeat what was sent.
       if (!parsed.success) throw new UpstreamsError(400, 'VALIDATION_ERROR', parsed.error.issues[0]?.message || 'What was sent could not be read as a sign-in.');
@@ -210,16 +253,13 @@ export function installUpstreamRoutes(app: Hono<any>, options: UpstreamRoutesOpt
       return c.body(null, 204);
     });
   }
-  app.post(relayPath('poll'), bodyLimit({
-    maxSize: 32 * 1024,
-    onError: c => captureFailure(c, { status: 413, code: 'PAYLOAD_TOO_LARGE', message: 'This check-in is too large.' }),
-  }), async c => {
+  app.post(relayPath('poll'), async c => {
     try {
+      checkExtensionRequest(c);
       relayLimited(c);
-      let body: unknown;
-      try { body = await c.req.json(); } catch { throw new UpstreamsError(400, 'VALIDATION_ERROR', 'This check-in could not be read.'); }
+      const body = await extensionJson(c, 32 * 1024);
       const parsed = relayPollInputSchema.safeParse(body);
-      if (!parsed.success) throw new UpstreamsError(400, 'VALIDATION_ERROR', parsed.error.issues[0]?.message || 'This check-in could not be read.');
+      if (!parsed.success) throw new UpstreamsError(400, 'VALIDATION_ERROR', 'This check-in could not be read.');
       const result = await service.relay.poll(parsed.data, c.req.raw.signal);
       allowExtension(c);
       return success(c, result);
@@ -229,17 +269,18 @@ export function installUpstreamRoutes(app: Hono<any>, options: UpstreamRoutesOpt
   });
   app.post(relayPath('result'), async c => {
     try {
+      checkExtensionRequest(c);
       relayLimited(c);
       const pairing = { providerId: c.req.header(PROVIDER_RELAY_PAIRING_HEADERS.provider) ?? '', secret: c.req.header(PROVIDER_RELAY_PAIRING_HEADERS.secret) ?? '' };
-      if (!await service.relay.knows(pairing)) throw new UpstreamsError(403, 'RELAY_UNKNOWN', 'This pairing is not known here. Pair the provider again from the dashboard.');
-      // Its length is said up front (the extension always sends one) and checked before anything is read; Node then reads no more than it.
-      const length = Number(c.req.header('content-length'));
-      if (!Number.isSafeInteger(length) || length < 0) throw new UpstreamsError(400, 'LENGTH_REQUIRED', 'This result did not say its length.');
-      if (length > PROVIDER_RELAY_MAX_REPLY_BYTES * 2 + 64 * 1024) return captureFailure(c, { status: 413, code: 'PAYLOAD_TOO_LARGE', message: 'This reply is too large.' });
-      let body: unknown;
-      try { body = await c.req.json(); } catch { throw new UpstreamsError(400, 'VALIDATION_ERROR', 'This result could not be read.'); }
+      const verify = async () => {
+        if (!await service.relay.knows(pairing)) throw new UpstreamsError(403, 'RELAY_UNKNOWN', 'Pair this provider again from the dashboard.');
+      };
+      await verify();
+      const body = await extensionJson(c, PROVIDER_RELAY_MAX_REPLY_BYTES * 2 + 64 * 1024, true);
       const parsed = relayResultInputSchema.safeParse(body);
-      if (!parsed.success) throw new UpstreamsError(400, 'VALIDATION_ERROR', parsed.error.issues[0]?.message || 'This result could not be read.');
+      if (!parsed.success) throw new UpstreamsError(400, 'VALIDATION_ERROR', 'This result could not be read.');
+      // The administrator may have reconnected the provider while this reply was in transit.
+      await verify();
       const result = service.relay.result(pairing.providerId, parsed.data);
       allowExtension(c);
       return success(c, result);
@@ -439,7 +480,8 @@ export function installUpstreamRoutes(app: Hono<any>, options: UpstreamRoutesOpt
     return success(c, await options.changes.testPlan(scopeOf(c), 'speed_test', c.req.param('id')!, input));
   }));
   app.post(`${base}/:id/routes/test`, handle(async c => {
-    const body = await bodyOf(c).catch(() => undefined) ?? {};
+    const raw = await bodyOf(c);
+    const body = raw === undefined ? {} : raw;
     if (body && typeof body === 'object' && (body as { mode?: unknown }).mode === 'model') writesOff();
     const input = routeTestInputSchema.parse(body);
     if (input.mode === 'quick') {

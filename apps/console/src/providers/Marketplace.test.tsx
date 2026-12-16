@@ -178,7 +178,7 @@ describe('a marketplace price on Groups & prices', () => {
     expect(paid.textContent).toBe('paid ×0.016 (×0.004 – ×0.024)');
     expect(paid.title).toBe('Average of the last 4 hours, 127 requests on 4 channels. Official price $3.00 / $15.00. Group multiplier ×1.');
     expect(line.querySelector('.pd-paid-keys')?.textContent).toBe('2 keys');
-    expect(host.querySelector('.pd-table-hint')?.textContent).toContain('“paid ×” is the sellers’ multiplier of the official price');
+    expect(host.querySelector('.pd-table-hint')?.textContent).toContain('Select “paid ×” to see each channel’s multiplier against the official price');
   });
 
   it('opens the channels that served it, and what each key paid', async () => {

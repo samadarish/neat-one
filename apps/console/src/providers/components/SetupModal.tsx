@@ -125,7 +125,7 @@ export function SetupModal({ preset, onClose, onNotice }: { preset?: SetupPreset
   const noRouting = own ? `Sub2API orders providers in Claude groups only. In a ${own.group.platform} group a new provider shares the requests.` : undefined;
   const plan = flow.plan;
 
-  return <Modal open wide title={`Use ${preset.upstreamName} in your groups`} description="The dashboard makes a key on the provider, adds an account for it on your Sub2API and puts it in your group. Check the steps, then apply." onClose={onClose} dismissDisabled={busy}
+  return <Modal open wide title={`Use ${preset.upstreamName} in your groups`} description="Select models to add. Review the provider key, Sub2API account and routing changes before setup." onClose={onClose} dismissDisabled={busy}
     footer={flow.outcome ? <button className="button button-secondary" onClick={onClose}>Close</button> : <>
       <SendProgress tracking={flow.tracked} />
       <button className="button button-secondary" onClick={onClose} disabled={busy}>Cancel</button>
@@ -136,11 +136,11 @@ export function SetupModal({ preset, onClose, onNotice }: { preset?: SetupPreset
     : flow.outcome ? <div className="pd-form pd-serve pd-setup"><FlowOutcome flow={flow} onFollowUp={setFollowUp} /></div>
     : <div className="pd-form pd-serve pd-setup">
       <div className="pd-setup-pick">
-        <label className="pd-field"><span>Buy from its group</span>
+        <label className="pd-field"><span>Provider group</span>
           <select className="compact-select" value={providerGroup} disabled={busy} onChange={event => { setProviderGroup(event.target.value); setModels(new Set()); }}>
             {offers.map(item => <option key={item.name} value={item.name}>{item.name} · {new Set(item.rows.map(entry => entry.row.model)).size} of your models</option>)}
           </select></label>
-        <label className="pd-field"><span>For your group</span>
+        <label className="pd-field"><span>Your group</span>
           <select className="compact-select" value={own?.group.id ?? ''} disabled={busy} onChange={event => { setGroupId(event.target.value); setModels(new Set()); }}>
             {ownGroups.map(item => { const used = item.rows.filter(inUse).length; return <option key={item.group.id} value={item.group.id}>{item.group.name} {multiplier(item.group.multiplier)} · {item.rows.length} model{item.rows.length === 1 ? '' : 's'} in common{used ? `, ${used} in use` : ''}</option>; })}
           </select></label>

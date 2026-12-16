@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react';
-import { AlertTriangle, ScrollText, Search, Unlink } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { AlertTriangle, ScrollText, Unlink } from 'lucide-react';
 import { CHARGED_MISMATCH_PCT, PRICE_MOVE_PCT, vendors, type CompareView, type CompareViewRow, type CompareViewSource, type Vendor } from '@kineticrouter/portal-contract/upstreams';
 import { marginPct } from '@kineticrouter/upstream-client';
 import { Modal } from '../../components/Modal';
 import { Button, Card, EmptyState, ErrorState, LoadingState } from '../../components/Ui';
 import { Segmented, compareSourceWords } from '../components/ProviderUi';
-import { ProviderGroupName, ReadAt, ReportNotes, SourceLine, Toolbar } from '../components/Layout';
+import { ProviderGroupName, ReadAt, ReportNotes, SourceLine, SearchField, Toolbar } from '../components/Layout';
 import { ChangesTable } from '../components/ChangesTable';
 import { SectionBar } from './sections';
 import { readTimeOf, useCatalog, useChanges, useCompare, useOwn, useSaveSettings, useSettings, useUpstreams } from '../lib/upstreams';
@@ -55,7 +56,7 @@ export function Compare({ onNotice }: { onNotice(message: string): void }) {
     <SectionBar view="compare" />
     <ReportNotes report={data} />
     <Card className="table-card">
-      <Toolbar end={<label className="search-field pd-search"><Search size={15} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search models" aria-label="Search models" /></label>}>
+      <Toolbar end={<SearchField label="Search models" value={search} onChange={setSearch} count={rows.length} />}>
         <label className="pd-inline-field"><span>Sell as</span><select className="compact-select" value={data!.sellingGroup?.id ?? ''} onChange={event => setGroup(event.target.value)} aria-label="Your group to sell at">
           {own.data?.groups.map(item => <option key={item.id} value={item.id}>{item.name} {multiplier(item.multiplier)}</option>)}
         </select></label>
@@ -66,15 +67,25 @@ export function Compare({ onNotice }: { onNotice(message: string): void }) {
         <select className="compact-select" value={vendor} onChange={event => setVendor(event.target.value as Vendor | 'all')} aria-label="Vendor"><option value="all">All vendors</option>{presentVendors.map(id => <option key={id} value={id}>{vendorLabels[id]}</option>)}</select>
         <Segmented label="Price shown" value={component} onChange={setComponent} options={[{ id: 'blended', label: `Blended ${blend.input}:${blend.output}` }, { id: 'input', label: 'Input' }, { id: 'output', label: 'Output' }]} />
       </Toolbar>
-      {rows.length === 0 ? <EmptyState title="No prices to compare" description={providerName ? `${providerName} lists none of these models. Change the filters, or choose Cheapest providers.` : 'Change the filters, or sync a provider that offers these models.'} /> : <div className="data-table-wrap"><table className="data-table pd-compare">
+      {rows.length === 0 ? <EmptyState title="No prices to compare"
+        description={providerName ? `No matches for ${providerName} with these filters.` : 'No models match the current selection.'}
+        action={provider !== 'all' || vendor !== 'all' || only !== 'all' || search
+          ? <Button variant="secondary" onClick={() => { setSearch(''); setVendor('all'); setOnly('all'); setProvider('all'); }}>Show all models</Button>
+          : <Link className="pd-link" to="/admin/providers/list">View providers</Link>} /> : <div className="data-table-wrap"><table className="data-table pd-compare">
         <thead><tr>
           <th>Model</th><th className="align-right" title={`What ${selling} earns per 1M tokens at your credit price`}>{selling} earns</th>
-          <th>{providerName ? `${providerName}, and what serves it now` : `Cheapest ${data!.filter.shown}, and what serves it now`}</th><th className="align-right">Providers</th>
+          <th>{providerName ? `${providerName} + in use` : `Lowest ${data!.filter.shown} + in use`}</th><th className="align-right">Providers</th>
         </tr></thead>
         <tbody>{rows.map(row => <CompareRowView key={row.catalogModelId} row={row} component={component} blend={blend} onShowAll={() => setOpen(row)} />)}</tbody>
       </table></div>}
     </Card>
-    <SourceLine>Each model shows {providerName ? <>the groups of <b>{providerName}</b></> : <>its {data!.filter.shown} cheapest provider groups</>}, by real cost after your top-ups, and any serving <b>{selling}</b> now (<span className="pd-now-key">In use</span>); <b>Show all</b> lists every one. Each price is per 1M tokens, with your margin against what {selling} earns underneath. <span className="pd-cheapest-key">Outlined</span> is the cheapest for that model by blended cost. <ScrollText size={11} /> means the price was worked out from usage logs. <AlertTriangle size={11} /> means the panel’s own logs charge {CHARGED_MISMATCH_PCT}% or more away from its price list, and the price is what they charge. What {selling} earns is from your Sub2API, <ReadAt at={readTimeOf(data!)} />. Models {selling} sells that are not in your catalog come last, matched to providers by name.</SourceLine>
+    <SourceLine>Per 1M tokens after top-ups · Margin vs. <b>{selling}</b> · Sub2API <ReadAt at={readTimeOf(data!)} /></SourceLine>
+    <details className="pd-hint pd-explain">
+      <summary>Price key</summary>
+      <p><span className="pd-cheapest-key">Outlined</span> Lowest blended cost. <span className="pd-now-key">In use</span> Currently serves {selling}. Select <b>Show all</b> for every provider group.</p>
+      <p><ScrollText size={12} /> Calculated from billing logs. <AlertTriangle size={12} /> Billed price differs from the list by at least {CHARGED_MISMATCH_PCT}%; the billed price takes precedence.</p>
+      <p>Models outside the catalog appear last, matched by name.</p>
+    </details>
     <Unmatched report={data!} onNotice={onNotice} />
     <ShowAllModal row={open} group={data!.sellingGroup?.id} selling={selling} component={component} blend={blend} onClose={() => setOpen(undefined)} />
   </>;
@@ -137,7 +148,7 @@ function ShowAllModal({ row, group, selling, component, blend, onClose }: { row?
   const sources = (model?.sources ?? []).filter(source => !words || `${source.upstreamName} ${source.group}`.toLowerCase().includes(words));
   return <Modal open={Boolean(row)} wide title={row ? `${row.name}: every provider` : ''} description={row ? `Every provider group that lists ${row.name}, cheapest real cost first, against what ${selling} earns.` : undefined} onClose={() => { setFind(''); onClose(); }}>
     {full.isLoading ? <LoadingState shape="table" /> : full.isError ? <ErrorState error={full.error} retry={() => void full.refetch()} /> : model && <>
-      {model.sources.length > FIND_FROM && <div className="pd-toolbar pd-show-all-find"><label className="search-field pd-search"><Search size={15} /><input value={find} onChange={event => setFind(event.target.value)} placeholder="Search providers" aria-label="Search providers" /></label></div>}
+      {model.sources.length > FIND_FROM && <div className="pd-toolbar pd-show-all-find"><SearchField label="Search providers" value={find} onChange={setFind} count={sources.length} dialog /></div>}
       <div className="data-table-wrap"><table className="data-table pd-show-all-table">
         <thead><tr><th>Provider · group</th><th className="align-right">Multiplier</th><th className="align-right">{component === 'blended' ? `Blended ${blend.input}:${blend.output}` : component === 'input' ? 'Input' : 'Output'}</th><th className="align-right">Your margin</th><th>Price from</th></tr></thead>
         <tbody>{sources.map(source => {
@@ -215,11 +226,13 @@ export function ChangesSection() {
       <Toolbar>
         <select className="compact-select" value={provider} onChange={event => setProvider(event.target.value)} aria-label="Provider"><option value="all">All providers</option>{upstreams.data?.map(upstream => <option key={upstream.id} value={upstream.id}>{upstream.name}</option>)}</select>
         <Segmented label="Kind" value={kind} onChange={setKind} options={[{ id: 'all', label: 'All' }, { id: 'multiplier', label: 'Multipliers' }, { id: 'price', label: 'Model prices' }]} />
-        <Segmented label="Direction" value={direction} onChange={setDirection} options={[{ id: 'all', label: 'Rises and cuts' }, { id: 'up', label: 'Rises' }, { id: 'down', label: 'Cuts' }]} />
-        <label className="pd-check"><input type="checkbox" checked={mine} onChange={event => setMine(event.target.checked)} /> Only ones that reach my groups</label>
+        <Segmented label="Direction" value={direction} onChange={setDirection} options={[{ id: 'all', label: 'All directions' }, { id: 'up', label: 'Rises' }, { id: 'down', label: 'Cuts' }]} />
+        <label className="pd-check"><input type="checkbox" checked={mine} onChange={event => setMine(event.target.checked)} /> Affects my groups</label>
       </Toolbar>
-      <ChangesTable changes={rows} />
+      {all.length > 0 && rows.length === 0
+        ? <EmptyState title="No changes match" description="No price or multiplier changes match these filters." action={<Button variant="secondary" onClick={() => { setKind('all'); setMine(false); setDirection('all'); setProvider('all'); }}>Clear filters</Button>} />
+        : <ChangesTable changes={rows} />}
     </Card>
-    <SourceLine>Providers change multipliers and prices without notice. Each sync is compared with the one before, and every request in their logs shows what it was charged at, so a change is dated to the first request at the new price. “Silent” means the logs show the new price while the panel’s price list still shows the old one.{all.some(change => change.average) ? ` On a marketplace, where every request can cost a different amount, only moves of ${PRICE_MOVE_PCT}% or more in a model’s 4-hour average are recorded (“4-hour average”).` : ''}</SourceLine>
+    <SourceLine>Changes come from consecutive syncs and billing logs. The first charge at a new rate dates the change. “Silent” means the listed price hasn’t changed.{all.some(change => change.average) ? ` Marketplace changes require a ${PRICE_MOVE_PCT}% move in the 4-hour average.` : ''}</SourceLine>
   </>;
 }

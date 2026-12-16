@@ -1,6 +1,7 @@
 import { useState } from 'react';
+import { useMutation } from '@tanstack/react-query';
 import { ArrowRight, Gauge, LoaderCircle, Pin, PinOff, Plus, Route, Zap } from 'lucide-react';
-import type { OwnAccount, RouteTestMode, Upstream } from '@kineticrouter/portal-contract/upstreams';
+import type { OwnAccount, RouteTestMode, Upstream, UpstreamInput } from '@kineticrouter/portal-contract/upstreams';
 import { Badge, Button, Card, ErrorState } from '../../components/Ui';
 import { Segmented } from './ProviderUi';
 import { AddressSwitchModal, type AddressSwitch } from './AddressSwitchModal';
@@ -33,7 +34,11 @@ function nextRouteTest(route: Upstream['route'], now = Date.now()): string | und
 export function RoutesTab({ upstream, onNotice, onEdit }: { upstream: Upstream; onNotice: Notify; onEdit(): void }) {
   const own = useOwn();
   const test = useTestRoutes();
-  const save = useSaveUpstream();
+  const saveProvider = useSaveUpstream();
+  const save = useMutation({
+    mutationFn: (patch: Partial<Pick<UpstreamInput, 'preferredRoute' | 'routes'>>) =>
+      saveProvider(inputFromUpstream(upstream, patch), upstream.id),
+  });
   const { live, writesOff } = useDashboardMode();
   const switchOff = useChangeOff('accounts_route');
   const speedOff = useChangeOff('price_test', [upstream.platform]);
@@ -65,12 +70,12 @@ export function RoutesTab({ upstream, onNotice, onEdit }: { upstream: Upstream; 
     onSuccess: result => onNotice(result.route.fastest ? `Fastest: ${hostLabel(result.route.fastest)}.` : 'No address answered every request.'),
     onError: error => onNotice(error.message),
   });
-  const pin = (url: string | null) => save.mutate({ id: upstream.id, input: inputFromUpstream(upstream, { preferredRoute: url }) }, {
+  const pin = (url: string | null) => save.mutate({ preferredRoute: url }, {
     onSuccess: () => onNotice(url ? `${hostLabel(url)} is now the address to use.` : 'The fastest address is used again.'),
     onError: error => onNotice(error.message),
   });
   const move = (list: OwnAccount[], url: string) => setSwitching({ accounts: list, url });
-  const addHost = (url: string) => save.mutate({ id: upstream.id, input: inputFromUpstream(upstream, { routes: [...upstream.routes.filter(route => !route.panel).map(route => ({ url: route.url, label: route.label })), { url, label: '' }] }) }, {
+  const addHost = (url: string) => save.mutate({ routes: [...upstream.routes.filter(route => !route.panel).map(route => ({ url: route.url, label: route.label })), { url, label: '' }] }, {
     onSuccess: () => { onNotice(`${hostLabel(url)} added. Testing every address…`); runTest(); },
     onError: error => onNotice(error.message),
   });

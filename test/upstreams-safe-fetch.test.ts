@@ -231,6 +231,7 @@ describe('requests and replies', () => {
     // A GET with credentials is not followed either, nor any request when redirects are not allowed.
     expect((await failure(fetch('https://old.example.com/', { headers: { 'new-api-user': '7' } }, { allowRedirects: true }))).failure).toBe('REDIRECTED');
     expect((await failure(fetch('https://old.example.com/', { headers: { 'x-api-key': 'k' } }, { allowRedirects: true }))).failure).toBe('REDIRECTED');
+    expect((await failure(fetch('https://old.example.com/', { headers: { 'x-panel-context': 'fixture' } }, { allowRedirects: true }))).failure).toBe('REDIRECTED');
     expect((await failure(fetch('https://old.example.com/'))).failure).toBe('REDIRECTED');
     expect(net.sent.filter(item => item.host !== 'login.example.com' && item.host !== 'old.example.com')).toEqual([]);
 

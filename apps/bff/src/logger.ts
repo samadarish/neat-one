@@ -1,4 +1,5 @@
 import pino from 'pino';
+import { PROVIDER_RELAY_PAIRING_HEADERS } from '@kineticrouter/portal-contract/upstreams';
 import { config } from './config.js';
 
 export const logger = pino({
@@ -33,6 +34,15 @@ export const logger = pino({
       '*.password',
       'req.headers["x-api-key"]',
       'request.headers["x-api-key"]',
+      // Connect tickets and relay pairings. Node normalizes incoming header names to lowercase.
+      ...Object.values(PROVIDER_RELAY_PAIRING_HEADERS).flatMap(name => [
+        `headers["${name}"]`,
+        `*.headers["${name}"]`,
+      ]),
+      'secret',
+      '*.secret',
+      'pairings[*].secret',
+      '*.pairings[*].secret',
       '*.accessToken',
       '*.refreshToken',
       // Stage 3: a key a change made, sealed (made items keep it in a column of its own).

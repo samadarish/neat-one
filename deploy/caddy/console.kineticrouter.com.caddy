@@ -1,3 +1,17 @@
+# Merge this into the existing global options block on a shared Caddy server.
+# Proxy errors use the runtime logger, independently of the site's access log.
+{
+  log default {
+    format filter {
+      wrap json
+      fields {
+        request>headers>X-Kr-Relay-Secret delete
+        request>headers>X-Kr-Relay-Provider delete
+      }
+    }
+  }
+}
+
 console.kineticrouter.com {
   encode zstd gzip
   # Authorization codes and state must not enter access logs (Caddy >= 2.8).
@@ -31,6 +45,13 @@ console.kineticrouter.com {
       roll_keep 5
       roll_keep_for 168h
     }
-    format json
+    # Strip Connect pairing headers from every access log entry. The BFF still needs both.
+    format filter {
+      wrap json
+      fields {
+        request>headers>X-Kr-Relay-Secret delete
+        request>headers>X-Kr-Relay-Provider delete
+      }
+    }
   }
 }

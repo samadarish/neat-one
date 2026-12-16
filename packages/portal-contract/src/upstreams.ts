@@ -783,6 +783,8 @@ export type ProbeCandidate = {
    * New API with its factors): a total alone cannot separate a cache price.
    */
   cacheable?: true;
+  /** Estimated USD for the two extra cache-pricing requests, separate from speed measurements. */
+  cacheEstimateUsd?: number;
   /**
    * "Measure speed and cache" (Test prices; the owner's ask, 13 Dec 2026):
    * what measuring it adds, the same requests as its quick test (the Test

@@ -143,6 +143,10 @@ export function readUpstreamsSettings(env: Record<string, string | undefined> = 
   const kinds = readKnown('UPSTREAMS_WRITE_KINDS', env.UPSTREAMS_WRITE_KINDS, writeKinds);
   const panels = readKnown('UPSTREAMS_WRITE_PLATFORMS', env.UPSTREAMS_WRITE_PLATFORMS, platforms);
   const writeProblems = [...parseWriteAllow(writeAllow).problems, ...kinds.problems, ...panels.problems];
+  // Unset lists intentionally mean unrestricted. A malformed trial list must not mean the same thing.
+  for (const name of ['UPSTREAMS_WRITE_ALLOW', 'UPSTREAMS_WRITE_KINDS', 'UPSTREAMS_WRITE_PLATFORMS']) {
+    if (env[name]?.trim() && !readList(env[name]).length) writeProblems.push(`${name}: expected at least one entry, not just separators.`);
+  }
   // Lenient here, like the write lists: checkUpstreamsSettings refuses a key it cannot use, in live mode only.
   const adminApiKey = readText(env.SUB2API_ADMIN_API_KEY);
   return {
@@ -192,7 +196,10 @@ export function checkUpstreamsSettings(settings: UpstreamsSettings, env: Record<
   if (!settings.encryptionKey) throw new Error('UPSTREAMS_ENCRYPTION_KEY is required when UPSTREAMS_MODE=live: it seals the providers’ sign-ins. Generate at least 32 random characters, or set UPSTREAMS_MODE=demo.');
   const sessionKeys = [DEVELOPMENT_SESSION_KEY, ...(env.SESSION_ENCRYPTION_KEY ? [env.SESSION_ENCRYPTION_KEY] : [])];
   checkKey('UPSTREAMS_ENCRYPTION_KEY', settings.encryptionKey, sessionKeys);
-  if (settings.encryptionKeyPrevious) checkKey('UPSTREAMS_ENCRYPTION_KEY_PREVIOUS', settings.encryptionKeyPrevious, sessionKeys);
+  if (settings.encryptionKeyPrevious) {
+    checkKey('UPSTREAMS_ENCRYPTION_KEY_PREVIOUS', settings.encryptionKeyPrevious, sessionKeys);
+    if (settings.encryptionKeyPrevious === settings.encryptionKey) throw new Error('UPSTREAMS_ENCRYPTION_KEY_PREVIOUS must differ from UPSTREAMS_ENCRYPTION_KEY.');
+  }
   const problems = settings.writeProblems ?? parseWriteAllow(settings.writeAllow).problems;
   if (problems.length) throw new Error(problems.join(' '));
   checkAdminKey(settings);

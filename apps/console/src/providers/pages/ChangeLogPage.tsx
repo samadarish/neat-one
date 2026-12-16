@@ -1,8 +1,8 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ChevronRight, LoaderCircle, RefreshCw, RotateCcw, Search, Server, Undo2, Wrench, X } from 'lucide-react';
+import { AlertTriangle, ChevronRight, LoaderCircle, RefreshCw, RotateCcw, Server, Undo2, Wrench, X } from 'lucide-react';
 import type { AppliedChange, ChangeKind } from '@kineticrouter/portal-contract/upstreams';
 import { Badge, Button, Card, EmptyState, ErrorState, LoadingState } from '../../components/Ui';
-import { ProviderGroupName, SourceLine, Toolbar } from '../components/Layout';
+import { ProviderGroupName, SourceLine, SearchField, Toolbar } from '../components/Layout';
 import { ChangeSteps } from '../components/ChangeSteps';
 import { ChangeResult, CheckAgainButton, type FollowUp } from '../components/ChangeRun';
 import { FollowUpModal } from '../components/UndoModal';
@@ -110,15 +110,15 @@ export function ChangeLogSection({ onNotice }: { onNotice: Notify }) {
     <SectionBar view="log" />
     <Card className="table-card">
       <Toolbar end={<span className="pd-muted pd-toolbar-note">{rows.length === all.length ? `${all.length} change${all.length === 1 ? '' : 's'}` : `${rows.length} of ${all.length} changes`}</span>}>
-        <label className="search-field pd-search"><Search size={15} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search changes, accounts or providers" aria-label="Search changes" /></label>
+        <SearchField label="Search changes" placeholder="Change, account or provider" value={search} onChange={setSearch} />
         <select className="compact-select" value={kind} onChange={event => setKind(event.target.value as ChangeKind | 'all')} aria-label="Kind of change">
           <option value="all">Every kind</option>{kinds.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
         </select>
-        <label className="pd-check"><input type="checkbox" checked={only} onChange={event => setOnly(event.target.checked)} /> Only ones that can be undone ({undoable})</label>
+        <label className="pd-check"><input type="checkbox" checked={only} onChange={event => setOnly(event.target.checked)} /> Undo available ({undoable})</label>
         {provider && <span className="pd-filter-chip">Only <ProviderGroupName upstreamId={provider} upstreamName={providerName} size={13} /><button type="button" onClick={() => setProvider('')} aria-label="Show every provider"><X size={12} /></button></span>}
       </Toolbar>
-      {!all.length ? <EmptyState title="Nothing changed yet" description="When you set a provider up, choose who serves a model, switch an account’s address or run a price test, it is listed here with the requests it sent." />
-      : !rows.length ? <EmptyState title="No changes match" description="Change the search or the filters." />
+      {!all.length ? <EmptyState title="Nothing changed yet" description="Setup, routing, address changes and paid tests will appear here." />
+      : !rows.length ? <EmptyState title="No changes match" description="No entries match the current filters." action={<Button variant="secondary" onClick={() => { setOnly(false); setKind('all'); setSearch(''); setProvider(''); }}>Clear filters</Button>} />
       : <div className="data-table-wrap"><table className="data-table pd-log-table">
         <thead><tr><th aria-label="Show the requests" /><th>When</th><th>Change</th><th>Where</th><th className="align-right">Requests</th><th>State</th><th className="align-right">Next step</th></tr></thead>
         <tbody>{shownRows.map(change => {
@@ -152,7 +152,7 @@ export function ChangeLogSection({ onNotice }: { onNotice: Notify }) {
         <Button variant="secondary" className="pd-button-sm" onClick={() => setLimit(shownRows.length + LOG_PAGE)}>Show {Math.min(LOG_PAGE, rows.length - shownRows.length)} more</Button>
       </div>}
     </Card>
-    <SourceLine>Each request is sent in this order and recorded. Only changes made from this dashboard are listed. Reading prices, balances and logs changes nothing, so syncs are not here. {live ? writesOff ?? '' : 'In this demo no request is sent; the real dashboard sends each one and keeps this log in its database.'}</SourceLine>
+    <SourceLine>Dashboard changes only. Syncs are excluded. {live ? writesOff ?? '' : 'Demo requests are simulated.'}</SourceLine>
     <FollowUpModal followUp={followUp} onClose={() => setFollowUp(undefined)} onNotice={onNotice} />
   </>;
 }

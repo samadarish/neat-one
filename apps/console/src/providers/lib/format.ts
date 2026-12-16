@@ -83,12 +83,11 @@ export function notServedText(notServed: { at: string; message: string }): strin
  * “a6api’s cost not known yet”, “a6api’s and Lumen API’s costs not known yet”:
  * the providers serving a model whose cost is not known, said instead of a
  * cost or margin that would leave them out. `accounts`: some of its traffic
- * goes through accounts with no known provider (“Cost of accounts with no
- * known provider not known yet”).
+ * goes through accounts with no known provider.
  */
 export function unknownCostText(names: string[], accounts = false): string {
   const and = (items: string[]) => items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}` : items[0] ?? '';
-  if (accounts) return names.length ? `Costs of ${and([...names, 'accounts with no known provider'])} not known yet` : 'Cost of accounts with no known provider not known yet';
+  if (accounts) return `Missing cost for ${and([...names, 'unmatched accounts'])}`;
   const owned = names.map(name => `${name}’s`);
   return `${owned.length ? and(owned) : 'A provider’s'} ${owned.length > 1 ? 'costs' : 'cost'} not known yet`;
 }

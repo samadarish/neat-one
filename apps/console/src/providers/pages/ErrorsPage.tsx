@@ -1,10 +1,10 @@
 import { useMemo, useState } from 'react';
-import { BellRing, ChevronRight, EyeOff, FileWarning, RotateCcw, Search, ShieldAlert, Users } from 'lucide-react';
+import { BellRing, ChevronRight, EyeOff, FileWarning, RotateCcw, ShieldAlert, Users } from 'lucide-react';
 import type { ErrorCause, ErrorIssue, ErrorLogState } from '@kineticrouter/portal-contract/upstreams';
-import { Badge, Card, EmptyState, ErrorState, LoadingState, StatCard } from '../../components/Ui';
+import { Badge, Button, Card, EmptyState, ErrorState, LoadingState, StatCard } from '../../components/Ui';
 import { Segmented } from '../components/ProviderUi';
 import { UpstreamIconById } from '../components/UpstreamIcon';
-import { ReadAt, ReportNotes, SourceLine, Toolbar } from '../components/Layout';
+import { ReadAt, ReportNotes, SourceLine, SearchField, Toolbar } from '../components/Layout';
 import { SectionBar } from './sections';
 import { healthWindows, useHealthWindow } from './HealthPage';
 import { useQueryState } from '../lib/query-state';
@@ -40,7 +40,7 @@ function IssueRow({ issue, showProvider, upstreamName }: { issue: ErrorIssue; sh
           <strong>{issue.title}</strong>
           {issue.ongoing && <span className="pd-err-live"><i />Happening now</span>}
           {issue.urgent && <Badge tone="danger"><BellRing size={11} /> Needs action</Badge>}
-          {issue.own === 0 && issue.panel > 0 && <Badge><EyeOff size={11} /> Hidden by provider</Badge>}
+          {issue.own === 0 && issue.panel > 0 && <Badge><EyeOff size={11} /> Provider log only</Badge>}
         </span>
         <span className="pd-err-where">
           {showProvider && <><UpstreamIconById id={issue.upstreamId} name={issue.upstreamName} size={14} /> {issue.upstreamName}</>}
@@ -52,13 +52,13 @@ function IssueRow({ issue, showProvider, upstreamName }: { issue: ErrorIssue; sh
       <span className="pd-err-counts">
         <span title="Requests that failed for your customers, seen by your Sub2API"><Users size={12} /> <b>{issue.own.toLocaleString('en-US')}</b> yours</span>
         <span title={`Recorded in ${upstreamName}’s own error log`}><FileWarning size={12} /> <b>{issue.panel.toLocaleString('en-US')}</b> in their log</span>
-        {retried > 0 && <span title={`Failed at ${upstreamName}, then retried by your Sub2API on another account, so your customers did not get these`}><RotateCcw size={12} /> <b>{retried.toLocaleString('en-US')}</b> retried</span>}
+        {retried > 0 && <span title={`Failed at ${upstreamName}, then retried by your Sub2API on another account`}><RotateCcw size={12} /> <b>{retried.toLocaleString('en-US')}</b> retried</span>}
       </span>
       <span className="pd-err-when"><span>Last {relative(issue.lastAt)}</span><small className="pd-muted">First {relative(issue.firstAt)}</small></span>
       <Hourly counts={issue.hourly} />
     </button>
     {open && <div className="pd-err-detail">
-      <p className="pd-err-action"><ShieldAlert size={14} /> {issue.action}{issue.own === 0 && issue.panel > 0 ? ` ${upstreamName} retried these and your requests still went through, so they only show in its own log.` : ''}</p>
+      <p className="pd-err-action"><ShieldAlert size={14} /> {issue.action}{issue.own === 0 && issue.panel > 0 ? ` Only ${upstreamName} logged these errors. No matching customer failures were recorded.` : ''}</p>
       <div className="data-table-wrap"><table className="data-table pd-err-table">
         <thead><tr><th>When</th><th>Seen in</th><th>Group</th><th>Model</th><th>Status</th><th>Message</th></tr></thead>
         <tbody>{issue.recent.map((item, index) => <tr key={index}>
@@ -82,6 +82,7 @@ function IssueRow({ issue, showProvider, upstreamName }: { issue: ErrorIssue; sh
  */
 export function ErrorsSection({ upstreamId }: { upstreamId?: string }) {
   const [span, setSpan] = useHealthWindow();
+  const [urgentOnly, setUrgentOnly] = useState(false);
   const [cause, setCause] = useState<ErrorCause | 'all'>('all');
   const [chosen, setProvider] = useQueryState<string>('provider', 'all');
   const provider = upstreamId ?? chosen;
@@ -93,8 +94,8 @@ export function ErrorsSection({ upstreamId }: { upstreamId?: string }) {
   const scoped = useMemo(() => (report?.issues ?? []).filter(issue => provider === 'all' || issue.upstreamId === provider), [report, provider]);
   const issues = useMemo(() => {
     const term = search.trim().toLowerCase();
-    return scoped.filter(issue => (cause === 'all' || issue.cause === cause) && (!term || `${issue.message} ${issue.models.join(' ')} ${issue.title}`.toLowerCase().includes(term)));
-  }, [scoped, cause, search]);
+    return scoped.filter(issue => (!urgentOnly || issue.urgent) && (cause === 'all' || issue.cause === cause) && (!term || `${issue.message} ${issue.models.join(' ')} ${issue.title} ${issue.statuses.join(' ')} ${issue.upstreamName}`.toLowerCase().includes(term)));
+  }, [scoped, cause, search, urgentOnly]);
 
   // On the Health tab the window sits in the section bar, beside the Model health / Errors switch; on a provider page it sits in the toolbar.
   const windowSwitch = <Segmented label="Time window" value={span} onChange={setSpan} options={healthWindows} />;
@@ -103,6 +104,7 @@ export function ErrorsSection({ upstreamId }: { upstreamId?: string }) {
   if (errors.isError || !report) return <>{bar}<ErrorState error={errors.error} retry={() => void errors.refetch()} /></>;
   const counts = (key: ErrorCause) => scoped.filter(issue => issue.cause === key).reduce((sum, issue) => sum + Math.max(issue.own, issue.panel), 0);
   const urgent = scoped.filter(issue => issue.urgent);
+  const affected = new Set(urgent.map(issue => issue.upstreamId)).size;
   const hidden = scoped.filter(issue => issue.own === 0).reduce((sum, issue) => sum + issue.panel, 0);
   const yours = scoped.filter(issue => issue.cause !== 'customer').reduce((sum, issue) => sum + issue.own, 0);
   const logs = report.logs.filter(log => provider === 'all' || log.upstreamId === provider);
@@ -112,9 +114,9 @@ export function ErrorsSection({ upstreamId }: { upstreamId?: string }) {
     {bar}
     <ReportNotes report={report} />
     <div className="stats-grid">
-      <StatCard label="Needs action" value={String(urgent.length)} helper={urgent.length ? urgent.map(issue => `${issue.upstreamName}: ${issue.title.toLowerCase()}`).join(' · ') : 'Nothing to fix'} icon={<BellRing size={18} />} />
+      <StatCard label="Needs action" value={String(urgent.length)} helper={urgent.length ? `${affected} provider${affected === 1 ? '' : 's'} affected` : 'No urgent issues'} icon={<BellRing size={18} />} />
       <StatCard label="Failed for your customers" value={yours.toLocaleString('en-US')} helper="Provider, vendor and network failures your Sub2API saw" icon={<Users size={18} />} />
-      <StatCard label="Hidden by providers" value={hidden.toLocaleString('en-US')} helper="Only in the providers’ own logs: retried, so your requests worked" icon={<EyeOff size={18} />} />
+      <StatCard label="Provider log only" value={hidden.toLocaleString('en-US')} helper="Errors without a matching customer failure" icon={<EyeOff size={18} />} />
       <StatCard label="Happening now" value={String(scoped.filter(issue => issue.ongoing && issue.cause !== 'customer').length)} helper="Issues seen in the last 15 minutes" icon={<ShieldAlert size={18} />} />
     </div>
 
@@ -129,16 +131,19 @@ export function ErrorsSection({ upstreamId }: { upstreamId?: string }) {
           <option value="all">All providers</option>
           {report.logs.map(log => <option key={log.upstreamId} value={log.upstreamId}>{log.upstreamName}</option>)}
         </select>}
-        <label className="search-field pd-search"><Search size={15} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search messages or models" aria-label="Search errors" /></label>
+        <label className="pd-check"><input type="checkbox" checked={urgentOnly} onChange={event => setUrgentOnly(event.target.checked)} /> Needs action only</label>
+        <SearchField label="Search errors" placeholder="Model, provider, status or message" value={search} onChange={setSearch} count={issues.length} />
       </Toolbar>
       {issues.length
         ? <div className="pd-err-list">{issues.map(issue => <IssueRow key={issue.id} issue={issue} showProvider={!upstreamId} upstreamName={nameOf(issue.upstreamId)} />)}</div>
-        : <EmptyState title="No errors" description={scoped.length ? 'Nothing matches these filters.' : 'No failures in this window.'} />}
+        : (urgentOnly || cause !== 'all' || search.trim() || (!upstreamId && chosen !== 'all'))
+          ? <EmptyState title="No matching errors" description="No issues match these filters in this time window." action={<Button variant="secondary" onClick={() => { setCause('all'); setUrgentOnly(false); setSearch(''); if (!upstreamId) setProvider('all'); }}>Clear filters</Button>} />
+          : <EmptyState title="No errors" description="No failures recorded in this time window." />}
     </Card>
 
     <Card className="pd-err-logs">
-      <h3>Providers’ own error logs</h3>
-      <p className="pd-muted">Read with every sync, so you don’t have to open their panels. They also show failures a provider retried and hid from you.</p>
+      <h3>Provider logs</h3>
+      <p className="pd-muted">A sync can include failed attempts that never reached customers.</p>
       <ul>{logs.map(log => <li key={log.upstreamId}>
         <UpstreamIconById id={log.upstreamId} name={log.upstreamName} size={16} />
         <strong>{log.upstreamName}</strong>
@@ -147,6 +152,6 @@ export function ErrorsSection({ upstreamId }: { upstreamId?: string }) {
       </li>)}</ul>
       {report.unattributed > 0 && <p className="pd-hint">{report.unattributed.toLocaleString('en-US')} failures went through accounts that match no provider here.</p>}
     </Card>
-    <SourceLine>What your customers saw comes from your own Sub2API, <ReadAt at={readTimeOf(report)} />. The providers’ own error logs are read with each sync{background ? ', every 30 minutes' : ''}.</SourceLine>
+    <SourceLine>Customer failures: Sub2API, <ReadAt at={readTimeOf(report)} />. Provider logs update on sync{background ? ', every 30 minutes' : ''}.</SourceLine>
   </div>;
 }

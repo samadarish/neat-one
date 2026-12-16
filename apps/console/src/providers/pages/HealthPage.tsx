@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react';
-import { Activity, Database, Search, ShieldAlert, Timer } from 'lucide-react';
+import { Activity, Database, ShieldAlert, Timer } from 'lucide-react';
 import type { HealthRow, HealthStatus, HealthWindow } from '@kineticrouter/portal-contract/upstreams';
-import { Card, EmptyState, ErrorState, LoadingState, StatCard } from '../../components/Ui';
+import { Button, Card, EmptyState, ErrorState, LoadingState, StatCard } from '../../components/Ui';
 import { Segmented } from '../components/ProviderUi';
-import { Fact, FactStrip, ReadAt, ReportNotes, SourceLine, Toolbar } from '../components/Layout';
+import { Fact, FactStrip, ReadAt, ReportNotes, SourceLine, SearchField, Toolbar } from '../components/Layout';
 import { HealthBadge, HealthTable, ms, pct } from '../components/HealthTable';
 import { UpstreamIconById } from '../components/UpstreamIcon';
 import { SectionBar } from './sections';
@@ -17,7 +17,7 @@ export const useHealthWindow = () => useQueryState<HealthWindow>('window', '24h'
 
 /** Where Model health comes from, and when your Sub2API was read for it. */
 function SourceNote({ readAt, unattributed }: { readAt: string; unattributed: { requests: number; failed: number } }) {
-  return <SourceLine>From your own Sub2API: every request and every failure, tied to a provider group through the account that served it. That is what your customers felt, including failures that never reach the provider’s logs. Customer mistakes (a prompt that is too long, a bad request) are not counted against a provider. Your Sub2API was <ReadAt at={readAt} />.
+  return <SourceLine>Requests are grouped by the account that handled them. Provider health excludes customer errors and includes failures missing from panel logs. Your Sub2API was <ReadAt at={readAt} />.
     {unattributed.requests + unattributed.failed > 0 && ` ${(unattributed.requests + unattributed.failed).toLocaleString('en-US')} requests went through accounts that match no provider here.`}</SourceLine>;
 }
 
@@ -27,6 +27,7 @@ export function HealthSection() {
   const [provider, setProvider] = useQueryState<string>('provider', 'all');
   const [search, setSearch] = useState('');
   const [showIdle, setShowIdle] = useState(false);
+  const [onlyProblems, setOnlyProblems] = useState(false);
   const [order, setOrder] = useState<'problems' | 'model'>('problems');
   const health = useHealth(span);
   const report = health.data;
@@ -35,11 +36,12 @@ export function HealthSection() {
   const rows = useMemo(() => {
     if (!report) return [];
     const term = search.trim().toLowerCase();
-    const list = report.rows.filter(row => (provider === 'all' || row.upstreamId === provider) && (showIdle || row.status !== 'idle') && (!term || row.model.toLowerCase().includes(term)));
+    const list = report.rows.filter(row => (provider === 'all' || row.upstreamId === provider) && (onlyProblems ? row.status === 'down' || row.status === 'degraded' : showIdle || row.status !== 'idle')
+      && (!term || row.model.toLowerCase().includes(term)));
     return order === 'model'
       ? [...list].sort((left, right) => left.model.localeCompare(right.model) || severity[left.status] - severity[right.status] || (left.ttft?.p50 ?? Infinity) - (right.ttft?.p50 ?? Infinity))
       : list;
-  }, [report, provider, search, showIdle, order]);
+  }, [report, provider, search, showIdle, onlyProblems, order]);
 
   if (health.isLoading) return <>{bar}<LoadingState shape="table" /></>;
   if (health.isError || !report) return <>{bar}<ErrorState error={health.error} retry={() => void health.refetch()} /></>;
@@ -53,12 +55,12 @@ export function HealthSection() {
       <StatCard label="Success rate" value={pct(totals.successPct)} helper={`${totals.failed.toLocaleString('en-US')} failed of ${(totals.requests + totals.failed).toLocaleString('en-US')} requests${totals.retried ? `, plus ${totals.retried.toLocaleString('en-US')} retried on another account` : ''}`} icon={<Activity size={18} />} />
       <StatCard label="First token (p50)" value={ms(totals.ttftP50)} helper="Streamed requests, all providers" icon={<Timer size={18} />} />
       <StatCard label="Cache hit" value={pct(totals.cacheHitPct)} helper="Share of prompt tokens read from cache" icon={<Database size={18} />} />
-      <StatCard label="Problems" value={String(problems)} helper={problems ? `${totals.statuses.down} down · ${totals.statuses.degraded} degraded` : 'Everything with traffic is healthy'} icon={<ShieldAlert size={18} />} />
+      <StatCard label="Problems" value={String(problems)} helper={problems ? `${totals.statuses.down} down · ${totals.statuses.degraded} degraded` : totals.requests + totals.failed ? 'No degraded or down models' : 'No traffic'} icon={<ShieldAlert size={18} />} />
     </div>
 
     <Card className="table-card">
       <div className="pd-health-providers" role="group" aria-label="Show one provider">
-        <span className="pd-muted">Provider</span>
+        <button type="button" className={`pd-health-provider${provider === 'all' ? ' active' : ''}`} aria-pressed={provider === 'all'} onClick={() => setProvider('all')}>All providers</button>
         {report.providers.map(item => <button key={item.upstreamId} type="button" className={`pd-health-provider${provider === item.upstreamId ? ' active' : ''}`} aria-pressed={provider === item.upstreamId} onClick={() => setProvider(provider === item.upstreamId ? 'all' : item.upstreamId)}>
           <UpstreamIconById id={item.upstreamId} name={item.upstreamName} size={16} />
           <strong>{item.upstreamName}</strong>
@@ -67,11 +69,14 @@ export function HealthSection() {
         </button>)}
       </div>
       <Toolbar>
-        <label className="search-field pd-search"><Search size={15} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search models" aria-label="Search models" /></label>
+        <SearchField label="Search models" value={search} onChange={setSearch} count={rows.length} />
         <Segmented label="Order" value={order} onChange={setOrder} options={[{ id: 'problems', label: 'Problems first' }, { id: 'model', label: 'Compare by model' }]} />
-        <label className="pd-check"><input type="checkbox" checked={showIdle} onChange={event => setShowIdle(event.target.checked)} /> Show models with no traffic ({totals.statuses.idle})</label>
+        <label className="pd-check"><input type="checkbox" checked={onlyProblems} onChange={event => setOnlyProblems(event.target.checked)} /> Down or degraded only</label>
+        <label className="pd-check"><input type="checkbox" disabled={onlyProblems} checked={!onlyProblems && showIdle} onChange={event => setShowIdle(event.target.checked)} /> Include idle ({totals.statuses.idle})</label>
       </Toolbar>
-      {rows.length ? <HealthTable rows={rows} /> : <EmptyState title="Nothing matches" description="Change the filters, or show models with no traffic." />}
+      {rows.length ? <HealthTable rows={rows} /> : <EmptyState title={onlyProblems ? 'No matching problems' : 'No matching models'}
+        description={onlyProblems ? 'No down or degraded models match this selection.' : 'Check the search, provider and idle models.'}
+        action={report.rows.length > 0 && <Button variant="secondary" onClick={() => { setSearch(''); setProvider('all'); setShowIdle(true); setOnlyProblems(false); }}>Show all models</Button>} />}
     </Card>
     <SourceNote readAt={readTimeOf(report)} unattributed={report.unattributed} />
   </>;

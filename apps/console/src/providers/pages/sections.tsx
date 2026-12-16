@@ -13,11 +13,11 @@ export type View = 'overview' | 'list' | 'compare' | 'changes' | 'margins' | 'ac
 export type SectionId = 'overview' | 'providers' | 'prices' | 'groups' | 'health';
 
 export const sections: Array<{ id: SectionId; label: string; to: string; icon: LucideIcon; views: View[]; about: string }> = [
-  { id: 'overview', label: 'Overview', to: '/admin/providers', icon: LayoutDashboard, views: ['overview'], about: 'What needs you today, and what you earned this week.' },
-  { id: 'providers', label: 'Providers', to: '/admin/providers/list', icon: Server, views: ['list'], about: 'The panels you buy from. Open one for its groups, prices, health and API addresses.' },
-  { id: 'prices', label: 'Prices', to: '/admin/providers/compare', icon: Scale, views: ['compare', 'changes'], about: 'What every provider really charges for each model, and when they change it.' },
-  { id: 'groups', label: 'My groups', to: '/admin/providers/margins', icon: Layers, views: ['margins', 'accounts', 'log'], about: 'Your Sub2API: what each model earns, what it costs, which providers serve it, and what this dashboard changed there.' },
-  { id: 'health', label: 'Health', to: '/admin/providers/health', icon: Activity, views: ['health', 'errors'], about: 'Whether each model at each provider is working, from your own traffic and the providers’ logs.' },
+  { id: 'overview', label: 'Overview', to: '/admin/providers', icon: LayoutDashboard, views: ['overview'], about: 'Open issues, provider balances and weekly profit.' },
+  { id: 'providers', label: 'Providers', to: '/admin/providers/list', icon: Server, views: ['list'], about: 'Balances, prices and connection status by provider.' },
+  { id: 'prices', label: 'Prices', to: '/admin/providers/compare', icon: Scale, views: ['compare', 'changes'], about: 'Compare model costs after top-ups and track price changes.' },
+  { id: 'groups', label: 'My groups', to: '/admin/providers/margins', icon: Layers, views: ['margins', 'accounts', 'log'], about: 'Margins, routing and account changes in Sub2API.' },
+  { id: 'health', label: 'Health', to: '/admin/providers/health', icon: Activity, views: ['health', 'errors'], about: 'Model performance and errors from Sub2API and provider logs.' },
 ];
 
 export const sectionOf = (view: View) => sections.find(section => section.views.includes(view))!;
@@ -36,9 +36,9 @@ export function SectionTabs({ view }: { view: View }) {
   return <nav className="pd-tabs pd-section-tabs" aria-label="Provider dashboard sections">
     {sections.map(({ id, label, to, icon: Icon }) => <Link key={id} to={to} className={`pd-tab${id === active ? ' active' : ''}`} aria-current={id === active ? 'page' : undefined}>
       <Icon size={15} strokeWidth={1.9} />{label}
-      {id === 'overview' && urgent > 0 && <span className="pd-tab-count danger" title={`${urgent} to fix now`}>{urgent}</span>}
+      {id === 'overview' && urgent > 0 && <span className="pd-tab-count danger" title={`${urgent} urgent`}>{urgent}</span>}
       {id === 'providers' && summary && <span className="pd-tab-count">{summary.providers}</span>}
-      {id === 'health' && dot && <span className={`pd-tab-dot ${dot}`} title={dot === 'danger' ? `${statuses!.down} down` : `${statuses!.degraded} degraded`} />}
+      {id === 'health' && dot && <span className={`pd-tab-dot ${dot}`} title={dot === 'danger' ? `${statuses!.down} down` : `${statuses!.degraded} degraded`}><span className="sr-only">{statuses!.down} down, {statuses!.degraded} degraded</span></span>}
     </Link>)}
   </nav>;
 }

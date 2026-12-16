@@ -153,10 +153,10 @@ describe('Connect routes', () => {
     expect(await dataOf(await f.request(`/${id}/connect/${ticket.ticketId}`))).toEqual({ state: 'waiting', account: null, message: null });
 
     // An administrator's session cookie is no authority here: only the secret is.
-    const withCookie = await f.capture(ticket.ticketId, { ...captureBody(ticket, f.fake.browser), secret: 'A'.repeat(43) }, f.sessions.get('admin-one'));
+    const withCookie = await f.capture(ticket.ticketId, { ...captureBody(ticket, f.fake.browser), secret: 'A'.repeat(43) }, { ...f.sessions.get('admin-one'), origin: EXTENSION });
     expect(withCookie.status).toBe(403);
     expect(await errorOf(withCookie)).toMatchObject({ code: 'CONNECT_SECRET_INVALID' });
-    const noSecret = await f.capture(ticket.ticketId, { panelOrigin: PANEL, session: captureBody(ticket, f.fake.browser).session }, f.sessions.get('admin-one'));
+    const noSecret = await f.capture(ticket.ticketId, { panelOrigin: PANEL, session: captureBody(ticket, f.fake.browser).session }, { ...f.sessions.get('admin-one'), origin: EXTENSION });
     expect(noSecret.status).toBe(400);
     expect(f.fake.calls).toEqual([]);
 
@@ -217,7 +217,13 @@ describe('Connect routes', () => {
     expect(other.status).toBe(403);
     expect(other.headers.get('access-control-allow-origin')).toBeNull();
     const fromPage = await f.capture(f.ticket.ticketId, { secret: 'x' }, { origin: 'https://evil.example' });
+    expect(fromPage.status).toBe(403);
     expect(fromPage.headers.get('access-control-allow-origin')).toBeNull();
+    const body = captureBody(f.ticket, f.fake.browser);
+    expect((await f.capture(f.ticket.ticketId, body, { 'content-type': 'text/plain' })).status).toBe(400);
+    expect((await f.capture(f.ticket.ticketId, body, { 'content-length': '2' })).status).toBe(400);
+    expect(f.fake.calls).toEqual([]);
+    expect((await f.capture(f.ticket.ticketId, body, { 'content-type': 'application/json; charset=utf-8' })).status).toBe(200);
   });
 
   it('limits captures per caller address', async () => {

@@ -56,7 +56,7 @@ export const testedTitle = (test: ModelTest): string => `Quick test ${dateTime(t
  * sent as shown; the price it found and its figures show here when done, and
  * in the price table.
  */
-export function QuickTestModal({ upstream, item, onClose, onNotice }: { upstream: Upstream; item: { group: string; model: string } | undefined; onClose(): void; onNotice: Notify }) {
+export function QuickTestModal({ upstream, item, onClose, onNotice }: { upstream: Upstream; item: { group: string; model: string; billing?: 'token' | 'per_request' } | undefined; onClose(): void; onNotice: Notify }) {
   const open = Boolean(item);
   const settings = useSettings();
   const meta = useUpstreamsMeta();
@@ -94,9 +94,12 @@ export function QuickTestModal({ upstream, item, onClose, onNotice }: { upstream
   };
 
   if (open && followUp) return <FollowUpModal followUp={followUp} onClose={onClose} onNotice={onNotice} />;
+  const perCall = item?.billing === 'per_request';
   const prompt = CACHE_PROMPT_TOKENS.toLocaleString('en-US');
+  const preview = perCall ? 'Billed per call. The price requests are timed; cache testing is unavailable.'
+    : `${requests ?? '…'} streamed request${requests === 1 ? '' : 's'} use${requests === 1 ? 's' : ''} a shared ~${prompt}-token prompt to measure speed${requests === 1 ? '' : ' and cache hits'}.`;
   return <Modal open={open} wide title={item ? `Quick test of ${item.model}` : 'Quick test'}
-    description={item ? `${item.group} on ${upstream.name}: the same test as Test prices, for this model. Its price requests find its price from the panel’s logs; then ${requests ?? '…'} streamed request${requests === 1 ? '' : 's'} of one prompt of about ${prompt} tokens time it and test the cache (the first goes alone and writes it, the rest read it). All through one temporary key with a spending cap.` : undefined}
+    description={item ? `${upstream.name} · ${item.group}. Runs Test prices for this model using a capped temporary key. ${preview}` : undefined}
     onClose={onClose} dismissDisabled={busy}
     footer={outcome || finished ? <button className="button button-primary" onClick={onClose}>Done</button> : <>
       <SendProgress tracking={tracked} {...(shown ? { aboutSeconds: shown.aboutSeconds } : {})} />
@@ -110,21 +113,21 @@ export function QuickTestModal({ upstream, item, onClose, onNotice }: { upstream
       : finished ? <>
         {finished.test.answered ? <ModelTestFigures test={finished.test} /> : <p className="pd-plan-warning"><AlertTriangle size={14} /><span>{finished.test.message ?? 'No request was answered.'}</span></p>}
         {finished.test.note && <p className="pd-plan-warning"><AlertTriangle size={14} /><span>{finished.test.note}</span></p>}
-        <p className="pd-muted">{finished.test.answered} of {finished.test.requests} speed-and-cache request{finished.test.requests === 1 ? '' : 's'} answered.{finished.price ? '' : ` ${chargeSentence(finished.spend, finished.spentUsd, upstream.name)}`} The price table shows these figures until the next test of this model.</p>
+        <p className="pd-muted">{finished.test.answered} of {finished.test.requests} {perCall ? 'price' : 'speed-and-cache'} request{finished.test.requests === 1 ? '' : 's'} answered.{finished.price ? '' : ` ${chargeSentence(finished.spend, finished.spentUsd, upstream.name)}`} The price table shows these figures until the next test of this model.</p>
         {finished.billed && <p className="pd-plan-warning"><AlertTriangle size={14} /><span><span className="mono">{finished.billed.model}</span> in {finished.billed.group}: {finished.billed.note}</span></p>}
         {finished.price && <ProbeResults result={finished.price} unit={upstream.funding.unit} scale={upstream.funding.unitsPerRawUnit} />}
         {finished.spend.state === 'pending' && meta.data?.background && <p className="pd-hint">{upstream.name} is synced again in about 2 minutes to look for its log rows; the price and the charge show once they are listed.</p>}
       </>
       : <>
         <div className="pd-setup-pick">
-          <label className="pd-field"><span>Stop if it would cost over</span>
+          <label className="pd-field"><span>Spending limit</span>
             <span className="pd-amount"><span className="pd-amount-unit">$</span><input className="field-input" value={cap} disabled={busy} onChange={event => setCap(event.target.value.replace(/[^\d.]/g, ''))} inputMode="decimal" aria-label="Spend limit for this test" /></span></label>
         </div>
         <div className="pd-probe-summary">
-          <div><span className="pd-muted">Requests</span><strong>{shown?.requests ?? '…'}</strong><small className="pd-muted">price, then {requests ?? '…'} for speed and cache (Settings)</small></div>
+          <div><span className="pd-muted">Requests</span><strong>{shown?.requests ?? '…'}</strong><small className="pd-muted">{perCall ? 'timed price requests' : `includes ${requests ?? '…'} for speed and cache`}</small></div>
           <div><span className="pd-muted">Estimated cost</span><strong>{shown ? smallUsd(shown.estimateUsd) : '…'}</strong><small className="pd-muted">at most ${MAX_TEST_SPEND_USD} a test</small></div>
           <div><span className="pd-muted">Budget left today</span><strong className="pd-budget">{shown ? budgetText(shown) : '…'}</strong></div>
-          <div><span className="pd-muted">Temporary key</span><strong>1</strong><small className="pd-muted">always deleted afterwards</small></div>
+          <div><span className="pd-muted">Temporary key</span><strong>1</strong><small className="pd-muted">automatic cleanup</small></div>
         </div>
         {input && <TestPlanView plan={shown} loading={plan.isFetching} error={plan.error} />}
         {capProblem && <p className="pd-form-error" role="alert">{capProblem}</p>}

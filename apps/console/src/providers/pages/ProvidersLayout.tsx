@@ -22,7 +22,7 @@ export function ProvidersLayout() {
   useSearchKey();
   if (!upstreamsEnabled || meta.data?.enabled === false) {
     return <div className="pd-root" translate="no">
-      <EmptyState title="The provider dashboard is switched off" description="This server does not have the provider dashboard turned on, so there is nothing to show here." />
+      <EmptyState title="The provider dashboard is switched off" description="Enable the dashboard in the server settings to view providers." />
     </div>;
   }
   return <div className="pd-root" translate="no">
@@ -41,12 +41,12 @@ export function ProvidersLayout() {
  * hover and for screen readers (12 Dec 2026: it took a whole line on every page).
  */
 function LivePill({ meta }: { meta: UpstreamsMeta }) {
-  const changes = meta.writes ? `Changes are sent for real, each previewed first and logged.${meta.trial ? ` ${trialText(meta.trial)}` : ''}` : WRITES_OFF;
+  const changes = meta.writes ? `Changes affect live accounts. Preview each change before applying it.${meta.trial ? ` ${trialText(meta.trial)}` : ''}` : WRITES_OFF;
   const full = `Live · real data. ${changes} ${backgroundText(meta)}`;
   const words = [
-    'Live · real data',
-    meta.writes ? (meta.trial ? 'changes on, trial mode' : 'changes on') : 'read only',
-    !meta.background ? 'syncs when you press Sync' : meta.backgroundOwn ? 'runs by itself' : 'syncs every 30 minutes',
+    'Live',
+    meta.writes ? (meta.trial ? 'Trial writes' : 'Writes enabled') : 'Read only',
+    !meta.background ? 'Manual sync' : meta.backgroundOwn ? 'Providers 30 min · Traffic 1 min' : 'Sync every 30 min',
   ];
   return <span className="pd-live-pill" role="note" title={full}><Eye size={14} /><span aria-hidden="true">{words.join(' · ')}</span><span className="sr-only">{full}</span></span>;
 }
@@ -58,9 +58,9 @@ function LivePill({ meta }: { meta: UpstreamsMeta }) {
 function useSearchKey() {
   useEffect(() => {
     const focusSearch = (event: KeyboardEvent) => {
-      if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || document.querySelector('.modal-layer')) return;
+      if (event.key !== '/' || event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || document.querySelector('.modal-layer')) return;
       const target = event.target as HTMLElement | null;
-      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
       const field = document.querySelector<HTMLInputElement>('.pd-root .pd-search input');
       if (!field) return;
       event.preventDefault();

@@ -536,7 +536,7 @@ describe('the change log', () => {
       ['Applied', 'Undo'], ['Nothing changed', 'Try again'], ['Stopped', 'Retry or clean up'], ['Needs a check', 'Check'],
       ['Undo stopped', 'Retry undo'], ['Paid', 'Clean up'], ['Undone just now', '—'], ['Applied', 'Undo'],
     ]);
-    expect(host.querySelector('.pd-source-line')?.textContent).toContain('Each request is sent in this order and recorded.');
+    expect(host.querySelector('.pd-source-line')?.textContent).toContain('Dashboard changes only. Syncs are excluded.');
 
     await act(async () => root.unmount()); root = createRoot(host);
     await page(`/admin/providers/log?provider=${beta.id}`);
@@ -712,6 +712,13 @@ describe('small things that make it easier (12 Dec 2026)', () => {
     expect(writeText).toHaveBeenCalledWith('gpt-5.5');
     expect(host.querySelector('.modal-layer')).toBeNull();
     expect(host.querySelector('.pd-copy')?.getAttribute('aria-label')).toBe('Copied');
+
+    writeText.mockRejectedValueOnce(new Error('Clipboard unavailable'));
+    await click(host.querySelector<HTMLButtonElement>('.pd-margin-table .pd-copy')!);
+    const manual = host.querySelector<HTMLInputElement>('input[aria-label="Copy manually"]')!;
+    expect(manual.value).toBe('gpt-5.5');
+    expect([manual.selectionStart, manual.selectionEnd]).toEqual([0, manual.value.length]);
+    expect(host.querySelector('.modal-layer')).toBeNull();
   });
 
   it('shows the change log 50 at a time, newest first, and always the change linked to', async () => {
@@ -730,13 +737,23 @@ describe('small things that make it easier (12 Dec 2026)', () => {
     expect(host.querySelector(`#change-c${LOG_PAGE + 5}`)).not.toBeNull();
   });
 
+  it('calculates the profit caption from requests with known costs', async () => {
+    const total = { ...realised, revenue: 50, unknownCostRequests: 3, unknownCostRevenue: 12, cost: 14, profit: 24 };
+    vi.mocked(portalApi).mockImplementation(overviewApi({ '/admin/upstreams/margins': { ...margins, total } }));
+    await page('/admin/providers');
+    const card = host.querySelector('.stats-grid .stat-card');
+    expect(card?.textContent).toContain('$24.00');
+    expect(card?.textContent).toContain('$38.00 earned − $14.00 paid');
+    expect(host.textContent).toContain('3 requests excluded');
+  });
+
   it('shows the balance at providers on the Overview, and lists only the providers that need you most', async () => {
     const providers = Array.from({ length: 10 }, (_, index) => sampleUpstream(`p${index}-000000`, `Provider ${String(index).padStart(2, '0')}`));
     const runway = providers.map((item, index) => ({ upstreamId: item.id, upstreamName: item.name, balanceUsd: 10, balanceAt: now, stale: false, spentSinceUsd: 0, estimateUsd: 10, perDay24hUsd: 1, perDay7dUsd: 1, perDayUsd: 1, basis: '7d', unknownCostRequests: 0,
       daysLeft: index === 9 ? 1 : 10, emptyAt: null, status: index === 9 ? 'critical' : 'ok', failingSince: null }));
     vi.mocked(portalApi).mockImplementation(overviewApi({ '/admin/upstreams': providers, '/admin/upstreams/runway': runway }));
     await page('/admin/providers');
-    const balanceCard = [...host.querySelectorAll('.stat-card')].find(card => card.textContent?.includes('Balance at providers'));
+    const balanceCard = [...host.querySelectorAll('.stat-card')].find(card => card.textContent?.includes('Provider balances'));
     expect(balanceCard?.textContent).toContain('$100.00');
     expect(balanceCard?.textContent).toContain('1 needs a top-up soon');
     expect(balanceCard?.textContent).toContain('about $10.00 spent a day');
@@ -807,6 +824,7 @@ describe('provider addresses open in a new tab', () => {
     expect(openHref('https://shep-api.com')).toBe('https://shep-api.com/');
     expect(openHref('javascript:alert(1)')).toBeNull();
     expect(openHref('not an address')).toBeNull();
+    expect(openHref('https://user:pass@example.org/')).toBeNull();
     expect(openHref(null)).toBeNull();
   });
 });
@@ -995,7 +1013,7 @@ describe('price tests', () => {
     }));
     await show(<ProbeModal upstream={upstream} open onClose={() => undefined} onDone={() => undefined} />);
     expect(host.textContent).not.toContain('Delete them afterwards');
-    expect(host.textContent).toContain('Temporary keys are always deleted afterwards; one that cannot be deleted is listed as left over.');
+    expect(host.textContent).toContain('If automatic deletion fails, use Clean up in the change log.');
     const limit = host.querySelector<HTMLInputElement>('input[aria-label="Spend limit for this test"]')!;
     expect(limit.value).toBe('0.50');
     const before = calls(`/admin/upstreams/${id}/probe/plan`).length;
@@ -1403,13 +1421,13 @@ describe('Model discovery: asking Sub2API groups the panel lists no model in (9 
   it('says whether the daily discovery runs, and why not', async () => {
     vi.mocked(portalApi).mockImplementation(api(liveOn, { [probePath]: findPlan, [planPath]: planner }));
     await show(<ProbeModal mode="find" upstream={{ ...upstream, platform: 'sub2api' }} open onClose={() => undefined} onDone={() => undefined} />);
-    expect(host.querySelector('.pd-daily-find')?.textContent).toContain('Not asked by itself every day: background work is off (UPSTREAMS_BACKGROUND).');
-    expect(host.querySelector('.pd-daily-find')?.textContent).toContain('asked 2 groups, models found in 1');
+    expect(host.querySelector('.pd-daily-find')?.textContent).toContain('Daily discovery is off. Background jobs are disabled (UPSTREAMS_BACKGROUND).');
+    expect(host.querySelector('.pd-daily-find')?.textContent).toContain('Models found in 1 of 2 groups');
 
     await act(async () => root.unmount()); root = createRoot(host); client.clear();
     vi.mocked(portalApi).mockReset().mockImplementation(api({ ...liveOn, background: true, findModelsDaily: true }, { [probePath]: { ...findPlan, daily: { last: { at: '2026-12-08T06:00:00.000Z', ok: false, groups: 0, found: 0, message: 'Another change is running.' }, nextAt: '2026-12-08T09:01:00.000Z' } }, [planPath]: planner }));
     await show(<ProbeModal mode="find" upstream={{ ...upstream, platform: 'sub2api' }} open onClose={() => undefined} onDone={() => undefined} />);
-    expect(host.querySelector('.pd-daily-find')?.textContent).toMatch(/^Asked by itself once a day, next .+\. The last daily discovery, .+, stopped: Another change is running\.$/);
+    expect(host.querySelector('.pd-daily-find')?.textContent).toMatch(/^Next daily check .+\. Last check .+ · Another change is running\.$/);
   });
 
   it('Test prices no longer lists the groups: it says how many name no models and where to find them, and folds the known prices', async () => {
@@ -1417,7 +1435,7 @@ describe('Model discovery: asking Sub2API groups the panel lists no model in (9 
     vi.mocked(portalApi).mockImplementation(api(liveOn, { [probePath]: { ...findPlan, candidates: [...findPlan.candidates, known] }, [planPath]: planner }));
     await show(<ProbeModal upstream={{ ...upstream, platform: 'sub2api' }} open onClose={() => undefined} onDone={() => undefined} />);
     expect(group('Groups with no models listed')).toBeUndefined();
-    expect(host.textContent).toContain('1 group names no models, so none of its models are here yet. Model discovery, on this provider’s page, asks the panel for them.');
+    expect(host.textContent).toContain('1 group has no listed models. Run Model discovery to include them.');
     expect(bodyOf(calls(planPath).at(-1))).not.toHaveProperty('find');
     // Folded: its count, no rows, no ticks; Show opens it.
     const knownSection = () => group('Prices already known')!;
@@ -1816,8 +1834,8 @@ describe('a margin that would leave out a provider whose cost is not known', () 
     vi.mocked(portalApi).mockImplementation(api(liveOn));
     await show(<PlanPreview plan={{ ...plan, effects: [accounts] }} loading={false} verb="Apply" summary effects />);
     const line = host.querySelector('.pd-effect')!.textContent!;
-    expect(line).toContain('Cost of accounts with no known provider not known yet');
-    expect(line).toContain('Costs of a6api and accounts with no known provider not known yet');
+    expect(line).toContain('Missing cost for unmatched accounts');
+    expect(line).toContain('Missing cost for a6api and unmatched accounts');
     expect(line).not.toMatch(/\$|\d%/);
   });
 
@@ -1877,8 +1895,8 @@ describe('quick tests on the price table', () => {
     await click(button('Test', rowOf('claude-haiku-5')));
     const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
     expect(dialog.querySelector('h2, [class*="title"]')?.textContent).toContain('Quick test of claude-haiku-5');
-    expect(dialog.textContent).toContain('the same test as Test prices, for this model');
-    expect(dialog.textContent).toContain('then 4 streamed requests of one prompt of about 4,600 tokens time it and test the cache');
+    expect(dialog.textContent).toContain('Runs Test prices for this model using a capped temporary key.');
+    expect(dialog.textContent).toContain('4 streamed requests use a shared ~4,600-token prompt to measure speed and cache hits.');
     // Every request the run sends: its price requests, then the 4 for speed and cache.
     expect(dialog.querySelector('.pd-probe-summary strong')?.textContent).toBe('6');
     expect(bodyOf(calls(`/admin/upstreams/${id}/model-test/plan`).at(-1))).toEqual({ group: 'default', model: 'claude-haiku-5', maxSpendUsd: 0.5 });
@@ -1992,18 +2010,22 @@ describe('quick tests on the price table', () => {
   });
 
   it('Test prices finds cache prices where a model can have one found, on each time it opens as the Test button does (14 Dec 2026), unless switched off', async () => {
-    const cacheable: ProbePlan = { ...probePlan, candidates: [{ ...probePlan.candidates[0]!, cacheable: true }, probePlan.candidates[1]!] };
+    const cacheable: ProbePlan = { ...probePlan, candidates: [{ ...probePlan.candidates[0]!, cacheable: true, cacheEstimateUsd: 0.02 }, probePlan.candidates[1]!] };
     vi.mocked(portalApi).mockReset().mockImplementation(api(liveOn, {
       [`/admin/upstreams/${id}/probe`]: cacheable,
       [`/admin/upstreams/${id}/probe/plan`]: (init?: RequestInit) => runPlan((JSON.parse(String(init?.body)) as { items: Array<{ group: string; model: string }> }).items, HASH),
     }));
     await show(<ProbeModal upstream={upstream} open onClose={() => undefined} onDone={() => undefined} />);
     const row = host.querySelector<HTMLElement>('.pd-probe-cache')!;
-    expect(row.textContent).toContain('For 1 ticked model whose cache price is not known: 2 more requests each');
+    expect(row.textContent).toContain('2 extra requests per model to check cache writes and reads · 1 eligible');
     const toggle = row.querySelector<HTMLButtonElement>('[role="switch"]')!;
     expect(toggle.getAttribute('aria-checked')).toBe('true');
     expect(bodyOf(calls(`/admin/upstreams/${id}/probe/plan`).at(-1))).toMatchObject({ cache: true });
+    const totals = () => [...host.querySelectorAll('.pd-probe-summary strong')].slice(0, 2).map(el => el.textContent);
+    const [withPair, cost] = totals();
+    expect(cost).toBe('$0.0215');
     await click(toggle);
+    expect(totals()).toEqual([String(Number(withPair) - 2), 'under $0.01 ($0.0015)']);
     expect(bodyOf(calls(`/admin/upstreams/${id}/probe/plan`).at(-1))).not.toHaveProperty('cache');
   });
 
@@ -2015,7 +2037,7 @@ describe('quick tests on the price table', () => {
     }));
     await show(<ProbeModal upstream={upstream} open onClose={() => undefined} onDone={() => undefined} />);
     const row = host.querySelector<HTMLElement>('.pd-probe-measure')!;
-    expect(row.textContent).toContain('For 1 ticked model: 3 more requests each, the same as its Test button, so Latency, TTFT, Cache and Speed fill in the price table.');
+    expect(row.textContent).toContain('3 extra requests per model for latency, TTFT, speed and cache hits · 1 eligible');
     const requests = () => Number(host.querySelector('.pd-probe-summary strong')?.textContent);
     const withMeasuring = requests();
     expect(bodyOf(calls(`/admin/upstreams/${id}/probe/plan`).at(-1))).toMatchObject({ measure: true });

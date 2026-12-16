@@ -225,6 +225,13 @@ describe('the write switches (Stage 3)', () => {
     expect(checkUpstreamsSettings(trial, {})).toBe(trial);
   });
 
+  it('rejects empty trial entries and duplicate rotation keys in live mode', () => {
+    for (const name of ['UPSTREAMS_WRITE_ALLOW', 'UPSTREAMS_WRITE_KINDS', 'UPSTREAMS_WRITE_PLATFORMS']) {
+      expect(() => checkUpstreamsSettings(readUpstreamsSettings({ ...live, [name]: ' , , ' }), {})).toThrow(name);
+    }
+    expect(() => checkUpstreamsSettings(readUpstreamsSettings({ ...live, UPSTREAMS_ENCRYPTION_KEY_PREVIOUS: KEY }), {})).toThrow(/must differ/);
+  });
+
   it('types the allow-list for trial mode', () => {
     const settings = readUpstreamsSettings({ ...live, UPSTREAMS_WRITE_ALLOW: 'group:12, account:345,account:346 ,provider:a6api-1f2e3d' });
     expect(writeTrialOf(settings)).toEqual({ groups: ['12'], accounts: ['345', '346'], providers: ['a6api-1f2e3d'] });

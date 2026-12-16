@@ -11,10 +11,10 @@ import { balance, usd } from '../lib/format';
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`;
 const looks: Record<ProviderVerdict['verdict'], { title: string; tone: string; icon: LucideIcon }> = {
   worth_it: { title: 'Worth using', tone: 'good', icon: TrendingUp },
-  in_use: { title: 'In use, nothing more to gain', tone: 'plain', icon: CircleCheck },
-  no_gain: { title: 'Not cheaper for you', tone: 'plain', icon: CircleMinus },
-  no_match: { title: 'Sells nothing your groups sell', tone: 'plain', icon: CircleMinus },
-  unknown: { title: 'Can’t tell yet', tone: 'plain', icon: CircleHelp },
+  in_use: { title: 'In use', tone: 'plain', icon: CircleCheck },
+  no_gain: { title: 'No cost advantage', tone: 'plain', icon: CircleMinus },
+  no_match: { title: 'No matching models', tone: 'plain', icon: CircleMinus },
+  unknown: { title: 'Prices needed', tone: 'plain', icon: CircleHelp },
 };
 
 /** The verdict in one sentence, the way you would say it. */
@@ -22,18 +22,18 @@ export function verdictSentence(verdict: ProviderVerdict): string {
   const week = verdict.days === 7 ? 'a week' : `every ${verdict.days} days`;
   switch (verdict.verdict) {
     case 'worth_it': {
-      const cheaper = verdict.cheaperFor ? `Cheaper than what serves ${verdict.cheaperFor} of your models now${verdict.gainUsd >= 0.01 ? `: about ${balance(verdict.gainUsd)} more profit ${week} at your current traffic` : ''}.` : '';
-      const fills = verdict.fillsGaps ? `${cheaper ? ' It also gives' : 'Gives'} a known cost to ${plural(verdict.fillsGaps, 'model')} that nothing prices now.` : '';
-      return `${cheaper}${fills}`;
+      const cheaper = verdict.cheaperFor ? `Lower cost for ${plural(verdict.cheaperFor, 'model')}${verdict.gainUsd >= 0.01 ? ` · estimated savings of ${balance(verdict.gainUsd)} ${week}` : ''}.` : '';
+      const fills = verdict.fillsGaps ? `Covers ${plural(verdict.fillsGaps, 'model')} with no current price.` : '';
+      return [cheaper, fills].filter(Boolean).join(' ');
     }
-    case 'in_use': return `It serves ${plural(verdict.servingFor, 'model')} in your groups. Nothing else it sells beats what you use now.`;
-    case 'no_gain': return `Your groups sell ${plural(verdict.lines.length, 'model')} it offers, and none would cost less here than now.`;
-    case 'no_match': return 'None of your groups sell a model it offers. Match its model names under Prices if that looks wrong.';
-    case 'unknown': return 'Its prices are not known yet. Sync it, or run a price test.';
+    case 'in_use': return `Serving ${plural(verdict.servingFor, 'model')}. No lower prices for your other models.`;
+    case 'no_gain': return `None of the ${plural(verdict.lines.length, 'matching model')} would cost less here.`;
+    case 'no_match': return 'Check model name mappings under Prices.';
+    case 'unknown': return 'Sync this provider or test its prices.';
   }
 }
 
-const kindText: Record<VerdictLine['kind'], string> = { cheaper: 'Cheaper', fills_gap: 'Gives it a cost', serving: 'Serving now', dearer: 'Costs more', no_price: 'Price not known' };
+const kindText: Record<VerdictLine['kind'], string> = { cheaper: 'Cheaper', fills_gap: 'Adds a price', serving: 'Serving now', dearer: 'Costs more', no_price: 'Price not known' };
 
 /**
  * Is this provider worth using? The answer in a sentence, what to weigh
@@ -49,7 +49,7 @@ export function VerdictCard({ upstream, expanded, onSetup }: { upstream: Upstrea
   const fresh = (own.data?.accounts ?? []).filter(account => account.match.upstreamId === upstream.id && account.madeHere && !account.requests);
   const [open, setOpen] = useState(expanded);
   const [all, setAll] = useState(false);
-  if (!verdict) return verdicts.isLoading ? <Card className="pd-verdict plain"><div className="pd-verdict-head"><span className="pd-verdict-icon"><CircleHelp size={18} /></span><div><strong>Is it worth using?</strong><span>Comparing its prices with what your groups pay now…</span></div></div></Card> : null;
+  if (!verdict) return verdicts.isLoading ? <Card className="pd-verdict plain"><div className="pd-verdict-head"><span className="pd-verdict-icon"><CircleHelp size={18} /></span><div><strong>Cost comparison</strong><span>Comparing current costs…</span></div></div></Card> : null;
   const look = looks[verdict.verdict];
   const Icon = look.icon;
   const useful = verdict.lines.filter(line => line.kind === 'cheaper' || line.kind === 'fills_gap');
@@ -97,6 +97,6 @@ export function VerdictCard({ upstream, expanded, onSetup }: { upstream: Upstrea
       </tr>)}</tbody>
     </table></div>}
     {open && verdict.lines.length > shown.length && <button className="pd-link pd-verdict-more" onClick={() => setAll(true)}>Show all {verdict.lines.length}</button>}
-    {open && <p className="pd-hint pd-verdict-note">Each model’s last {verdict.days} days of requests in your group, priced at what serves it now and at this provider’s cheapest group for it. Extra profit is the difference.</p>}
+    {open && <p className="pd-hint pd-verdict-note">Estimated savings compare your last {verdict.days} days of traffic at current rates with this provider’s cheapest group for each model.</p>}
   </Card>;
 }

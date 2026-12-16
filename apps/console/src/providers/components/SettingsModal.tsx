@@ -81,7 +81,7 @@ export function SettingsModal({ open, onClose, focus }: { open: boolean; onClose
       if (errorCode(failure) === 'SETTINGS_CHANGED') {
         const fresh = await settings.refetch();
         if (fresh.data) load(fresh.data);
-        setError('The settings were saved elsewhere while this was open. They now show what was saved: make your change again, then save.');
+        setError('Settings changed in another session. Review the latest values and reapply your edits.');
         return;
       }
       setError(failure instanceof Error ? failure.message : 'Settings could not be saved.');
@@ -114,7 +114,7 @@ export function SettingsModal({ open, onClose, focus }: { open: boolean; onClose
             <input className="field-input" value={blend.output} onChange={event => setBlend(current => ({ ...current, output: event.target.value.replace(/\D/g, '') }))} inputMode="numeric" aria-label="Output parts" />
             <span>output</span>
           </div>
-          <small className="pd-hint">The single “blended” margin uses this mix. Input, output and cache margins are always shown too.</small>
+          <small className="pd-hint">This ratio affects blended margin only.</small>
         </div>
         <div className="field"><span>Price tests and model speed tests</span>
           <div className="pd-spend">

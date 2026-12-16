@@ -218,7 +218,7 @@ export class BrowserRelay {
    */
   async poll(input: RelayPollInput, signal?: AbortSignal): Promise<RelayPollResult> {
     const { known, forget } = await this.checked(input.pairings);
-    if (!known.length || this.closed) return { jobs: [], forget };
+    if (!known.length || this.closed || signal?.aborted) return { jobs: [], forget };
     const mark = (step: 1 | -1) => {
       for (const id of known) {
         this.seen.set(id, this.now());
@@ -226,7 +226,7 @@ export class BrowserRelay {
         if (count > 0) this.waiting.set(id, count); else this.waiting.delete(id);
       }
     };
-    let jobs = this.take(known);
+    const jobs = this.take(known);
     if (jobs.length) { mark(1); mark(-1); return { jobs, forget }; }
     mark(1);
     try {
@@ -244,9 +244,16 @@ export class BrowserRelay {
         if (signal?.aborted || this.closed) finish();
       });
     } finally { mark(-1); }
-    // A poll whose caller went away takes nothing: the calls stay queued for the next one.
-    jobs = signal?.aborted ? [] : this.take(known);
-    return { jobs, forget };
+    // A pairing can change during the long poll. Recheck only providers with queued work,
+    // and never hand a job to a disconnected caller or a superseded pairing.
+    if (signal?.aborted || this.closed) return { jobs: [], forget };
+    const ready = new Set(known.filter(id => this.queues.has(id)));
+    if (!ready.size) return { jobs: [], forget };
+    const current = await this.checked(input.pairings.filter(pair => ready.has(pair.providerId)));
+    return {
+      jobs: signal?.aborted || this.closed ? [] : this.take(current.known),
+      forget: [...new Set([...forget, ...current.forget])],
+    };
   }
 
   /** Whether a result's pairing (from its headers) is one this server has: checked before its body is read. */

@@ -174,6 +174,18 @@ describe('the provider list as cards', () => {
     expect(button('Table').getAttribute('aria-pressed')).toBe('true');
   });
 
+  it('clears only the query, restores focus and preserves filters and order', async () => {
+    await render('/admin/providers/list?sort=name&show=prices&q=beta');
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Clear search"]')!.click());
+    expect(document.activeElement).toBe(search());
+    expect(here).toBe('/admin/providers/list?sort=name&show=prices');
+    await type(search(), 'abc');
+    expect(names()).toEqual([]);
+    await key(search(), 'Escape');
+    expect(names()).toEqual(['Beta Cloud']);
+    expect(here).toBe('/admin/providers/list?sort=name&show=prices');
+  });
+
   it('goes to the search with /, and moves between cards with the arrow keys', async () => {
     await render('/admin/providers/list');
     await key(document.body, '/');

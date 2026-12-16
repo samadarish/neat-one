@@ -50,10 +50,37 @@ docker compose --env-file deploy/.env -f deploy/compose.yaml up -d
 docker compose --env-file deploy/.env -f deploy/compose.yaml ps
 ```
 
-Point `console.kineticrouter.com` at the VPS, install
-`deploy/caddy/console.kineticrouter.com.caddy` in the active Caddy configuration,
-and reload Caddy. Caddy terminates TLS and routes `/portal/*` and `/readyz` to
-the BFF; all other console paths go to the web container.
+Point `console.kineticrouter.com` at the VPS. Caddy terminates TLS and routes
+`/portal/*` and `/readyz` to the BFF. Other console paths go to the web container.
+
+### Install the console Caddy configuration
+
+Use [the console Caddyfile](caddy/console.kineticrouter.com.caddy) as a standalone
+configuration or merge it into the active Caddyfile. On a shared server, merge
+`log default` into the one global options block at the top and install the
+`console.kineticrouter.com` site block separately. If the default logger already
+has a custom format, preserve it as the wrapped format and add the two field
+filters to it. Apply the same filters to any additional log destinations.
+
+Keep **both** filters. The site logger writes access records. The default logger
+can also record request headers when a proxy connection fails. The filters
+remove the Connect pairing headers from logs while forwarding both to the BFF.
+Exclude those headers and request bodies from any CDN logs or external traces too.
+
+Validate the complete configuration before reloading Caddy. Rebuilding the
+console containers alone leaves the host's Caddy configuration unchanged.
+
+```sh
+caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile &&
+  caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+```
+
+To test the repository configuration locally, set `TEST_CADDY_IMAGE` to the
+name or ID of a locally available Caddy image with `sh` and `curl`, then run
+`npx vitest run test/upstreams-caddy.test.ts`. The test uses dummy headers and
+isolated containers to check successful forwarding and a failed upstream connection.
+If the relay ran with unfiltered logs, restrict access to old logs and backups
+and re-pair affected providers to rotate their credentials.
 
 ### When the console is proxied through Cloudflare
 

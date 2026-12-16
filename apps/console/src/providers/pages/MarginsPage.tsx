@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { AlertTriangle, ArrowRight, Info, KeyRound, Pencil, RefreshCw, Search, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Info, KeyRound, Pencil, RefreshCw, SlidersHorizontal, Trash2 } from 'lucide-react';
 import type { MarginGroup, MarginRow, OwnAccount, OwnPlatform, ProviderKey } from '@kineticrouter/portal-contract/upstreams';
 import { Badge, Button, Card, EmptyState, ErrorState, LoadingState } from '../../components/Ui';
 import { MarginBadge } from '../components/ProviderUi';
-import { CopyButton, Fact, FactStrip, ProviderGroupName, ReportNotes, SourceLine, Toolbar } from '../components/Layout';
+import { CopyButton, Fact, FactStrip, ProviderGroupName, ReportNotes, SourceLine, SearchField, Toolbar } from '../components/Layout';
 import { RoutingModal } from '../components/RoutingModal';
 import type { Notify } from '../components/Toast';
 import { ModelRoutingModal } from '../components/ModelRoutingModal';
@@ -122,8 +122,8 @@ export function GroupsSection({ onNotice }: { onNotice: Notify }) {
         value={`${money(report.sell.paid)} for ${report.sell.credits.toLocaleString('en-US')} credits`}
         helper={<>You earn <b>{usd(report.revenuePerCredit)}</b> for every credit a customer spends. Each group’s multiplier scales what it charges.</>} />
       <Fact label={`Revenue · last ${report.days} days`} value={balance(total.revenue)} helper={`${total.requests.toLocaleString('en-US')} requests`} />
-      <Fact label="Paid to providers" value={balance(total.cost)} helper={total.unknownCostRequests ? `${total.unknownCostRequests.toLocaleString('en-US')} requests with unknown cost left out` : 'Every request priced'} />
-      <Fact label="Profit" value={<span className={total.profit < 0 ? 'pd-text-danger' : ''}>{balance(total.profit)}</span>} helper={total.unknownCostRequests ? `On ${balance(knownRevenue)} of revenue with known cost` : 'Revenue minus provider cost'} />
+      <Fact label="Paid to providers" value={balance(total.cost)} helper={total.unknownCostRequests ? `${total.unknownCostRequests.toLocaleString('en-US')} request${total.unknownCostRequests === 1 ? '' : 's'} excluded · cost unknown` : total.requests ? 'Every request priced' : 'No traffic'} />
+      <Fact label="Profit" value={<span className={total.profit < 0 ? 'pd-text-danger' : ''}>{balance(total.profit)}</span>} helper={total.unknownCostRequests ? `Based on ${balance(knownRevenue)} in revenue` : 'Revenue minus provider cost'} />
       <Fact label="Margin" value={total.marginPct === null ? '—' : percent(total.marginPct)} helper="Profit as a share of revenue" />
       <OwnFact platform={platform} />
     </FactStrip>
@@ -141,7 +141,7 @@ export function GroupsSection({ onNotice }: { onNotice: Notify }) {
           <option value="">Go to a group…</option>{report.groups.map(group => <option key={group.group.id} value={group.group.id}>{group.group.name} {multiplier(group.group.multiplier)}</option>)}
         </select>}
       </>}>
-        <label className="search-field pd-search"><Search size={15} /><input value={find} onChange={event => setFind(event.target.value)} placeholder="Find a model in every group" aria-label="Find a model" /></label>
+        <SearchField label="Find a model" placeholder="Search across groups" value={find} onChange={setFind} />
         <div className="pd-chips pd-groups-chips" role="group" aria-label="Show">
           <button type="button" className={`pd-chip${rowShow === 'all' ? ' active' : ''}`} aria-pressed={rowShow === 'all'} onClick={() => setRowShow('all')}>All <b>{searched.length}</b></button>
           {ROW_SHOWS.map(entry => {
@@ -156,7 +156,7 @@ export function GroupsSection({ onNotice }: { onNotice: Notify }) {
     {report.groups.length === 0 ? <EmptyState title="No groups" description="Your Sub2API has no groups yet." />
       : !matching.length ? <Card><EmptyState title="No models match" description="Change the search or the filter." action={<Button variant="secondary" onClick={() => { setFind(''); setRowShow('all'); }}>Show every model</Button>} /></Card>
       : matching.map(({ group, rows }) => <GroupCard key={group.group.id} group={group} rows={rows} filtering={filtering} blend={report.blend} days={report.days} onRouting={() => setRouting(group.group.id)} onModel={row => setServing({ group, row })} />)}
-    <SourceLine>What you earn is from your Sub2API’s prices and your credit price. Your cost is what the providers serving each model really charge after your top-ups: where their logs show it, the average of what your requests paid in the last 4 hours, at the price of the key each upstream account uses when that is known (<Link className="pd-link" to="/admin/providers/accounts">Upstream accounts</Link>).</SourceLine>
+    <SourceLine>Revenue uses your Sub2API rates and credit price. Costs include top-ups and use the last 4 hours of charges where available, matched to the <Link className="pd-link" to="/admin/providers/accounts">account’s key</Link> when known.</SourceLine>
 
     <SettingsModal open={creditOpen} focus="credit" onClose={() => setCreditOpen(false)} />
     <ModelRoutingModal group={serving?.group} row={serving?.row} onClose={() => setServing(undefined)} onNotice={onNotice} />
@@ -188,7 +188,7 @@ function GroupCard({ group, rows, filtering, blend, days, onRouting, onModel }: 
       <div className="pd-realised">
         <span className="pd-muted">Profit · last {days} days</span>
         <strong className={realised.profit < 0 ? 'pd-text-danger' : ''}>{balance(realised.profit)}</strong>
-        <small>{balance(realised.revenue)} earned − {balance(realised.cost)} paid <MarginBadge value={realised.marginPct} /></small>
+        <small>{balance(realised.revenue - realised.unknownCostRevenue)} earned − {balance(realised.cost)} paid <MarginBadge value={realised.marginPct} /></small>
         {realised.unknownCostRequests > 0 && <small className="pd-text-warning">{realised.unknownCostRequests.toLocaleString('en-US')} requests with unknown cost</small>}
       </div>
     </header>
@@ -314,10 +314,12 @@ export function AccountsSection({ onNotice }: { onNotice(message: string): void 
         <span className="pd-muted pd-toolbar-note">{rows.length === sorted.length ? `${sorted.length} accounts` : `${rows.length} of ${sorted.length} accounts`}</span>
         {paused.length > 0 && <Button variant="secondary" onClick={() => setRemoving(true)} title="Paused accounts get no requests: delete the ones you no longer need"><Trash2 size={14} /> Delete paused ({paused.length})</Button>}
       </>}>
-        <label className="search-field pd-search"><Search size={15} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search accounts or providers" aria-label="Search accounts" /></label>
-        <label className="pd-check"><input type="checkbox" checked={only} onChange={event => setOnly(event.target.checked)} /> Only ones to finish ({open})</label>
+        <SearchField label="Search accounts" placeholder="Search accounts or providers" value={search} onChange={setSearch} />
+        <label className="pd-check"><input type="checkbox" checked={only} onChange={event => setOnly(event.target.checked)} /> Needs review ({open})</label>
       </Toolbar>
-      {!rows.length ? <EmptyState title="No accounts match" description="Change the search or the filter." /> : <div className="data-table-wrap"><table className="data-table">
+      {!rows.length ? <EmptyState title={sorted.length ? 'No matching accounts' : 'No upstream accounts'}
+        description={sorted.length ? 'No accounts match your search and filters.' : 'Open a provider and select “Use in my groups” to add an account.'}
+        action={sorted.length > 0 && <Button variant="secondary" onClick={() => { setSearch(''); setOnly(false); }}>Show all accounts</Button>} /> : <div className="data-table-wrap"><table className="data-table">
         <thead><tr><th>Account</th><th>In your groups</th><th>Base URL</th><th>Provider</th><th>Provider group<small>and the key it uses</small></th><th className="align-right">Requests · 7 days</th></tr></thead>
         <tbody>{rows.map(account => {
           const state = status(account);
@@ -348,7 +350,12 @@ export function AccountsSection({ onNotice }: { onNotice(message: string): void 
       </table></div>}
     </Card>
     <RemoveAccountsModal open={removing} accounts={paused} onClose={() => setRemoving(false)} onNotice={onNotice} />
-    <p className="pd-hint pd-source-line">Each account is matched to a provider by its base URL. Sub2API never shows account keys, so the provider group comes, in this order, from what the key itself says (Sub2API’s billing snapshot, or Sub2API asking a Sub2API provider with the account’s key, at most 10 accounts each time it is read), from you, from the key’s requests in the provider’s logs (Change group overrides them), or from the panel having only one group. Accounts made here are known for sure: the dashboard made their key. The provider key each account uses is matched from the same requests in your Sub2API and in the provider’s logs, or set by you; its costs then use that key’s prices, and its group fills in from that key’s requests. To add an account, open a provider and choose Use in my groups.</p>
+    <details className="pd-hint pd-source-line pd-explain">
+      <summary>How accounts match providers, groups and keys</summary>
+      <p>The base URL identifies the provider. For accounts created here, the dashboard already knows the key and group.</p>
+      <p>For other accounts, the group comes from the key’s billing data or a Sub2API check (up to 10 accounts per refresh), then your manual selection, then provider logs. If there’s only one group, it’s the fallback.</p>
+      <p>Matching requests across logs identify the provider key used for pricing. You can select a different key.</p>
+    </details>
   </>;
 }
 

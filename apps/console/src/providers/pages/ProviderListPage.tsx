@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { LayoutGrid, Plus, RefreshCw, ScrollText, Search, Table2 } from 'lucide-react';
+import { LayoutGrid, Plus, RefreshCw, ScrollText, Table2 } from 'lucide-react';
 import { platformLabels, platforms, type HealthStatus, type Platform, type ProviderVerdict, type Runway, type Upstream } from '@kineticrouter/portal-contract/upstreams';
 import { Button, Card, EmptyState, ErrorState, LoadingState } from '../../components/Ui';
 import { ConfirmDialog } from '../../components/Modal';
 import { RowActionsMenu, type RowAction } from '../../components/RowActionsMenu';
 import { PlatformBadge, SyncBadge } from '../components/ProviderUi';
-import { OpenLink, Toolbar } from '../components/Layout';
+import { OpenLink, SearchField, Toolbar } from '../components/Layout';
 import { UpstreamIcon } from '../components/UpstreamIcon';
 import { HealthBadge, pct } from '../components/HealthTable';
 import { RunwayNote, runwayNeedsTopUp } from '../components/Runway';
@@ -177,6 +177,7 @@ export function ProviderList({ onAdd, onEdit, onConnect, onNotice }: { onAdd(): 
   const [query, setQuery] = useQueryState<string>('q', '');
   // Typed here and copied to the address, so a keystroke never waits on the router.
   const [search, setSearch] = useState(query);
+  useEffect(() => { setSearch(query); }, [query]);
   const [platform, setPlatform] = useQueryState<Platform | 'all'>('platform', 'all', ['all', ...platforms]);
   const [sort, setSort] = useQueryState<Sort>('sort', 'added', SORTS);
   const [show, setShow] = useQueryState<Show>('show', 'all', SHOW_IDS);
@@ -255,12 +256,12 @@ export function ProviderList({ onAdd, onEdit, onConnect, onNotice }: { onAdd(): 
           <RefreshCw size={13} className={syncAll.isPending || syncingCount ? 'spin' : undefined} /> {syncingCount ? `Syncing ${syncingCount}…` : 'Sync all'}
         </Button>
       </>}>
-        <label className="search-field pd-search"><Search size={15} /><input value={search} onChange={event => { setSearch(event.target.value); setQuery(event.target.value); }} placeholder="Search by name or address" aria-label="Search providers" title="Press / to search" /><kbd className="pd-kbd" aria-hidden="true">/</kbd></label>
+        <SearchField label="Search providers" placeholder="Search by name or address" value={search} onChange={value => { setSearch(value); setQuery(value); }} />
         <select className="compact-select" value={platform} onChange={event => setPlatform(event.target.value as Platform | 'all')} aria-label="Platform">
           <option value="all">All platforms</option>{platforms.map(id => <option key={id} value={id}>{platformLabels[id]}</option>)}
         </select>
         <select className="compact-select" value={sort} onChange={event => setSort(event.target.value as Sort)} aria-label="Order">
-          <option value="added">In the order added</option><option value="attention">Needs you first</option><option value="name">By name, A to Z</option><option value="gain">Most to gain first</option><option value="runway">Balance ending soonest first</option>
+          <option value="added">Date added</option><option value="attention">Needs attention</option><option value="name">Name A–Z</option><option value="gain">Highest potential savings</option><option value="runway">Lowest runway</option>
         </select>
       </Toolbar>
       {syncAllTotal > 0 && syncingCount > 0 && <ProgressLine label={`Sync all: ${Math.max(0, syncAllTotal - syncingCount)} of ${syncAllTotal} synced, two at a time`} done={Math.max(0, syncAllTotal - syncingCount)} total={syncAllTotal} />}
@@ -270,7 +271,7 @@ export function ProviderList({ onAdd, onEdit, onConnect, onNotice }: { onAdd(): 
           disabled={!entry.count && show !== entry.id} onClick={() => setShow(show === entry.id ? 'all' : entry.id)}>{entry.label} <b>{entry.count}</b></button>)}
       </div>
     </Card>
-    {!list.length ? <Card><EmptyState title="No providers match" description="Change the search or the filters." action={<Button variant="secondary" onClick={clear}>Show all providers</Button>} /></Card>
+    {!list.length ? <Card><EmptyState title="No providers match" description="No provider matches your search and filters." action={<Button variant="secondary" onClick={clear}>Show all providers</Button>} /></Card>
       : view === 'cards' ? <div className="pd-pcards" onKeyDown={moveBetweenCards}>
         {list.map(upstream => <ProviderCard key={upstream.id} upstream={upstream} facts={factsOf(upstream.id)} loading={loading} menu={menuFor(upstream)} onOpen={open(upstream)} />)}
       </div>

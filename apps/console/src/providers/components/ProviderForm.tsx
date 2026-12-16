@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { AlertTriangle, CheckCircle2, LoaderCircle, PlugZap, XCircle } from 'lucide-react';
 import { isNewApiPersonalToken, platformLabels, platforms, upstreamInputSchema, type ConnectionTest, type Platform, type Upstream, type UpstreamInput } from '@kineticrouter/portal-contract/upstreams';
 import { Modal } from '../../components/Modal';
@@ -8,7 +8,7 @@ import { RoutesEditor, type RouteDraft } from './RoutesEditor';
 import { guessWebsite } from '@kineticrouter/upstream-client';
 import { hostLabel, normalizeAddress, originOrNull } from '../lib/addresses';
 import { CONNECT_LIVE_ONLY, browserSignInDetail, connectProblem } from '../lib/connect';
-import { errorCode, useDashboardMode, useSaveUpstream, useSettings, useTestConnection } from '../lib/upstreams';
+import { errorCode, useDashboardMode, useSaveUpstream, useSettings, testConnection } from '../lib/upstreams';
 import { balance, symbol } from '../lib/format';
 
 /** 'browser_relay' is the form's name for a browser sign-in kept in Chrome (`{ method: 'browser_session', keptIn: 'chrome' }`). */
@@ -55,7 +55,8 @@ const tokenHelp: Record<Platform, ReactNode> = {
   sub2api: null,
   newapi: <>
     <ul className="pd-token-help">
-      <li><b>Newer New API</b> (it has a Security page): Security → Access tokens → Create. Tick the scopes <code>profile:read</code> and <code>usage:read</code> and set the expiry to never. The token starts with <code>nap_</code> and needs no user ID.</li>
+      <li><b>Newer New API</b> · Security → Access tokens → Create. For monitoring, select <code>profile:read</code> and <code>usage:read</code>. Set an expiry. Tokens starting with <code>nap_</code> need no user ID.</li>
+      <li>For account setup or paid tests, also select <code>api_key:read</code>, <code>api_key:write</code> and <code>api_key:reveal</code> so the dashboard can manage keys.</li>
       <li><b>Older New API:</b> Personal settings → Security settings → System access token → Generate. Also copy the ID shown on that page into User ID.</li>
     </ul>
     <p className="pd-hint pd-text-warning pd-signin-note"><AlertTriangle size={13} aria-hidden="true" /> Older New API keeps one token per account: pressing Generate again on the panel replaces it, and the dashboard loses access until you paste the new one here.</p>
@@ -121,21 +122,31 @@ export function ProviderForm({ open, upstream, onClose, onSaved }: { open: boole
   const [problem, setProblem] = useState<{ field?: string; message: string; inline?: boolean }>();
   const [test, setTest] = useState<ConnectionTest>();
   const save = useSaveUpstream();
-  const probe = useTestConnection();
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const probe = useRef<AbortController | null>(null);
   const settings = useSettings();
   const { live } = useDashboardMode();
   const editing = Boolean(upstream);
 
   useEffect(() => {
-    if (!open) return;
-    setForm(upstream ? fromUpstream(upstream) : blank());
-    setProblem(undefined); setTest(undefined); save.reset(); probe.reset();
-    // Reset only when the dialog opens for a provider.
+    // The modal remains mounted between edits. Release the form on close, not on the next open.
+    setForm(open && upstream ? fromUpstream(upstream) : blank());
+    setProblem(undefined); setTest(undefined); setTesting(false);
+    return () => { probe.current?.abort(); };
   }, [open, upstream?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const set = <K extends keyof Form>(key: K, value: Form[K]) => {
+    probe.current?.abort();
+    setTesting(false);
     setForm(current => {
       const next = { ...current, [key]: value };
+      // Credentials typed for one destination must not travel to another.
+      if (next.platform !== current.platform || next.method !== current.method ||
+        (key === 'baseUrl' && originOrNull(next.baseUrl) !== originOrNull(current.baseUrl))) {
+        next.accessToken = '';
+        next.password = '';
+      }
       // Keep a sign-in choice the new platform offers.
       if (key === 'platform' && !methodOptions[next.platform].some(option => option.id === next.method)) next.method = methodOptions[next.platform][0]!.id;
       return next;
@@ -168,50 +179,61 @@ export function ProviderForm({ open, upstream, onClose, onSaved }: { open: boole
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (saving || testing) return;
     const input = parse();
     if (!input) return;
+    setSaving(true);
     try {
-      const saved = await save.mutateAsync({ id: upstream?.id, input });
+      const saved = await save(input, upstream?.id);
       onSaved(saved, !editing);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'The provider could not be saved.';
       const field = fieldOf(error);
       setProblem(field ? { field, message, inline: true } : { message });
-    }
+    } finally { setSaving(false); }
   };
 
   const runTest = async () => {
+    if (saving || testing) return;
     const input = parse();
     if (!input) return;
+    const controller = new AbortController();
+    probe.current = controller;
     setTest(undefined);
-    try { setTest(await probe.mutateAsync({ id: upstream?.id, input })); }
-    catch (error) {
+    setTesting(true);
+    try {
+      const result = await testConnection(input, upstream?.id, controller.signal);
+      if (!controller.signal.aborted) setTest(result);
+    } catch (error) {
+      if (controller.signal.aborted) return;
       const message = error instanceof Error ? error.message : 'The test could not run.';
       const field = fieldOf(error);
       if (field) setProblem({ field, message, inline: true });
       else setTest({ ok: false, message });
+    } finally {
+      if (probe.current === controller) { probe.current = null; setTesting(false); }
     }
   };
 
   const usdPerCny = settings.data?.usdPerCny ?? 7.1;
   const invalid = (field: string) => problem?.field === field || problem?.field?.startsWith(`${field}.`) ? 'pd-invalid' : '';
-  const keepSecret = editing && upstream?.auth.method === form.method;
   /** A server answer about this field, right under it. */
   const fieldError = (field: string) => problem?.inline && problem.field === field ? <small className="pd-field-error" role="alert">{problem.message}</small> : null;
   // A browser sign-in is kept only for the panel address it was made on.
   // Kept in Chrome or handed to the server: switching between the two means connecting again.
   const savedSession = editing && upstream?.auth.method === 'browser_session' && (upstream.auth.keptIn === 'chrome') === (form.method === 'browser_relay') ? upstream.auth : undefined;
   const sameOrigin = Boolean(upstream) && originOrNull(form.baseUrl) === originOrNull(upstream!.baseUrl);
+  const keepSecret = sameOrigin && upstream?.platform === form.platform && upstream.auth.method === form.method;
   const nothingToTest = inBrowser(form.method) && !(savedSession?.state === 'connected' && sameOrigin);
   const personalToken = isNewApiPersonalToken(form.accessToken);
   const savedPassword = editing && upstream?.auth.method === 'password' && form.platform !== 'sub2api';
   const methods = savedPassword ? [...methodOptions[form.platform], SAVED_PASSWORD] : methodOptions[form.platform];
 
-  return <Modal open={open} wide title={editing ? `Edit ${upstream!.name}` : 'Add a provider'} description="A reseller panel you buy capacity from. Its sign-in is kept on the server and never shown again." onClose={onClose} dismissDisabled={save.isPending}
+  return <Modal open={open} wide title={editing ? `Edit ${upstream!.name}` : 'Add a provider'} description="Check the panel address before signing in. Use a read-only token for monitoring when available." onClose={onClose} dismissDisabled={saving}
     footer={<>
-      <button type="button" className="button button-secondary pd-footer-start" onClick={runTest} disabled={probe.isPending || nothingToTest} title={nothingToTest ? 'There is no sign-in to test yet: save, then press Connect.' : undefined}>{probe.isPending ? <LoaderCircle className="spin" size={15} /> : <PlugZap size={15} />} Test connection</button>
-      <button type="button" className="button button-secondary" onClick={onClose} disabled={save.isPending}>Cancel</button>
-      <button type="submit" form="provider-form" className="button button-primary" disabled={save.isPending}>{save.isPending ? 'Saving…' : editing ? 'Save changes' : inBrowser(form.method) ? (live ? 'Add, then connect' : 'Add') : 'Add and sync'}</button>
+      <button type="button" className="button button-secondary pd-footer-start" onClick={runTest} disabled={saving || testing || nothingToTest} title={nothingToTest ? 'There is no sign-in to test yet: save, then press Connect.' : undefined}>{testing ? <LoaderCircle className="spin" size={15} /> : <PlugZap size={15} />} Test connection</button>
+      <button type="button" className="button button-secondary" onClick={onClose} disabled={saving}>Cancel</button>
+      <button type="submit" form="provider-form" className="button button-primary" disabled={saving || testing}>{saving ? 'Saving…' : editing ? 'Save changes' : inBrowser(form.method) ? (live ? 'Add, then connect' : 'Add') : 'Add and sync'}</button>
     </>}>
     <form id="provider-form" className="pd-form" onSubmit={submit} noValidate>
       <fieldset className="pd-platforms" disabled={editing}>
@@ -264,10 +286,10 @@ export function ProviderForm({ open, upstream, onClose, onSaved }: { open: boole
           {savedSession && sameOrigin && <p className="pd-hint">{savedSession.state === 'connected'
             ? `Connected${browserSignInDetail(savedSession) ? `: ${browserSignInDetail(savedSession)}` : ''}. Saving keeps this sign-in.`
             : `${connectProblem(savedSession).title}: ${connectProblem(savedSession).reason}`}</p>}
-          {savedSession && !sameOrigin && <p className="pd-hint pd-text-warning">The panel address changed, so you will connect again after saving: a sign-in is kept only for the address it was made on.</p>}
+          {savedSession && !sameOrigin && <p className="pd-hint pd-text-warning">The panel address changed. Reconnect after saving.</p>}
           {!live && <p className="pd-hint">{CONNECT_LIVE_ONLY} This demo shows sample data and contacts no panel.</p>}
         </div> : <div className="pd-connect">
-          <p className="pd-hint">For panels with a captcha (Cloudflare Turnstile, Tencent or Aliyun) or a two-step code. Nothing secret is typed here: you sign in on the panel itself.</p>
+          <p className="pd-hint">For CAPTCHA or two-step verification, sign in directly on the provider’s panel.</p>
           <ol className="pd-connect-steps">
             <li><strong>{editing ? 'Save' : 'Add this provider'}, then press Connect.</strong></li>
             <li><strong>Sign in on the panel’s own page in Chrome or Brave,</strong><span>captcha included. It opens in a new tab.</span></li>
@@ -276,13 +298,13 @@ export function ProviderForm({ open, upstream, onClose, onSaved }: { open: boole
           {savedSession && sameOrigin && <p className="pd-hint">{savedSession.state === 'connected'
             ? `Connected${browserSignInDetail(savedSession) ? `: ${browserSignInDetail(savedSession)}` : ''}. Saving keeps this sign-in.`
             : `${connectProblem(savedSession).title}: ${connectProblem(savedSession).reason}`}</p>}
-          {savedSession && !sameOrigin && <p className="pd-hint pd-text-warning">The panel address changed, so you will connect again after saving: a sign-in is kept only for the address it was made on.</p>}
+          {savedSession && !sameOrigin && <p className="pd-hint pd-text-warning">The panel address changed. Reconnect after saving.</p>}
           {!live && <p className="pd-hint">{CONNECT_LIVE_ONLY} This demo shows sample data and contacts no panel.</p>}
         </div>}
       </div>
 
       <div className="pd-form-section">
-        <div className="pd-form-section-head"><strong>Top-ups</strong><span className="pd-muted">What you paid, and the balance it bought. Every price on this panel becomes real USD through these.</span></div>
+        <div className="pd-form-section-head"><strong>Top-ups</strong><span className="pd-muted">Top-ups convert provider balances and listed prices to your cost in USD.</span></div>
         <TopUpsEditor value={form.funding} onChange={funding => set('funding', funding)} platform={form.platform} usdPerCny={usdPerCny} invalid={Boolean(problem?.field?.startsWith('funding'))}
           panelRate={test?.display?.unit === 'CNY' ? test.display.unitsPerRawUnit : undefined} />
       </div>

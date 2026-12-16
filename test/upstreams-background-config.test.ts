@@ -1,5 +1,6 @@
 import pino from 'pino';
 import { afterEach, describe, expect, it } from 'vitest';
+import { PROVIDER_RELAY_PAIRING_HEADERS } from '../packages/portal-contract/src/upstreams';
 import { logger } from '../apps/bff/src/logger';
 import { checkUpstreamsSettings, readUpstreamsSettings } from '../apps/bff/src/upstreams/config';
 import { createUpstreams } from '../apps/bff/src/upstreams/index';
@@ -138,6 +139,29 @@ describe('log redaction', () => {
     logger.level = 'debug';
     return lines;
   };
+
+  it('redacts Connect and relay credentials while keeping request diagnostics', () => {
+    const lines = capture();
+    const provider = 'sample-panel-id', secret = 'test-only-pairing-marker';
+    const headers = {
+      [PROVIDER_RELAY_PAIRING_HEADERS.provider]: provider,
+      [PROVIDER_RELAY_PAIRING_HEADERS.secret]: secret,
+      accept: 'application/json',
+    };
+    logger.warn({
+      headers, req: { headers: { ...headers } }, request: { headers: { ...headers } },
+      secret, ticket: { secret }, pairings: [{ secret }], body: { pairings: [{ secret }] },
+    }, 'relay check');
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).not.toContain(secret);
+    expect(lines[0]).not.toContain(provider);
+    const entry = JSON.parse(lines[0]!);
+    for (const logged of [entry.headers, entry.req.headers, entry.request.headers]) {
+      expect(logged.accept).toBe('application/json');
+      expect(logged[PROVIDER_RELAY_PAIRING_HEADERS.secret]).toBe('[REDACTED]');
+    }
+    expect(headers[PROVIDER_RELAY_PAIRING_HEADERS.secret]).toBe(secret);
+  });
 
   it('hides the admin key, the sealing keys and an x-api-key header, at the top and one level down', () => {
     const lines = capture();

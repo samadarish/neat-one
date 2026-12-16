@@ -899,7 +899,10 @@ export class UpstreamService implements UpstreamContext {
       if (offered.has(pairKey(price))) return;
       offered.add(pairKey(price));
       const measure = measureOf(price);
-      candidates.push({ group: price.group, model: price.model, reason, requests, estimateUsd: Number(estimate(price, requests).toPrecision(3)), ...skipOf(price), ...(cacheable(price) ? { cacheable: true as const } : {}), ...(measure ? { measure } : {}) });
+      candidates.push({ group: price.group, model: price.model, reason, requests, estimateUsd: Number(estimate(price, requests).toPrecision(3)), ...skipOf(price), ...(cacheable(price) ? {
+        cacheable: true as const,
+        cacheEstimateUsd: cachePairOf(testPrice(price)).reduce((sum, shape) => sum + shape.estimateUsd, 0),
+      } : {}), ...(measure ? { measure } : {}) });
     };
     for (const price of data.prices.filter(item => item.source === 'missing' || (item.charged && !item.real))) {
       offer(price, 'missing', autoTestRequests(price, record.platform, factors));

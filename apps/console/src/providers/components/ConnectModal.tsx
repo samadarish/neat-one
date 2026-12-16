@@ -159,8 +159,8 @@ export function ConnectModal({ upstream, onClose, onConnected, pollMs = 2_000 }:
 
   return <Modal open={Boolean(upstream)} title={`Connect ${upstream?.name ?? ''}`}
     description={chrome
-      ? 'Sign in to the panel yourself in Chrome, captcha included. The sign-in stays in Chrome: the kineticRouter Connect extension reads the panel from there for this server, while Chrome is open. No password or token reaches kineticRouter.'
-      : 'Sign in to the panel yourself, captcha included, and hand that sign-in to this server with the kineticRouter Connect extension. Your password never reaches kineticRouter, and the server keeps the sign-in alive from then on.'}
+      ? 'Your panel sign-in stays in Chrome. Keep Chrome open so the Connect extension can read the panel.'
+      : 'Sign in on the provider’s website. The Connect extension sends the session to kineticRouter. The server encrypts and renews it. Your password stays with the provider.'}
     onClose={close} footer={footer}>
     <div className="pd-form pd-connect">
       {phase.step === 'demo' && <p className="pd-hint pd-writes-off" role="note"><Lock size={13} aria-hidden="true" /> {CONNECT_LIVE_ONLY} This demo shows sample data and contacts no panel.</p>}
@@ -212,10 +212,10 @@ export function ConnectModal({ upstream, onClose, onConnected, pollMs = 2_000 }:
 function Steps({ opened, panelOrigin, chrome = false }: { opened: boolean; panelOrigin: string; chrome?: boolean }) {
   return <ol className="pd-connect-steps">
     <li className={opened ? 'done' : 'current'}><strong>Open the sign-in page</strong><span>{opened ? 'It opened in a new tab.' : `${panelOrigin}/login opens in a new tab.`}</span></li>
-    <li className={opened ? 'current' : ''}><strong>Sign in on the tab that opened and solve the captcha.</strong>{chrome && <span>Close other tabs of this panel first.</span>}</li>
+    <li className={opened ? 'current' : ''}><strong>Use the new tab to sign in. Complete any verification the panel requests.</strong>{chrome && <span>Close other tabs of this panel first.</span>}</li>
     {chrome
-      ? <li className={opened ? 'current' : ''}><strong>Then click the kineticRouter button in the toolbar, press Send, and choose Allow when Chrome asks.</strong><span>The tab closes by itself once Chrome is paired with this server.</span></li>
-      : <li className={opened ? 'current' : ''}><strong>Then click the kineticRouter button in the toolbar and press Send.</strong><span>The tab closes by itself once the sign-in is handed over.</span></li>}
+      ? <li className={opened ? 'current' : ''}><strong>Then click the kineticRouter button in the toolbar, press Send, and choose Allow when Chrome asks.</strong><span>The tab closes when pairing succeeds.</span></li>
+      : <li className={opened ? 'current' : ''}><strong>Then click the kineticRouter button in the toolbar and press Send.</strong><span>The tab closes when the transfer succeeds.</span></li>}
   </ol>;
 }
 

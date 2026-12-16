@@ -1,6 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Check, Copy, ExternalLink, Info, Lock } from 'lucide-react';
+import { Check, Copy, ExternalLink, Info, Lock, Search, X } from 'lucide-react';
 import { UpstreamIconById } from './UpstreamIcon';
 import { reportNotes } from '../lib/upstreams';
 import { dateTime, relative } from '../lib/format';
@@ -34,11 +34,10 @@ export function Fact({ label, value, helper, action, title, wide = false }: { la
   </div>;
 }
 
-/** Filters and view options above a table, inside its card. `end` items sit on the right. */
-/** An address as a link that opens in a new tab: http and https only (anything else is shown as text). */
+/** An address as a link that opens in a new tab: HTTP(S) only, without embedded credentials. */
 export function openHref(url: string | null | undefined): string | null {
   if (!url) return null;
-  try { const parsed = new URL(url); return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : null; } catch { return null; }
+  try { const parsed = new URL(url); return !parsed.username && !parsed.password && (parsed.protocol === 'https:' || parsed.protocol === 'http:') ? parsed.href : null; } catch { return null; }
 }
 
 /**
@@ -49,7 +48,7 @@ export function openHref(url: string | null | undefined): string | null {
  */
 export function OpenLink({ url, children }: { url: string | null | undefined; children?: ReactNode }) {
   const href = openHref(url);
-  if (!href) return <>{children ?? url}</>;
+  if (!href) return <>{url ? 'Invalid address' : children}</>;
   return <a className="pd-open-link" href={href} target="_blank" rel="noopener noreferrer" title={`Open ${href} in a new tab`} onClick={event => event.stopPropagation()}>
     {children ?? url}<ExternalLink size={12} aria-hidden="true" />
   </a>;
@@ -61,18 +60,56 @@ export function OpenLink({ url, children }: { url: string | null | undefined; ch
  * moment. The click stays out of the row it sits in.
  */
 export function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
+  const [result, setResult] = useState<'copied' | 'manual'>();
+  const manual = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(false), 1500);
+    if (result === 'manual') manual.current?.select();
+    if (result !== 'copied') return;
+    const timer = window.setTimeout(() => setResult(undefined), 1500);
     return () => window.clearTimeout(timer);
-  }, [copied]);
-  return <button type="button" className={`pd-copy${copied ? ' copied' : ''}`} aria-label={copied ? 'Copied' : `Copy ${text}`} title={copied ? 'Copied' : `Copy ${text}`}
-    onClick={event => { event.stopPropagation(); void navigator.clipboard?.writeText(text).then(() => setCopied(true), () => undefined); }}>
-    {copied ? <Check size={12} /> : <Copy size={12} />}
+  }, [result]);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setResult('copied');
+    } catch {
+      setResult('manual');
+    }
+  };
+  if (result === 'manual') return <input ref={manual} className="pd-copy-manual" readOnly value={text} aria-label="Copy manually" title="Press Ctrl+C or ⌘C to copy"
+    onFocus={event => event.target.select()} onClick={event => event.stopPropagation()} onBlur={() => setResult(undefined)}
+    onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setResult(undefined); } }} />;
+  const label = result ? 'Copied' : `Copy ${text}`;
+  return <button type="button" className={`pd-copy${result ? ' copied' : ''}`} aria-label={label} title={label}
+    onClick={event => { event.stopPropagation(); void copy(); }}>
+    {result ? <Check size={12} /> : <Copy size={12} />}
+    {result && <span className="sr-only" role="status">Copied {text}</span>}
   </button>;
 }
 
+/** Escape clears the query before it can dismiss a dialog. Keep the surrounding filters intact. */
+export function SearchField({ value, onChange, label, placeholder = label, count, dialog = false, className = '' }: {
+  value: string; onChange(value: string): void; label: string; placeholder?: string; count?: number; dialog?: boolean; className?: string;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const clear = () => { onChange(''); input.current?.focus(); };
+  return <div className={`search-field pd-search ${className}`}>
+    <Search size={15} aria-hidden="true" />
+    <input ref={input} value={value} onChange={event => onChange(event.target.value)} placeholder={placeholder} aria-label={label}
+      autoComplete="off" spellCheck={false} aria-keyshortcuts={dialog ? undefined : '/'} title={dialog ? undefined : 'Press / to search'}
+      onKeyDown={event => {
+        if (event.key !== 'Escape' || !value || event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        clear();
+      }} />
+    {count !== undefined && <span role="status" aria-atomic="true" className="pd-search-count">{value.trim() && <>{count.toLocaleString('en-US')}<span className="sr-only"> {count === 1 ? 'match' : 'matches'}</span></>}</span>}
+    {value ? <button className="pd-search-clear" type="button" onClick={clear} aria-label="Clear search" title="Clear search (Esc)"><X size={14} /></button>
+      : !dialog && <kbd className="pd-kbd" aria-hidden="true">/</kbd>}
+  </div>;
+}
+
+/** Filters and view options above a table, inside its card. `end` items sit on the right. */
 export function Toolbar({ children, end }: { children: ReactNode; end?: ReactNode }) {
   return <div className="pd-toolbar"><div className="pd-toolbar-main">{children}</div>{end && <div className="pd-toolbar-end">{end}</div>}</div>;
 }
@@ -113,7 +150,14 @@ export function SourceLine({ children }: { children: ReactNode }) {
 
 /** “read 3 min ago”, the exact time on hover: when the data from your Sub2API behind a page was read. */
 export function ReadAt({ at }: { at: string }) {
-  return <span className="pd-read-at" title={dateTime(at)}>read {relative(at)}</span>;
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    const timer = window.setInterval(tick, 30_000);
+    document.addEventListener('visibilitychange', tick);
+    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', tick); };
+  }, []);
+  return <time className="pd-read-at" dateTime={at} title={dateTime(at)}>read {relative(at, now)}</time>;
 }
 
 /** Titles for the note kinds the server sends (contract OwnReadNote); any other kind shows its text only. */

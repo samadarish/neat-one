@@ -80,7 +80,7 @@ describe('the live pill says what runs by itself', () => {
     expect(pill?.querySelector('.sr-only')?.textContent).toBe(`Live · real data. ${WRITES_OFF} ${sentence}`);
     expect(pill?.title).toBe(`Live · real data. ${WRITES_OFF} ${sentence}`);
     // On screen, a few words.
-    expect(pill?.querySelector('[aria-hidden="true"]')?.textContent).toBe(`Live · real data · read only · ${sentence === BACKGROUND_ON ? 'runs by itself' : sentence === BACKGROUND_NO_KEY ? 'syncs every 30 minutes' : 'syncs when you press Sync'}`);
+    expect(pill?.querySelector('[aria-hidden="true"]')?.textContent).toBe(`Live · Read only · ${sentence === BACKGROUND_ON ? 'Providers 30 min · Traffic 1 min' : sentence === BACKGROUND_NO_KEY ? 'Sync every 30 min' : 'Manual sync'}`);
   });
 
   it('a server without the Stage 4 field says background work is off, and demo mode is unchanged', async () => {
@@ -239,8 +239,8 @@ describe('how often the providers’ error logs are read', () => {
     logs: [{ upstreamId: id, upstreamName: 'Alpha Relay', state: 'read', note: '', count: 0 }], unattributed: 0,
   };
   it.each([
-    [live({ background: true }), 'The providers’ own error logs are read with each sync, every 30 minutes.'],
-    [live(), 'The providers’ own error logs are read with each sync.'],
+    [live({ background: true }), 'Provider logs update on sync, every 30 minutes.'],
+    [live(), 'Provider logs update on sync.'],
   ])('%#', async (meta, sentence) => {
     vi.mocked(portalApi).mockReset().mockImplementation(api({ '/admin/upstreams/meta': meta, '/admin/upstreams/errors?window=24h': report }));
     await show(<ErrorsSection upstreamId={id} />);
