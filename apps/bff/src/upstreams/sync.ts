@@ -1,5 +1,5 @@
 import type { UsageLog } from '@kineticrouter/portal-contract/upstreams';
-import { labelLogs, originOf, type NormalizedSync } from '@kineticrouter/upstream-client';
+import { labelLogs, originOf, providerErrorText, type NormalizedSync } from '@kineticrouter/upstream-client';
 import { NOT_CONNECTED } from './browser-session.js';
 import { adapters } from './connection.js';
 import { usdPerRawOf, type UpstreamContext } from './context.js';
@@ -184,7 +184,7 @@ export async function runSync(context: UpstreamContext, transport: UpstreamTrans
     await settleTests(context, id, now);
   } catch (error) {
     if (error instanceof UpstreamsError && error.code === 'UPSTREAM_NOT_FOUND') throw error;
-    const message = error instanceof Error ? error.message : 'The sync failed.';
+    const message = error instanceof Error ? providerErrorText(error.message) : 'The sync failed.';
     const refused = error instanceof TransportError && error.code === 'AUTH_REJECTED';
     await context.edit(id, async current => {
       const snapshot = await context.store.readSnapshot(id);

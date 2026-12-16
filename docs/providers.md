@@ -497,9 +497,27 @@ The extension checks the sign-in from Chrome (`GET /api/v1/auth/me`) and sends t
 - **Access.** The dashboard requires an active administrator. The extension has three separate endpoints for Connect capture, relay polling and relay results. These use tickets or pairings instead of a portal session.
 - **English only.** The 11-language translation check skips `apps/console/src/providers/` and `apps/bff/src/upstreams/`. Keep the dashboard's text inside those two folders; text anywhere else needs an entry in all 11 `console.json` catalogs.
 
+## Dashboard performance
+
+The Overview and Providers pages request compact reports. Full histories, error examples and provider details remain on their own tabs. Overview receives price movements with the comparison. During a rolling upgrade it can still read individual providers from an older BFF.
+
+On 16 December 2026 a local PostgreSQL comparison alternated the previous BFF (`f38f427`) and the updated code against the same 300 simulated providers. These are medians of four fresh service instances and eight repeat reads per version. The benchmark times ten concurrent service reads and JSON serialization after the own-platform fixture has loaded. It excludes browser rendering, HTTP, authentication, compression and live panel traffic.
+
+| Measurement | Previous | Updated |
+| --- | ---: | ---: |
+| First set of reads | 973 ms | 644 ms |
+| Repeat set of reads | 116 ms | 39 ms |
+| Database pool checkouts on first set | 1,499 | 180 |
+| Database pool checkouts on repeat | 56 | 7 |
+| Combined JSON size | 4.12 MB | 1.68 MB |
+
+The previous console also needed 60 provider detail reads for this fixture, measured separately at 180 more database checkouts. The new comparison includes those alerts. Timing varies with server load and data volume.
+
+Run `npx vitest run test/upstreams-scale.test.ts` for the memory fixture. To measure pool checkouts, set `UPSTREAMS_SCALE_POSTGRES=1` and point `TEST_UPSTREAMS_DATABASE_URL` at a disposable PostgreSQL instance. The test creates and drops a unique schema. Set `UPSTREAMS_SCALE_REPORT` to a file path to keep the measurements.
+
 ## BFF security review
 
-Reviewed on 15 December 2026 against the local console, BFF, shared contract and Connect extension. The logging checks on 16 December used Caddy 2.11.4 in isolated containers. The tests use simulated panels. Production proxy settings, database permissions, host isolation and third-party panels require separate verification.
+Reviewed on 15 and 16 December 2026 against the local console, BFF, shared contract and Connect extension. The logging checks on 16 December used Caddy 2.11.4 in isolated containers. The tests use simulated panels. Production proxy settings, database permissions, host isolation and third-party panels require separate verification.
 
 ### What changed
 
@@ -508,7 +526,9 @@ Reviewed on 15 December 2026 against the local console, BFF, shared contract and
 | Admin access | Provider reads share an in-flight profile check for the same session. The next read rechecks the active role, even within the usual 30-second cache window. Each write verifies independently. | `upstreams-bff` |
 | Connect and relay | Only capture, poll and result POSTs and their preflights can bypass portal session checks in this feature. POSTs need the configured extension Origin and JSON. A one-use ticket or a current pairing remains required for access. | `upstreams-bff`, `upstreams-connect-routes`, `upstreams-relay` |
 | Request handling | Extension routes count received UTF-8 bytes, check declared lengths and time out the body read after 20 seconds. A relay result needs a length and a valid pairing before reading and again before delivery. Malformed address tests stop before a test can run. | `upstreams-connect-routes`, `upstreams-relay`, `upstreams-bff` |
-| Relay lifetime | A waiting poll rechecks pairings before taking queued work. A cancelled poll leaves the jobs queued. | `upstreams-relay` |
+| Relay lifetime | A single database read checks each batch of pairings. Waiting polls recheck before taking work. Replacing or removing a pairing retires its pending jobs and rejects late replies. A request already sent may still finish on the panel. | `upstreams-relay`, `upstreams-store` |
+| Relay load | Each provider can have two waiting polls. The BFF reserves up to two maximum-size encoded replies across simultaneous uploads, charging at least 32 KiB each. Excess replies get HTTP 429. A disconnect releases the reservation. | `upstreams-relay` |
+| Error details | New panel and monitoring errors omit oversized text and fields with recognizable credential patterns. Health and Errors apply the same checks to older records on read. Existing rows remain in storage. | `upstreams-health-errors` |
 | Relay logs | Caddy removes both pairing headers from access records and proxy error logs. The BFF redacts pairing headers and structured secrets. The local proxy tests cover successful forwarding and an unavailable BFF. | `upstreams-caddy`, `upstreams-background-config` |
 | Credentials | Sign-in tests and saves refuse redirects and keep inputs out of the console mutation cache. Changing the panel origin or sign-in method clears pasted credentials. Public icon redirects allow only the Accept header from the caller. | `Connect.test.tsx`, `upstreams-safe-fetch` |
 | Live configuration | Startup rejects separator-only write lists and identical current and previous encryption keys. An unset or blank list still imposes no restriction in its category. | `upstreams-foundation` |

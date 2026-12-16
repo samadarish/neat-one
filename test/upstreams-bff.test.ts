@@ -164,6 +164,30 @@ describe('provider dashboard routes', () => {
     expect((await f.app.request(`${base}/summary`)).status).toBe(401);
   });
 
+  it('keeps the compact Overview reports admin-only and leaves details on the full endpoints', async () => {
+    const f = await fixture(), denied = await fixture({ role: 'user' });
+    const comparison = `${base}/compare?view=overview`;
+    expect((await denied.request(comparison)).status).toBe(403);
+    const prices = await f.request(comparison);
+    expect(prices.status).toBe(200);
+    expect(prices.headers.get('cache-control')).toContain('no-store');
+    expect(Object.keys((await prices.json()).data).sort()).toEqual(['charged', 'marketplaces', 'moves', 'unmatched', 'unmatchedTotal']);
+    for (const name of ['health', 'errors', 'verdicts']) {
+      const path = `${base}/${name}`;
+      const compact = path + '?view=overview';
+      expect((await denied.request(compact)).status).toBe(403);
+      const response = await f.request(compact);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toContain('no-store');
+      const slim = JSON.stringify((await response.json()).data);
+      const full = JSON.stringify((await (await f.request(path)).json()).data);
+      const field = name === 'health' ? 'uptime' : name === 'errors' ? 'recent' : 'cautions';
+      expect(full).toContain(`"${field}"`);
+      expect(slim).not.toContain(`"${field}"`);
+      expect(slim.length).toBeLessThan(full.length);
+    }
+  });
+
   it('serves the sample providers, and only ever asks the account service who is signed in', async () => {
     const f = await fixture();
     const response = await f.request(base);

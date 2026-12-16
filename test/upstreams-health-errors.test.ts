@@ -6,7 +6,7 @@ import { OwnService } from '../apps/bff/src/upstreams/own';
 import { FixtureTransport } from '../apps/bff/src/upstreams/transport';
 import { FixtureRouteProber } from '../apps/bff/src/upstreams/fixtures/routes';
 import { FixtureIconFetcher } from '../apps/bff/src/upstreams/fixtures/sites';
-import { errorKind, healthReport, classifyError, errorReport, messageSignature, newApiErrors, sub2apiErrors, type OwnError, type OwnUsage, runways } from '@kineticrouter/upstream-client';
+import { errorKind, healthReport, classifyError, errorReport, messageSignature, newApiErrors, sub2apiErrors, ownFailures, type OwnError, type OwnUsage, runways } from '@kineticrouter/upstream-client';
 import { changesWorld } from './fixtures/upstreams-changes';
 
 /** A fresh demo: the sample providers and your sample Sub2API, with no delays. */
@@ -36,6 +36,13 @@ describe('provider health', () => {
     price: () => ({ input: 3, output: 15, cacheRead: 0.3 }),
   });
   const rowOf = (report: ReturnType<typeof run>, upstreamId: string) => report.rows.find(row => row.upstreamId === upstreamId)!;
+
+  it('filters older error messages before showing the most recent failure in Health', () => {
+    const error = fail('a', minutes(3), 500, 'Authorization: Bearer example-only');
+    const report = run([], [error], [account('a', 'p', 'g')]);
+    expect(rowOf(report, 'p').lastError?.message).toBe('Credential details removed.');
+    expect(JSON.stringify(report)).not.toContain('example-only');
+  });
 
   it('sorts failures into kinds, and never blames a provider for a customer’s bad request', () => {
     expect(errorKind(429)).toBe('rate_limit');
@@ -151,6 +158,29 @@ describe('provider errors', () => {
     expect(classifyError(500, '', 'OpenAI returned 500', 'own')).toBe('vendor_error');
     expect(classifyError(400, 'invalid_request', 'prompt is too long', 'own')).toBe('customer');
     expect(messageSignature('No channel (request id: 2025113018230145) after 3.5s')).toBe(messageSignature('No channel (request id: 2025113018230999) after 12s'));
+  });
+
+  it('omits credentials echoed by panels and ops before storing or grouping errors', () => {
+    const redacted = 'Credential details removed.';
+    const created_at = minutes(5);
+    const panel = sub2apiErrors({ data: { items: [{
+      id: 3, created_at, message: 'Unauthorized: Bearer example-only', error_body: '{"accessToken":"test-only"}',
+    }] } }, 'harbor');
+    expect(panel[0]).toMatchObject({ message: redacted, body: redacted });
+    const other = newApiErrors({ data: { items: [{ created_at: now / 1000, type: 5, content: 'Invalid key sk-fakeQWERTY12345' }] } }, 'lumen');
+    expect(other[0]?.message).toBe(redacted);
+    const messages = ['https://panel.example/?api_key=example-only', 'Cookie: session=example-only', 'Password: example-only', 'Token expired', 'x'.repeat(50_000)];
+    const ops = ownFailures({ requestErrors: { items: messages.map(message => ({ created_at, message })) } });
+    expect(ops.requestErrors.map(item => item.message)).toEqual([redacted, redacted, redacted, 'Token expired', 'Long provider error omitted.']);
+
+    const legacy = { ...panel[0]!, status: 401, message: 'X-Api-Key: legacy-value', body: '{"refresh_token":"legacy-secret"}' };
+    const report = errorReport({
+      window: '24h', now, accounts: [], own: [],
+      panels: [{ upstreamId: 'harbor', upstreamName: 'Harbor', state: 'read', note: '', errors: [legacy] }],
+    });
+    expect(report.issues[0]).toMatchObject({ kind: 'key', message: redacted, recent: [{ message: redacted, body: redacted }] });
+    expect(JSON.stringify(report)).not.toContain('legacy');
+    expect(legacy.message).toContain('legacy-value');
   });
 
   it('reads the panels’ own error logs', () => {

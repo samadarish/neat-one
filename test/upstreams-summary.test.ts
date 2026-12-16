@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildAttention, priceSuspects } from '../apps/console/src/providers/lib/attention';
-import { upstreamsSummary } from '../apps/bff/src/upstreams/summary';
+import { buildAttention, overviewDetails, priceSuspects } from '../apps/console/src/providers/lib/attention';
+import { overviewErrors, overviewHealth, overviewVerdicts, upstreamsSummary } from '../apps/bff/src/upstreams/summary';
 import { changesWorld, type ChangesWorld } from './fixtures/upstreams-changes';
 
 /** Each test builds the whole demo world and works every report out; on a busy machine that passes the default 5 s limit, which then fails a test that is only slow. An explicit limit, not a weaker check: what each test asserts is unchanged. */
@@ -19,8 +19,12 @@ async function consoleUrgent(world: ChangesWorld, live: boolean): Promise<string
     service.list(), own.margins(), own.platform(), own.compare(), own.changes(), own.health('24h'), own.errors('24h'), own.runway(), own.verdicts(), changes.log(),
   ]);
   const details = await Promise.all(priceSuspects(priceChanges, report).map(id => service.detail(id)));
-  return buildAttention({ upstreams, margins, platform, report, changes: priceChanges, details, health, errors, runway, verdicts, changeLog, live })
-    .filter(item => item.tone === 'danger').map(item => item.key).sort();
+  const full = { upstreams, margins, platform, report, changes: priceChanges, details, health, errors, runway, verdicts, changeLog, live, now: Date.now() };
+  const comparison = await own.overviewCompare();
+  const compact = { ...full, report: comparison, details: overviewDetails(priceChanges, comparison), health: overviewHealth(health), errors: overviewErrors(errors), verdicts: overviewVerdicts(verdicts) };
+  const items = buildAttention(compact);
+  expect(items).toEqual(buildAttention(full));
+  return items.filter(item => item.tone === 'danger').map(item => item.key).sort();
 }
 
 async function serverUrgent(world: ChangesWorld, live: boolean): Promise<string[]> {
@@ -78,6 +82,7 @@ describe('reports kept per picture', () => {
     const panels = vi.spyOn(service, 'errorPanels');
     const providers = vi.spyOn(service, 'providers');
     const [margins, health, errors, runway, verdicts, compare, changes] = await Promise.all([own.margins(), own.health('24h'), own.errors('24h'), own.runway(), own.verdicts(), own.compare(), own.changes()]);
+    expect(providers).toHaveBeenCalledTimes(1);
     // Errors feed runway and verdicts: the providers' error logs are gathered once.
     expect(panels).toHaveBeenCalledTimes(1);
     expect(await own.margins()).toBe(margins);
@@ -114,6 +119,16 @@ describe('reports kept per picture', () => {
     expect(afterChoice).not.toBe(afterSync);
     await own.refresh(world.now(), true);
     expect(await own.margins()).not.toBe(afterChoice);
+  });
+
+  it('releases a failed shared read so the next report retries', async () => {
+    const { own, store } = await changesWorld();
+    const choices = vi.spyOn(store, 'readChoices').mockRejectedValueOnce(new Error('interrupted read'));
+    const results = await Promise.allSettled([own.health('24h'), own.margins()]);
+    expect(results.map(item => item.status)).toEqual(['rejected', 'rejected']);
+    expect(choices).toHaveBeenCalledTimes(1);
+    expect((await own.health('24h')).window).toBe('24h');
+    expect(choices).toHaveBeenCalledTimes(2);
   });
 
   it('works reports out again for a new time after a few seconds, from the same picture', async () => {

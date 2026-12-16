@@ -136,7 +136,54 @@ describe('relay routes allowed', () => {
 
 describe('BrowserRelay', () => {
   const pairing = { providerId: 'bound-a1b2c3', secret: SECRET };
-  const relayFor = (limits = { pickupMs: 60, pollWaitMs: 20 }) => new BrowserRelay(async id => id === pairing.providerId ? { secretHash: sha256Hex(SECRET) } : null, undefined, limits);
+  const relayFor = (limits = { pickupMs: 60, pollWaitMs: 20 }) => new BrowserRelay(async ids => new Map(ids.filter(id => id === pairing.providerId).map(id => [id, sha256Hex(SECRET)])), undefined, limits);
+
+  it('checks a batch once, skips disconnected polls and rejects conflicting duplicates', async () => {
+    const verify = vi.fn(async (ids: readonly string[]) => new Map(ids.map(id => [id, sha256Hex(SECRET)] as const)));
+    const relay = new BrowserRelay(verify, undefined, { pollWaitMs: 1 });
+    const pairs = Array.from({ length: 50 }, (_, i) => ({ ...pairing, providerId: 'provider-' + i }));
+    await relay.poll({ pairings: pairs }, AbortSignal.abort());
+    expect(verify).not.toHaveBeenCalled();
+    expect(await relay.poll({ pairings: pairs })).toEqual({ jobs: [], forget: [] });
+    expect(verify).toHaveBeenCalledExactlyOnceWith(pairs.map(pair => pair.providerId));
+    const conflict = { ...pairing, secret: BrowserRelay.newSecret().secret };
+    expect(await relay.poll({ pairings: [pairing, conflict, pairing] })).toEqual({ jobs: [], forget: [pairing.providerId] });
+    expect(verify).toHaveBeenCalledTimes(1);
+    expect(relay.online(pairing.providerId)).toBe(false);
+  });
+
+  it('bounds overlapping long polls and releases both when the provider disconnects', async () => {
+    const relay = relayFor({ pickupMs: 2_000, pollWaitMs: 2_000 });
+    const poll = () => relay.poll({ pairings: [pairing] });
+    const waiting = [poll(), poll()];
+    await expect(poll()).rejects.toMatchObject({ status: 429 });
+    relay.drop(pairing.providerId);
+    for (const request of waiting) expect(await request).toEqual({ jobs: [], forget: [] });
+    expect(relay.status(pairing.providerId)).toEqual({ online: false, lastSeenAt: null });
+  });
+
+  it('does not use a pairing read that overlapped a credential replacement', async () => {
+    const relay = relayFor();
+    const pending = relay.poll({ pairings: [pairing] });
+    relay.drop(pairing.providerId);
+    expect(await pending).toEqual({ jobs: [], forget: [] });
+    expect(relay.online(pairing.providerId)).toBe(false);
+  });
+
+  it('retires both pending and collected jobs on replacement and ignores late replies', async () => {
+    const relay = relayFor({ pickupMs: 2_000, pollWaitMs: 2_000 });
+    const id = pairing.providerId;
+    const send = () => failureOf(relay.send(id, { method: 'GET', path: '/api/v1/user/profile', headers: {}, body: null }));
+    relay.touch(id);
+    const collected = send();
+    const { jobs } = await relay.poll({ pairings: [pairing] });
+    const pending = send();
+    relay.drop(id);
+    expect(await pending).toMatchObject({ notConnected: true });
+    expect(await collected).toMatchObject({ notConnected: false });
+    expect(relay.result(id, { jobId: jobs[0]!.jobId, outcome: { kind: 'reply', status: 200, contentType: 'application/json', body: '{}' } })).toEqual({ accepted: false });
+    expect(relay.status(id)).toEqual({ online: false, lastSeenAt: null });
+  });
 
   it('fails at once, as never sent, while Chrome has not checked in', async () => {
     const relay = relayFor();
@@ -168,7 +215,7 @@ describe('BrowserRelay', () => {
 
   it('rechecks a pairing before giving a waiting poll a job, and leaves the job for the current pairing', async () => {
     let active = true;
-    const relay = new BrowserRelay(async () => active ? { secretHash: sha256Hex(SECRET) } : null);
+    const relay = new BrowserRelay(async () => new Map(active ? [[pairing.providerId, sha256Hex(SECRET)]] : []));
     const waiting = relay.poll({ pairings: [pairing] });
     await vi.waitFor(() => expect(relay.online(pairing.providerId)).toBe(true));
     active = false;
@@ -295,6 +342,19 @@ describe('a sign-in kept in Chrome', () => {
     expect(env.serverCalls).toEqual([]);
   });
 
+  it('keeps a delayed request or refusal from an old read away from the next Chrome pairing', async () => {
+    const env = live();
+    const id = await added(env);
+    await paired(env, id);
+    const prior = env.service.relay.panel(env.service, (await env.store.getProvider(id))!);
+    const next = await paired(env, id, 'second@example.test');
+    await expect(prior.fetch(`${PANEL}/api/v1/user/profile`)).rejects.toMatchObject({ notConnected: true, message: expect.stringContaining('pairing changed') });
+    await prior.end('SESSION_BINDING_MISMATCH');
+    expect(await env.service.relay.knows(next)).toBe(true);
+    expect(env.service.relay.online(id)).toBe(true);
+    expect((await env.store.getProvider(id))!.auth).toMatchObject({ state: 'connected', account: 'second@example.test' });
+  });
+
   it('ends the sign-in when the panel refuses it in Chrome: Connect again, and Chrome forgets the pairing', async () => {
     const env = live();
     const id = await added(env);
@@ -338,6 +398,10 @@ describe('a sign-in kept in Chrome', () => {
     await env.service.update(id, chromeInput({ notes: 'still in Chrome' }));
     expect((await env.store.getProvider(id))!.auth).toMatchObject({ state: 'connected', keptIn: 'chrome' });
     expect(await env.store.readCredentials(id)).toBeDefined();
+    expect(env.service.relay.online(id)).toBe(true);
+    await env.service.update(id, chromeInput({ auth: { method: 'browser_session' } }));
+    expect(env.service.relay.status(id)).toEqual({ online: false, lastSeenAt: null });
+    expect(await env.store.readCredentials(id)).toBeUndefined();
   });
 });
 
@@ -438,5 +502,30 @@ describe('relay routes', () => {
     const unknownJob = await f.extension('upstreams-relay/result', body, { ...pairingHeaders, 'content-length': String(body.length) });
     expect(unknownJob.status).toBe(200);
     expect(await dataOf(unknownJob)).toEqual({ accepted: false });
+
+    // Hold two large declared bodies without allocating them. A disconnect releases
+    // the reader and its reservation immediately, including on incomplete JSON.
+    const controllers = [new AbortController(), new AbortController()];
+    const pulled = vi.fn(), cancelled = vi.fn();
+    const pending = controllers.map(controller => {
+      const stream = new ReadableStream<Uint8Array>({
+        pull() { pulled(); },
+        cancel() { cancelled(); },
+      }, { highWaterMark: 0 });
+      return f.app.request(new Request('http://localhost/portal/v1/upstreams-relay/result', {
+        method: 'POST', body: stream, duplex: 'half', signal: controller.signal,
+        headers: { ...pairingHeaders, origin: EXTENSION, 'content-type': 'application/json', 'content-length': String(16 * 1024 * 1024) },
+      } as RequestInit));
+    });
+    const headers = { ...pairingHeaders, 'content-length': String(1024 * 1024) };
+    try {
+      await vi.waitFor(() => expect(pulled).toHaveBeenCalledTimes(2));
+      expect((await f.extension('upstreams-relay/result', body, headers)).status).toBe(429);
+    } finally {
+      controllers.forEach(controller => controller.abort());
+      await Promise.all(pending);
+    }
+    expect(cancelled).toHaveBeenCalledTimes(2);
+    expect((await f.extension('upstreams-relay/result', body, headers)).status).toBe(400);
   });
 });

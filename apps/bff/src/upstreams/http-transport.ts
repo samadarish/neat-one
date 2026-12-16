@@ -1,6 +1,6 @@
 import type { Platform } from '@kineticrouter/portal-contract/upstreams';
 import { Sub2ApiClient, Sub2ApiError, type LoginResult, type TokenBundle } from '@kineticrouter/sub2api-client';
-import { finite, list, newApiErrorKey, newApiRowKey, record, text, type PlatformAdapter } from '@kineticrouter/upstream-client';
+import { finite, list, newApiErrorKey, newApiRowKey, providerErrorText, record, text, type PlatformAdapter } from '@kineticrouter/upstream-client';
 import { endCode } from './browser-session.js';
 import { cloudflareMessage, cloudflareReply, fromCloudflare } from './cloudflare.js';
 import { KeyedLock } from './context.js';
@@ -176,7 +176,7 @@ function fromSub2Api(error: unknown, failure: unknown, browser = false): PanelEr
 
 /** A third-party message, shortened and on one line, to quote in the dashboard's own sentence. */
 function quoted(message: string): string {
-  const line = message.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const line = providerErrorText(message).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
   return `“${line.length > 160 ? `${line.slice(0, 159)}…` : line}”`;
 }
 

@@ -2167,6 +2167,27 @@ export type ProviderVerdict = {
   cautions: string[];
 };
 
+/** Compact dashboard reads. The detailed reports remain available on their own tabs. */
+export type OverviewPriceDetail = {
+  upstream: Pick<Upstream, 'id' | 'name'> & { funding: Pick<Funding, 'unit' | 'unitsPerRawUnit'> };
+  prices: Array<Pick<GroupModelPrice, 'group' | 'model' | 'move' | 'seller'> & { byKey?: Array<Pick<KeyPrice, 'key' | 'name' | 'move'>> }>;
+};
+export type OverviewCompare = Pick<CompareView, 'charged' | 'marketplaces' | 'unmatched' | 'unmatchedTotal'> & {
+  /** Older servers return the regular comparison without inline price moves. */
+  moves?: OverviewPriceDetail[];
+};
+export type OverviewHealth = {
+  totals: Pick<HealthTotals, 'requests' | 'failed' | 'successPct' | 'statuses'>;
+  providers: Array<Pick<HealthReport['providers'][number], 'upstreamId' | 'status' | 'successPct'>>;
+  rows: Array<Pick<HealthRow, 'upstreamId' | 'upstreamName' | 'group' | 'model' | 'reasons'>>;
+};
+export type OverviewErrors = {
+  issues: Array<Pick<ErrorIssue, 'id' | 'urgent' | 'ongoing' | 'upstreamId' | 'upstreamName' | 'title' | 'message' | 'own' | 'panel' | 'lastAt' | 'action'>>;
+};
+export type OverviewVerdict = Pick<ProviderVerdict, 'upstreamId' | 'upstreamName' | 'verdict' | 'gainUsd' | 'cheaperFor' | 'fillsGaps' | 'servingFor'> & {
+  lines: Array<Pick<VerdictLine, 'kind' | 'model' | 'groupName'>>;
+};
+
 const httpsOrPrivate = (value: string) => {
   try {
     const url = new URL(value);

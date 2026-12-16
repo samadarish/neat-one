@@ -1,4 +1,5 @@
 import type { OwnReadNote, PriceComponents } from '@kineticrouter/portal-contract/upstreams';
+import { errorText } from './error-text.js';
 import type { UsageTotal } from './rollup.js';
 import { TOKENS_PER_PRICE_UNIT, finite, list, record, text, tidy } from './units.js';
 
@@ -211,7 +212,7 @@ function failureOf(item: Record<string, unknown>): OwnError | null {
     id: text(item.id), at, groupId: text(item.group_id), accountId: text(item.account_id), model: text(item.model ?? item.requested_model, 'unknown'),
     status: finite(item.status_code ?? item.upstream_status_code ?? item.http_status) ?? 0,
     type: text(item.error_type ?? item.category ?? item.type),
-    message: text(item.message ?? item.error_message ?? item.upstream_error_message, 'Request failed'),
+    message: errorText(text(item.message ?? item.error_message ?? item.upstream_error_message, 'Request failed')),
     ...(durationMs !== undefined ? { durationMs } : {}),
     ...(requestId ? { requestId } : {}),
   };

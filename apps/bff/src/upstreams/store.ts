@@ -437,6 +437,8 @@ export interface UpstreamStore {
   saveProvider(record: UpstreamRecord, credentials?: string | null): Promise<void>;
   /** The provider's sealed sign-in, or undefined. */
   readCredentials(id: string): Promise<string | undefined>;
+  /** One consistent read, restricted to active Chrome pairings. Never return these rows to the console. */
+  readRelayCredentials(ids: readonly string[]): Promise<Array<{ id: string; baseUrl: string; credentials: string }>>;
   /** Removes a provider with everything kept for it. False when there was none. */
   deleteProvider(id: string): Promise<boolean>;
 
@@ -712,6 +714,18 @@ export class MemoryUpstreamStore implements UpstreamStore {
   }
   async readCredentials(id: string) {
     return this.providers.get(id)?.credentials;
+  }
+  async readRelayCredentials(ids: readonly string[]) {
+    const rows: Array<{ id: string; baseUrl: string; credentials: string }> = [];
+    for (const id of new Set(ids)) {
+      const data = this.providers.get(id);
+      if (!data?.credentials) continue;
+      const { auth, baseUrl, platform } = data.record;
+      if (platform === 'sub2api' && auth.method === 'browser_session' && auth.keptIn === 'chrome' && auth.state === 'connected') {
+        rows.push({ id, baseUrl, credentials: data.credentials });
+      }
+    }
+    return rows;
   }
   async deleteProvider(id: string) {
     for (const [key, ticket] of this.tickets) if (ticket.upstreamId === id) this.tickets.delete(key);

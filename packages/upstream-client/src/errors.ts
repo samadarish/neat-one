@@ -1,4 +1,5 @@
 import type { ErrorCause, ErrorIssue, ErrorIssueKind, ErrorLogState, ErrorOccurrence, ErrorReport, HealthWindow, OwnAccount, ProviderErrorLog } from '@kineticrouter/portal-contract/upstreams';
+import { errorText } from './error-text.js';
 import type { OwnError } from './own.js';
 
 /**
@@ -77,6 +78,9 @@ export function errorReport(input: ErrorInput): ErrorReport {
   const issues = new Map<string, Counted>();
   let unattributed = 0;
   const add = (upstreamId: string, upstreamName: string, occurrence: ErrorOccurrence, type: string) => {
+    // Older rows predate ingestion filtering. The issue ID also derives from this text.
+    occurrence.message = errorText(occurrence.message);
+    if (occurrence.body) occurrence.body = errorText(occurrence.body, 'body');
     const kind = classifyError(occurrence.status, type, occurrence.message, occurrence.source === 'panel' ? 'panel' : 'own', occurrence.body);
     const id = `${upstreamId}|${kind}|${messageSignature(occurrence.message)}`;
     let issue = issues.get(id);

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { CACHE_PROMPT_TOKENS, MAX_REQUESTS_PER_MODEL, NOT_SERVED_DAYS, quickTestRequestsOf, spendLimitsOf, testRequestsAtOnceOf, type BilledTokens, type ModelTest, type ModelTestResult, type SyncAllResult, type DailyFind, type ConnectionTest, type DashboardSettings, type Derivation, type GroupModelPrice, type LogPage, type PriceChange, type PriceComponents, type PriceHistory, type ProviderErrorLog, type ProviderKey, type ProbeCandidate, type ProbePlan, type ProbePlanInput, type ProbeResult, type Platform, type SpeedTestPlanInput, type SpendBudget, type TestFormatInput, type TestSpend, type Upstream, type UpstreamDetail, type UpstreamGroup, type UpstreamInput, type UsageLog } from '@kineticrouter/portal-contract/upstreams';
-import { assemble, catalogModel, finite, isMarketplace, labelLogs, newApiBalance, providerKeys, QUOTA_PER_UNIT, record as recordOf, TEST_CACHE_NOTE, usdPerUnit, originOf } from '@kineticrouter/upstream-client';
+import { assemble, catalogModel, finite, isMarketplace, labelLogs, newApiBalance, providerErrorText, providerKeys, QUOTA_PER_UNIT, record as recordOf, TEST_CACHE_NOTE, usdPerUnit, originOf } from '@kineticrouter/upstream-client';
 import { demoSeeds, templateFor } from './fixtures/demo.js';
 import type { DemoPanels } from './fixtures/panels.js';
 import { FixtureIconFetcher } from './fixtures/sites.js';
@@ -207,7 +207,7 @@ export class UpstreamService implements UpstreamContext {
     this.demo = options.demo ?? (transport instanceof FixtureTransport ? transport.panels : undefined);
     this.credentials = options.credentials ?? createCredentialBox({ mode: 'demo' });
     this.sessions = new BrowserSessions(this, options.sessions ?? offlineSessionClient, undefined, options.wait);
-    this.relay = options.relay ?? new BrowserRelay(id => this.relayPairing(id), undefined, options.relayLimits);
+    this.relay = options.relay ?? new BrowserRelay(ids => this.relayPairings(ids), undefined, options.relayLimits);
     // Demo mode: sample panels whose replies take their address's sample time, on a clock of their own (nothing really waits).
     const virtual = { ms: 0 };
     const panels = options.panels ?? (transport instanceof HttpTransport ? transport
@@ -223,8 +223,11 @@ export class UpstreamService implements UpstreamContext {
     return this.locks.run(id, async () => {
       const record = await this.store.getProvider(id);
       if (!record) throw notFound();
+      const hadRelay = record.auth.method === 'browser_session' && record.auth.keptIn === 'chrome';
       await change(record);
-      await this.store.saveProvider(record, seal?.(record));
+      const sealed = seal?.(record);
+      await this.store.saveProvider(record, sealed);
+      if (hadRelay && sealed !== undefined) this.relay.drop(id);
       return record;
     });
   }
@@ -357,7 +360,7 @@ export class UpstreamService implements UpstreamContext {
       ...this.routeView(record),
       auth: record.auth.method === 'browser_session' && record.auth.keptIn === 'chrome' ? { ...record.auth, chrome: this.relay.status(record.id) } : record.auth, funding,
       usdPerUnit: usdPerUnit(funding, settings.usdPerCny), usdPerRawUnit: usdPerRawOf(record, snapshot, settings), notes: record.notes,
-      balanceRaw: snapshot?.sync.balanceRaw ?? null, syncing: this.syncing.has(record.id), lastSync: record.lastSync,
+      balanceRaw: snapshot?.sync.balanceRaw ?? null, syncing: this.syncing.has(record.id), lastSync: record.lastSync.message ? { ...record.lastSync, message: providerErrorText(record.lastSync.message) } : record.lastSync,
       ...(this.background ? { nextSyncAt: isoOrNull(nextSyncDue(record, this.clock())) } : {}),
       counts: {
         groups: data.groups.length,
@@ -523,8 +526,8 @@ export class UpstreamService implements UpstreamContext {
    * be kept by it (own.ts). Its views' next background times are as of when
    * it was worked out: the provider list (`list`) shows those.
    */
-  async providers(): Promise<ProviderData[]> {
-    const settings = await this.store.readSettings();
+  async providers(forReport?: DashboardSettings): Promise<ProviderData[]> {
+    const settings = forReport ?? await this.store.readSettings();
     const summaries = await this.summaries(settings);
     const key: unknown[] = [JSON.stringify(settings), ...summaries.flatMap(({ entry, data }) => [entry.record.id, entry.recordVersion, entry.snapshotVersion ?? null, data, this.syncing.has(entry.record.id)])];
     const kept = this.providersKept;
@@ -614,6 +617,7 @@ export class UpstreamService implements UpstreamContext {
 
   async remove(id: string): Promise<void> {
     if (!await this.locks.run(id, () => this.store.deleteProvider(id))) throw notFound();
+    this.relay.drop(id);
     this.forget(id);
     this.demo?.forget(id);
   }
@@ -980,21 +984,17 @@ export class UpstreamService implements UpstreamContext {
     return record.auth.keptIn === 'chrome' ? { relay: this.relay.panel(this, record) } : { session: this.sessions.handle(record) };
   }
 
-  /**
-   * The pairing of a sign-in kept in Chrome, for the extension's check-ins:
-   * the SHA-256 of its secret, or null when the provider has none (removed,
-   * not connected, or set to another sign-in). A storage failure throws, so
-   * the extension keeps the pairing and checks in again.
-   */
-  private async relayPairing(id: string): Promise<{ secretHash: string } | null> {
-    const record = await this.store.getProvider(id);
-    if (!record || record.platform !== 'sub2api' || record.auth.method !== 'browser_session' || record.auth.keptIn !== 'chrome' || record.auth.state !== 'connected') return null;
-    const sealed = await this.store.readCredentials(id);
-    if (!sealed) return null;
-    try {
-      const auth = this.credentials.open(sealed, { providerId: id, origin: originOf(record.baseUrl) });
-      return auth.method === 'browser_relay' ? { secretHash: auth.secretHash } : null;
-    } catch { return null; }
+  /** Read the current pairings together. Never cache decrypted hashes between checks.
+   * A store failure must reach the caller so the extension retries instead of unpairing. */
+  private async relayPairings(ids: readonly string[]): Promise<Map<string, string>> {
+    const hashes = new Map<string, string>();
+    for (const { id, baseUrl, credentials } of await this.store.readRelayCredentials(ids)) {
+      try {
+        const auth = this.credentials.open(credentials, { providerId: id, origin: originOf(baseUrl) });
+        if (auth.method === 'browser_relay') hashes.set(id, auth.secretHash);
+      } catch { /* An unreadable or mismatched credential never authenticates. */ }
+    }
+    return hashes;
   }
 
   /** Where a provider's keys may go: its listed API addresses (the preferred one first) and your Sub2API's origin. */

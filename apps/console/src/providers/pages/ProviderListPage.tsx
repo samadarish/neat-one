@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { LayoutGrid, Plus, RefreshCw, ScrollText, Table2 } from 'lucide-react';
-import { platformLabels, platforms, type HealthStatus, type Platform, type ProviderVerdict, type Runway, type Upstream } from '@kineticrouter/portal-contract/upstreams';
+import { platformLabels, platforms, type HealthStatus, type Platform, type OverviewVerdict, type Runway, type Upstream } from '@kineticrouter/portal-contract/upstreams';
 import { Button, Card, EmptyState, ErrorState, LoadingState } from '../../components/Ui';
 import { ConfirmDialog } from '../../components/Modal';
 import { RowActionsMenu, type RowAction } from '../../components/RowActionsMenu';
@@ -17,7 +17,7 @@ import { hostLabel } from '../lib/addresses';
 import { browserSession, connectLabel, needsConnect } from '../lib/connect';
 import { useQueryState } from '../lib/query-state';
 import { rememberList } from '../lib/list-memory';
-import { nextSyncText, syncAllText, useDashboardMode, useDeleteUpstream, useHealth, useRunway, useSyncAll, useSyncUpstream, useUpstreams, useVerdicts } from '../lib/upstreams';
+import { nextSyncText, syncAllText, useDashboardMode, useDeleteUpstream, useOverviewHealth, useRunway, useSyncAll, useSyncUpstream, useUpstreams, useOverviewVerdicts } from '../lib/upstreams';
 import { balance, fundingLabel, purchaseLabel } from '../lib/format';
 import { ProgressLine } from '../components/SendProgress';
 
@@ -39,7 +39,7 @@ type View = 'cards' | 'table';
 const VIEWS: readonly View[] = ['cards', 'table'];
 
 /** One fact about a provider in the list, read from what the page already has. */
-type Facts = { status?: { status: HealthStatus; successPct: number | null }; left?: Runway; verdict?: ProviderVerdict };
+type Facts = { status?: { status: HealthStatus; successPct: number | null }; left?: Runway; verdict?: OverviewVerdict };
 
 /** The filters above the list: each says what it keeps, and the count is of what the search and platform leave. */
 type Show = 'all' | 'signin' | 'balance' | 'health' | 'prices' | 'worth';
@@ -65,7 +65,7 @@ function PriceCounts({ upstream }: { upstream: Upstream }) {
 }
 
 /** Whether it is worth using for what your groups sell, in a few words. The provider's own page says where. */
-function VerdictCell({ verdict, loading }: { verdict?: ProviderVerdict; loading: boolean }) {
+function VerdictCell({ verdict, loading }: { verdict?: OverviewVerdict; loading: boolean }) {
   if (!verdict) return <span className="pd-muted">{loading ? '…' : '—'}</span>;
   switch (verdict.verdict) {
     case 'worth_it': return <span title="Open it to see where, and to set it up"><b className="pd-text-success">{verdict.gainUsd >= 0.01 ? `+${balance(verdict.gainUsd)} a week` : 'Worth using'}</b><small className="pd-muted pd-block">{verdict.cheaperFor ? `cheaper for ${verdict.cheaperFor} models` : `prices ${verdict.fillsGaps} more`}</small></span>;
@@ -155,9 +155,9 @@ function ProviderCard({ upstream, facts, loading, menu, onOpen }: { upstream: Up
 /** Every panel you buy from. A card (or row) opens the provider; its menu syncs, edits or deletes it. */
 export function ProviderList({ onAdd, onEdit, onConnect, onNotice }: { onAdd(): void; onEdit(upstream: Upstream): void; onConnect(upstream: Upstream): void; onNotice: Notify }) {
   const { live } = useDashboardMode();
-  const health = useHealth('24h');
+  const health = useOverviewHealth();
   const runway = useRunway();
-  const verdicts = useVerdicts();
+  const verdicts = useOverviewVerdicts();
   const upstreams = useUpstreams();
   const sync = useSyncUpstream();
   const syncAll = useSyncAll();
@@ -185,11 +185,12 @@ export function ProviderList({ onAdd, onEdit, onConnect, onNotice }: { onAdd(): 
   const [, setParams] = useSearchParams();
   const location = useLocation();
 
-  const factsOf = (id: string): Facts => ({
-    status: health.data?.providers.find(entry => entry.upstreamId === id),
-    left: runway.data?.find(entry => entry.upstreamId === id),
-    verdict: verdicts.data?.find(entry => entry.upstreamId === id),
-  });
+  const factsOf = useMemo(() => {
+    const statuses = new Map(health.data?.providers.map(item => [item.upstreamId, item]));
+    const balances = new Map(runway.data?.map(item => [item.upstreamId, item]));
+    const gains = new Map(verdicts.data?.map(item => [item.upstreamId, item]));
+    return (id: string): Facts => ({ status: statuses.get(id), left: balances.get(id), verdict: gains.get(id) });
+  }, [health.data, runway.data, verdicts.data]);
   const { scoped, list } = useMemo(() => {
     const term = search.trim().toLowerCase();
     const scoped = (upstreams.data ?? []).filter(upstream => (platform === 'all' || upstream.platform === platform)
@@ -205,8 +206,7 @@ export function ProviderList({ onAdd, onEdit, onConnect, onNotice }: { onAdd(): 
     if (sort === 'gain') shown.sort((left, right) => (factsOf(right.id).verdict?.gainUsd ?? 0) - (factsOf(left.id).verdict?.gainUsd ?? 0));
     if (sort === 'runway') shown.sort((left, right) => days(left) - days(right));
     return { scoped, list: shown };
-    // factsOf reads health, days left and verdicts, which are in the dependency list.
-  }, [upstreams.data, health.data, runway.data, verdicts.data, search, platform, show, sort]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [upstreams.data, factsOf, search, platform, show, sort]);
   // The list as shown, for a provider page's back link and its previous and next arrows.
   useEffect(() => { if (upstreams.data) rememberList({ search: location.search, ids: list.map(upstream => upstream.id) }); }, [upstreams.data, list, location.search]);
 

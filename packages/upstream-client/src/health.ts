@@ -1,5 +1,6 @@
 import type { ErrorKind, HealthReason, HealthReport, HealthRow, HealthStatus, HealthStrip, HealthTotals, HealthWindow, OwnAccount, PriceComponents } from '@kineticrouter/portal-contract/upstreams';
 import type { OwnError } from './own.js';
+import { errorText } from './error-text.js';
 import type { ErrorIssueKind } from '@kineticrouter/portal-contract/upstreams';
 import { classifyError } from './errors.js';
 import { Samples, isTotal, lastOf, requestCount, requestsOf, speedOf, type Traffic } from './rollup.js';
@@ -133,12 +134,14 @@ export function healthReport(input: HealthInput): HealthReport {
   for (const error of input.errors) {
     const time = Date.parse(error.at);
     if (time < weekStart) continue;
-    const kind = errorKind(error.status, error.type, error.message);
+    const message = errorText(error.message);
+    const kind = errorKind(error.status, error.type, message);
     const slot = viaAccount(error.accountId, error.model);
     if (!slot) { if (kind !== 'client' && time >= start) unattributed.failed++; continue; }
     if (kind === 'client') { if (time >= start) slot.client++; continue; }
-    slot.weekFailures.push({ ...error, kind });
-    if (time >= start) slot.failures.push({ ...error, kind });
+    const failure = { ...error, message, kind };
+    slot.weekFailures.push(failure);
+    if (time >= start) slot.failures.push(failure);
   }
   for (const error of input.retried ?? []) {
     if (Date.parse(error.at) < start) continue;

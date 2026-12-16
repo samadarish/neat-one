@@ -15,7 +15,7 @@ import type { RunWires } from './executor.js';
 import type { OwnService } from './own.js';
 import type { AdminGroupCheck, AdminRead } from './own-gateway.js';
 import type { UpstreamService } from './service.js';
-import { upstreamsSummary } from './summary.js';
+import { overviewErrors, overviewHealth, overviewVerdicts, upstreamsSummary } from './summary.js';
 
 /**
  * True when this administrator has used up `limit` calls of `name` within the
@@ -94,36 +94,41 @@ function checkExtensionRequest(c: Context) {
 
 // Measure the actual UTF-8 bytes, including when the HTTP adapter has buffered the request.
 // Large relay results also require a declared size and are read only after verifying the pairing.
-async function extensionJson(c: Context, maxBytes: number, requireLength = false): Promise<unknown> {
+const invalidExtension = () => new UpstreamsError(400, 'VALIDATION_ERROR', 'Invalid extension request.');
+const extensionTooLarge = () => new UpstreamsError(413, 'PAYLOAD_TOO_LARGE', 'The extension request is too large.');
+function extensionLength(c: Context, maxBytes: number): number | undefined {
   const length = c.req.header('content-length');
-  const invalid = () => new UpstreamsError(400, 'VALIDATION_ERROR', 'Invalid extension request.');
-  const tooLarge = () => new UpstreamsError(413, 'PAYLOAD_TOO_LARGE', 'The extension request is too large.');
-  if (requireLength && !length) throw new UpstreamsError(400, 'LENGTH_REQUIRED', 'The reply size is required.');
-  if (length !== undefined && !/^\d+$/.test(length)) throw invalid();
-  if (Number(length) > maxBytes) throw tooLarge();
+  if (length === undefined) return undefined;
+  if (!/^\d+$/.test(length)) throw invalidExtension();
+  if (Number(length) > maxBytes) throw extensionTooLarge();
+  return Number(length);
+}
+
+async function extensionJson(c: Context, maxBytes: number, length = extensionLength(c, maxBytes)): Promise<unknown> {
+  const deadline = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(20_000)]);
+  if (deadline.aborted) throw invalidExtension();
   const reader = c.req.raw.body?.getReader();
-  if (!reader) throw invalid();
+  if (!reader) throw invalidExtension();
   let size = 0;
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let text = '';
-  const deadline = AbortSignal.timeout(20_000);
   const cancel = () => { void reader.cancel().catch(() => {}); };
   deadline.addEventListener('abort', cancel, { once: true });
   try {
     for (;;) {
       const chunk = await reader.read();
-      if (deadline.aborted) throw invalid();
+      if (deadline.aborted) throw invalidExtension();
       if (chunk.done) break;
       size += chunk.value.byteLength;
-      if (size > maxBytes) throw tooLarge();
-      if (length !== undefined && size > Number(length)) throw invalid();
+      if (size > maxBytes) throw extensionTooLarge();
+      if (length !== undefined && size > length) throw invalidExtension();
       text += decoder.decode(chunk.value, { stream: true });
     }
-    if (length !== undefined && size !== Number(length)) throw invalid();
+    if (length !== undefined && size !== length) throw invalidExtension();
     return JSON.parse(text + decoder.decode()) as unknown;
   } catch (error) {
     cancel();
-    throw error instanceof UpstreamsError ? error : invalid();
+    throw error instanceof UpstreamsError ? error : invalidExtension();
   } finally {
     deadline.removeEventListener('abort', cancel);
     reader.releaseLock();
@@ -156,6 +161,8 @@ export function installUpstreamRoutes(app: Hono<any>, options: UpstreamRoutesOpt
       return await handler(c);
     } catch (error) {
       throw toUpstreamsError(error, !SAFE_METHODS.has(c.req.method));
+    } finally {
+      if (!SAFE_METHODS.has(c.req.method)) options.own.invalidateReportRead();
     }
   };
   const limit = async (c: Context, name: keyof typeof LIMITS) => {
@@ -238,6 +245,11 @@ export function installUpstreamRoutes(app: Hono<any>, options: UpstreamRoutesOpt
   // only authority, a session cookie sent along is never read, and only the extension's own origin gets CORS answers.
   // A result names its pairing in headers, checked before its body (a panel reply, up to 8 MiB) is read; app.ts leaves
   // that one route out of the 128 KiB limit for this.
+  // Bound the combined size of JSON replies while decoding and rechecking credentials.
+  // The encoded body may contain escaped JSON. Charge small requests at least 32 KiB.
+  const maxResultBytes = PROVIDER_RELAY_MAX_REPLY_BYTES * 2 + 64 * 1024;
+  const resultBudget = 2 * maxResultBytes;
+  let resultBytes = 0;
   const relayLimit = options.relayLimit ?? new CaptureLimiter(3_000, 10 * 60_000);
   const relayPath = (name: 'poll' | 'result') => `${PROVIDER_RELAY_PREFIX}${name}`;
   const relayLimited = (c: Context) => {
@@ -268,6 +280,7 @@ export function installUpstreamRoutes(app: Hono<any>, options: UpstreamRoutesOpt
     }
   });
   app.post(relayPath('result'), async c => {
+    let reserved = 0;
     try {
       checkExtensionRequest(c);
       relayLimited(c);
@@ -276,7 +289,13 @@ export function installUpstreamRoutes(app: Hono<any>, options: UpstreamRoutesOpt
         if (!await service.relay.knows(pairing)) throw new UpstreamsError(403, 'RELAY_UNKNOWN', 'Pair this provider again from the dashboard.');
       };
       await verify();
-      const body = await extensionJson(c, PROVIDER_RELAY_MAX_REPLY_BYTES * 2 + 64 * 1024, true);
+      const length = extensionLength(c, maxResultBytes);
+      if (length === undefined) throw new UpstreamsError(400, 'LENGTH_REQUIRED', 'The reply size is required.');
+      const charge = Math.max(length, 32 * 1024);
+      if (resultBytes + charge > resultBudget) throw new UpstreamsError(429, 'RATE_LIMITED', 'Too many replies are being processed. Try again shortly.');
+      reserved = charge;
+      resultBytes += reserved;
+      const body = await extensionJson(c, maxResultBytes, length);
       const parsed = relayResultInputSchema.safeParse(body);
       if (!parsed.success) throw new UpstreamsError(400, 'VALIDATION_ERROR', 'This result could not be read.');
       // The administrator may have reconnected the provider while this reply was in transit.
@@ -286,6 +305,8 @@ export function installUpstreamRoutes(app: Hono<any>, options: UpstreamRoutesOpt
       return success(c, result);
     } catch (error) {
       return captureFailure(c, error instanceof UpstreamsError ? error : new UpstreamsError(502, 'RELAY_FAILED', 'The result could not be handled.'));
+    } finally {
+      resultBytes -= reserved;
     }
   });
 
@@ -327,6 +348,7 @@ export function installUpstreamRoutes(app: Hono<any>, options: UpstreamRoutesOpt
       return value;
     };
     const group = query('group'), model = query('model'), upstreamId = query('provider');
+    if (!group && !model && !upstreamId && c.req.query('view') === 'overview') return success(c, await own(c).overviewCompare());
     return success(c, await own(c).compare(group, { ...(model ? { model } : {}), ...(upstreamId ? { upstreamId } : {}) }));
   }));
   // Your own Sub2API: groups, accounts, margins. Read with the administrator's own session.
@@ -340,14 +362,23 @@ export function installUpstreamRoutes(app: Hono<any>, options: UpstreamRoutesOpt
   app.get(`${base}/own/endpoints`, handle(c => success(c, options.own.endpoints())));
   app.get(`${base}/margins`, handle(async c => success(c, await own(c).margins())));
   // Health of every model in every provider group, from your own Sub2API's traffic.
-  app.get(`${base}/health`, handle(async c => success(c, await own(c).health(c.req.query('window') === '7d' ? '7d' : '24h'))));
+  app.get(`${base}/health`, handle(async c => {
+    const report = await own(c).health(c.req.query('window') === '7d' ? '7d' : '24h');
+    return success(c, c.req.query('view') === 'overview' ? overviewHealth(report) : report);
+  }));
   // Every failure, from your Sub2API and the providers' own error logs, grouped into issues.
-  app.get(`${base}/errors`, handle(async c => success(c, await own(c).errors(c.req.query('window') === '7d' ? '7d' : '24h'))));
+  app.get(`${base}/errors`, handle(async c => {
+    const report = await own(c).errors(c.req.query('window') === '7d' ? '7d' : '24h');
+    return success(c, c.req.query('view') === 'overview' ? overviewErrors(report) : report);
+  }));
   // Multiplier and price changes providers made, from syncs and from their logs.
   app.get(`${base}/changes`, handle(async c => success(c, await own(c).changes(c.req.query('upstream') || undefined))));
   // How long each balance lasts, and whether each provider is worth using for what you sell.
   app.get(`${base}/runway`, handle(async c => success(c, await own(c).runway())));
-  app.get(`${base}/verdicts`, handle(async c => success(c, await own(c).verdicts())));
+  app.get(`${base}/verdicts`, handle(async c => {
+    const report = await own(c).verdicts();
+    return success(c, c.req.query('view') === 'overview' ? overviewVerdicts(report) : report);
+  }));
   // The counts the section tabs and bars show on every page, from the same reports, so a page loads only the reports it shows.
   app.get(`${base}/summary`, handle(async c => success(c, await upstreamsSummary({ own: own(c), service, changes: options.changes, live: options.meta().mode !== 'demo' }))));
   // Changes the dashboard makes on your Sub2API and on providers' panels: an address switch, who serves a model, a new account

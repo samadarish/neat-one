@@ -1,4 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
+import { Pool } from 'pg';
+import { PostgresUpstreamStore } from '../apps/bff/src/upstreams/postgres-store';
 import { describe, expect, it } from 'vitest';
 import { FixtureRouteProber } from '../apps/bff/src/upstreams/fixtures/routes';
 import { FixtureIconFetcher } from '../apps/bff/src/upstreams/fixtures/sites';
@@ -6,7 +9,7 @@ import type { ChangeService } from '../apps/bff/src/upstreams/changes';
 import { OwnService } from '../apps/bff/src/upstreams/own';
 import { UpstreamService } from '../apps/bff/src/upstreams/service';
 import { MemoryUpstreamStore, type ProviderLogKind, type UpstreamStore } from '../apps/bff/src/upstreams/store';
-import { upstreamsSummary } from '../apps/bff/src/upstreams/summary';
+import { overviewErrors, overviewHealth, overviewVerdicts, upstreamsSummary } from '../apps/bff/src/upstreams/summary';
 import { FixtureTransport } from '../apps/bff/src/upstreams/transport';
 
 /**
@@ -38,33 +41,14 @@ const PROVIDERS = 300;
  * below.
  */
 const BUDGET = { first: 10_000, later: 6_000 };
-/**
- * Store calls of a later Overview at 300 providers. Measured 8 Dec 2026:
- * before, each of the nine reads listed the providers and then read every
- * one's snapshot alone (3,000 snapshot reads, 3,054 calls in all; 4,735 for
- * the first Overview); after, the providers and their snapshots come in one
- * call per read: 56 calls in all with the tabs' counts (1,499 for the first,
- * nearly all of them each provider's logs, read once to work its prices out).
- * The bound does not grow with the number of providers.
- */
-const STORE_CALLS = { perProvider: 0, total: 150 };
-/**
- * The Health reply's size, in characters of JSON. Measured here, 8 Dec 2026:
- * 7,418 KB while every listed model carried three uptime strips with a time
- * per bucket; 1,229 KB once models unused all week carry none and strips are
- * sent as arrays. The budget leaves about 30% headroom.
- */
-const HEALTH_REPLY_BUDGET = 1_600 * 1024;
-/**
- * The Compare prices reply's size, in characters of JSON. Measured here,
- * 8 Dec 2026: 743 KB while every model carried every provider group's price
- * and every model name not in the catalog was listed; 38 KB once each model
- * carries its 5 cheapest and those serving now, and those names are grouped
- * and bounded (CompareView). It no longer grows with the number of providers,
- * except for the prices whose logs disagree with their list, which Needs
- * attention lists one by one. The budget leaves about 50% headroom.
- */
-const COMPARE_REPLY_BUDGET = 60 * 1024;
+// Across the ten concurrent reads, PostgreSQL checkouts fell from 1,499 to 180
+// initially and from 56 to 7 on repeat. The store counter also sees calls within
+// a batch. Keep the repeat budget independent of provider count.
+const STORE_CALLS = { perProvider: 0, total: 20 };
+// Overview needs one health status per provider. Full histories belong on Health.
+const HEALTH_REPLY_BUDGET = 100 * 1024;
+// Includes price alerts for the overview, without per-provider detail requests.
+const COMPARE_REPLY_BUDGET = 150 * 1024;
 
 async function copyProvider(store: UpstreamStore, from: string, copy: number): Promise<void> {
   const original = (await store.getProvider(from))!;
@@ -103,14 +87,31 @@ function counted(inner: UpstreamStore): { store: UpstreamStore; calls: Record<st
 }
 
 describe('the Overview with about 300 providers', () => {
-  it('answers within its budget, and much faster once the providers are worked out', async () => {
+  it('answers within its budget, and much faster once the providers are worked out', async ({ onTestFinished }) => {
     const now = Date.now();
-    const counter = counted(new MemoryUpstreamStore());
+    // Opt in separately: the PostgreSQL fixture makes several thousand writes before timing starts.
+    let database: PostgresUpstreamStore | undefined;
+    let acquisitions = 0;
+    if (process.env.UPSTREAMS_SCALE_POSTGRES === '1') {
+      const url = process.env.TEST_UPSTREAMS_DATABASE_URL;
+      if (!url) throw new Error('Set TEST_UPSTREAMS_DATABASE_URL to a disposable PostgreSQL database.');
+      const schema = 'kr_scale_' + randomUUID().replaceAll('-', '');
+      const root = new Pool({ connectionString: url });
+      onTestFinished(async () => {
+        await database?.close();
+        try { await root.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); }
+        finally { await root.end(); }
+      });
+      await root.query(`CREATE SCHEMA ${schema}`);
+      database = new PostgresUpstreamStore(url, { searchPath: schema });
+      database.pool.on('acquire', () => { acquisitions++; });
+    }
+    const counter = counted(database ?? new MemoryUpstreamStore());
     const store = counter.store;
     const service = new UpstreamService(store, new FixtureTransport(() => 0), new FixtureIconFetcher(() => 0), new FixtureRouteProber(0));
     await service.seed(now);
     const originals = (await store.listProviders()).map(record => record.id);
-    for (let copy = 1; copy < PROVIDERS / originals.length; copy++) for (const id of originals) await copyProvider(store, id, copy);
+    for (let copy = 1; copy < PROVIDERS / originals.length; copy++) await Promise.all(originals.map(id => copyProvider(store, id, copy)));
     expect(await store.listProviders()).toHaveLength(PROVIDERS);
     const own = new OwnService(service, () => 0);
     await own.refresh(now, true);
@@ -118,18 +119,20 @@ describe('the Overview with about 300 providers', () => {
     // The change log is empty here: its count is one store read either way.
     const changes = { logSummary: async () => ({ total: 0, unfinished: [] }) } as unknown as ChangeService;
     const reads = {
-      upstreams: () => service.list(), margins: () => own.margins(), own: () => own.platform(), compare: () => own.compare(), changes: () => own.changes(),
-      health: () => own.health('24h'), errors: () => own.errors('24h'), runway: () => own.runway(), verdicts: () => own.verdicts(),
+      upstreams: () => service.list(), margins: () => own.margins(), own: () => own.platform(), compare: () => own.overviewCompare(), changes: () => own.changes(),
+      health: async () => overviewHealth(await own.health('24h')), errors: async () => overviewErrors(await own.errors('24h')),
+      runway: () => own.runway(), verdicts: async () => overviewVerdicts(await own.verdicts()),
       summary: () => upstreamsSummary({ own, service, changes, live: false }),
     };
     /** All at once, as the page sends them, each reply serialised as the route would. */
     const overview = async () => {
       counter.reset();
+      acquisitions = 0;
       const started = performance.now(), cpu = process.cpuUsage();
       const sizes: Record<string, number> = {};
-      await Promise.all(Object.entries(reads).map(async ([name, read]) => { sizes[name] = JSON.stringify(await read()).length; }));
+      await Promise.all(Object.entries(reads).map(async ([name, read]) => { sizes[name] = Buffer.byteLength(JSON.stringify(await read())); }));
       const used = process.cpuUsage(cpu);
-      return { ms: Math.round(performance.now() - started), cpuMs: Math.round((used.user + used.system) / 1000), sizes, calls: { ...counter.calls } };
+      return { ms: Math.round(performance.now() - started), cpuMs: Math.round((used.user + used.system) / 1000), sizes, acquisitions, calls: { ...counter.calls } };
     };
     /**
      * Each alone, to see where the time goes. Reports that take a time are
@@ -139,8 +142,8 @@ describe('the Overview with about 300 providers', () => {
     const each = async () => {
       const times: Record<string, number> = {};
       const fresh: Record<string, () => Promise<unknown>> = {
-        ...reads, margins: () => own.margins(new Date(Date.now() + 1)), health: () => own.health('24h', Date.now() + 2), errors: () => own.errors('24h', Date.now() + 3),
-        runway: () => own.runway(Date.now() + 4), verdicts: () => own.verdicts(Date.now() + 5),
+        ...reads, margins: () => own.margins(new Date(Date.now() + 1)), health: async () => overviewHealth(await own.health('24h', Date.now() + 2)), errors: async () => overviewErrors(await own.errors('24h', Date.now() + 3)),
+        runway: () => own.runway(Date.now() + 4), verdicts: async () => overviewVerdicts(await own.verdicts(Date.now() + 5)),
       };
       for (const [name, read] of Object.entries(fresh)) {
         const started = performance.now();
@@ -157,6 +160,7 @@ describe('the Overview with about 300 providers', () => {
     // UPSTREAMS_SCALE_REPORT=<file> keeps the measurements, to set the budgets by.
     const report = process.env.UPSTREAMS_SCALE_REPORT;
     if (report) writeFileSync(report, JSON.stringify({
+      ...(database ? { poolAcquisitions: { first: first.acquisitions, later: later.acquisitions } } : {}),
       providers: PROVIDERS, firstMs: first.ms, firstCpuMs: first.cpuMs, laterMs: later.ms, laterCpuMs: later.cpuMs, aloneMs: alone,
       replyKb: Object.fromEntries(Object.entries(later.sizes).map(([name, size]) => [name, Math.round(size / 1024)])),
       storeCalls: { first: { total: total(first.calls), ...first.calls }, later: { total: total(later.calls), ...later.calls } },
@@ -166,6 +170,13 @@ describe('the Overview with about 300 providers', () => {
     expect(later.ms).toBeLessThan(BUDGET.later);
     expect(later.cpuMs).toBeLessThan(first.cpuMs * 0.8);
     expect(later.sizes.health).toBeLessThan(HEALTH_REPLY_BUDGET);
+    expect(later.sizes.errors).toBeLessThan(150 * 1024);
+    expect(later.sizes.verdicts).toBeLessThan(150 * 1024);
+    expect(later.calls.readChoices).toBe(1);
+    if (database) {
+      expect(first.acquisitions).toBeLessThan(250);
+      expect(later.acquisitions).toBeLessThanOrEqual(10);
+    }
     expect(later.sizes.compare).toBeLessThan(COMPARE_REPLY_BUDGET);
     // Providers and their reads come in one call per read, never one per provider.
     expect(later.calls.readSnapshot ?? 0).toBe(STORE_CALLS.perProvider);

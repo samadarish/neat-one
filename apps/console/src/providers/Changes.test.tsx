@@ -608,7 +608,7 @@ describe('small things that make it easier (12 Dec 2026)', () => {
   beforeEach(() => { vi.mocked(portalApi).mockReset(); window.localStorage.clear(); });
   afterEach(() => { window.localStorage.clear(); });
   const compareView = { generatedAt: now, blend: { input: 3, output: 1 }, usdPerCny: 7.2, sellingGroup: null, rows: [], unmatched: [], unmatchedTotal: 0, charged: [], marketplaces: [], filter: { model: null, upstreamId: null, shown: 5 } };
-  const overviewApi = (extra: Record<string, Answer> = {}) => api(liveOn, { '/admin/upstreams/compare': compareView, '/admin/upstreams/changes': [], ...extra });
+  const overviewApi = (extra: Record<string, Answer> = {}) => api(liveOn, { '/admin/upstreams/compare?view=overview': { ...compareView, moves: [] }, '/admin/upstreams/changes': [], ...extra });
   const press = async (key: string, target: EventTarget = document.body) => { await act(async () => { target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })); }); await flush(); };
   /** Opens another page as a new visit (the router keeps its first address otherwise); the browser's storage and the query cache stay. */
   const visit = async (path: string) => { await act(async () => root.unmount()); root = createRoot(host); await page(path); };

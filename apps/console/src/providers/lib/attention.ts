@@ -1,8 +1,8 @@
 import { useMemo } from 'react';
-import { PRICE_MOVE_PCT, PRICE_WINDOW_MS, type AppliedChange, type AttentionKind, type CompareView, type ErrorReport, type HealthReason, type HealthReport, type HealthRow, type MarginReport, type OwnBackground, type OwnPlatform, type PriceChange, type PriceMove, type ProviderVerdict, type Runway, type Upstream, type UpstreamDetail } from '@kineticrouter/portal-contract/upstreams';
+import { PRICE_MOVE_PCT, PRICE_WINDOW_MS, type AppliedChange, type AttentionKind, type OverviewCompare, type OverviewPriceDetail, type OverviewErrors, type HealthReason, type OverviewHealth, type MarginReport, type OwnBackground, type OwnPlatform, type PriceChange, type PriceMove, type OverviewVerdict, type Runway, type Upstream } from '@kineticrouter/portal-contract/upstreams';
 import { pct, reasonText } from '../components/HealthTable';
 import { runwayText } from '../components/Runway';
-import { asSentence, stalledText, useChangeLog, useChanges, useCompare, useErrors, useHealth, useMargins, useOwn, useRunway, useUpstreamDetails, useUpstreams, useUpstreamsMeta, useVerdicts } from './upstreams';
+import { asSentence, stalledText, useChangeLog, useChanges, useOverviewCompare, useOverviewErrors, useOverviewHealth, useMargins, useOwn, useRunway, useUpstreamDetails, useUpstreams, useUpstreamsMeta, useOverviewVerdicts } from './upstreams';
 import { browserSession, connectLabel, connectProblem, needsConnect } from './connect';
 import { amount, balance, dateTime, percent, relative, usd } from './format';
 import { keyName, moveDetail, movePct, shower, type Show } from './paid';
@@ -65,7 +65,7 @@ export function backgroundItems(background: OwnBackground | undefined, now = Dat
 }
 
 /** Error issues you must act on: balance, capacity, keys. One item each. */
-function errorItems(errors: ErrorReport | undefined): Attention[] {
+function errorItems(errors: OverviewErrors | undefined): Attention[] {
   if (!errors) return [];
   return errors.issues.filter(issue => issue.urgent).map(issue => ({
     key: `error-${issue.id}`, kind: 'errors' as const, tone: issue.ongoing ? 'danger' as const : 'warning' as const,
@@ -86,7 +86,7 @@ function balanceItems(runways: Runway[] | undefined): Attention[] {
 }
 
 /** Providers that would add profit if more of your traffic went there: the three with most to gain. */
-function verdictItems(verdicts: ProviderVerdict[] | undefined): Attention[] {
+function verdictItems(verdicts: OverviewVerdict[] | undefined): Attention[] {
   return [...(verdicts ?? [])].filter(item => item.verdict === 'worth_it' && item.gainUsd >= 1).sort((left, right) => right.gainUsd - left.gainUsd).slice(0, 3).map(item => {
     const top = item.lines.find(line => line.kind === 'cheaper');
     return {
@@ -99,10 +99,10 @@ function verdictItems(verdicts: ProviderVerdict[] | undefined): Attention[] {
 }
 
 /** Health problems worth acting on, one item per provider group and kind of problem. */
-function healthItems(health: HealthReport | undefined, skipDown: Set<string>): Attention[] {
+function healthItems(health: OverviewHealth | undefined, skipDown: Set<string>): Attention[] {
   if (!health) return [];
   const items: Attention[] = [];
-  const grouped = new Map<string, { rows: HealthRow[]; reason: HealthReason }>();
+  const grouped = new Map<string, { rows: OverviewHealth['rows']; reason: HealthReason }>();
   for (const row of health.rows) for (const reason of row.reasons) {
     const kind = reason.kind === 'low_success' ? 'failing' : reason.kind;
     const key = `${row.upstreamId}/${row.group}/${kind}`;
@@ -159,7 +159,7 @@ const pairKey = (upstreamId: string, group: string, model: string) => `${upstrea
  * requests pay always differs from it, and moves of what they pay are
  * `moveItems` instead.
  */
-function chargedSources(report: CompareView, marketplaces: ReadonlySet<string> = new Set()) {
+function chargedSources(report: OverviewCompare, marketplaces: ReadonlySet<string> = new Set()) {
   // Every one, whichever provider groups Compare prices shows for each model (CompareView.charged).
   return report.charged.filter(source => !marketplaces.has(source.upstreamId));
 }
@@ -169,7 +169,7 @@ function chargedSources(report: CompareView, marketplaces: ReadonlySet<string> =
  * logs charge; charging more than the list (or for what it shows as free) is to
  * fix now, charging less is to check.
  */
-export function chargedItems(report: CompareView, marketplaces: ReadonlySet<string> = new Set()): Attention[] {
+export function chargedItems(report: OverviewCompare, marketplaces: ReadonlySet<string> = new Set()): Attention[] {
   return chargedSources(report, marketplaces).map(source => {
     const diff = source.logCheckPct;
     const where = `${source.upstreamName} · ${source.group}: ${source.model}`;
@@ -197,7 +197,7 @@ export function chargedItems(report: CompareView, marketplaces: ReadonlySet<stri
  * is to check, not to fix. A marketplace's moves of the 4-hour average
  * (`average`) are `moveItems`.
  */
-export function changeItems(changes: PriceChange[], report: CompareView, now = Date.now()): Attention[] {
+export function changeItems(changes: PriceChange[], report: OverviewCompare, now = Date.now()): Attention[] {
   return alertedChanges(changes, report, now).map(change => {
     const what = change.model ? change.model : `the ${change.group} group multiplier`;
     const cut = change.changePct < 0;
@@ -211,7 +211,7 @@ export function changeItems(changes: PriceChange[], report: CompareView, now = D
 }
 
 /** The changes `changeItems` makes items of: rises in the last 7 days that reach your groups, and silent changes the charged items do not already say. */
-function alertedChanges(changes: PriceChange[], report: CompareView, now: number): PriceChange[] {
+function alertedChanges(changes: PriceChange[], report: OverviewCompare, now: number): PriceChange[] {
   const weekAgo = now - 7 * 86_400_000;
   const charged = new Set(chargedSources(report).map(source => pairKey(source.upstreamId, source.group, source.model)));
   return changes.filter(item => !item.average).filter(item => item.silent ? !(item.model && charged.has(pairKey(item.upstreamId, item.group, item.model))) : item.changePct > 0 && item.affects.length && Date.parse(item.at) >= weekAgo);
@@ -224,7 +224,7 @@ function alertedChanges(changes: PriceChange[], report: CompareView, now: number
  * `pairKey(…, ANY_MODEL)`). A 4-hour move of the same price around the same
  * time says the same thing again, so `moveItems` leaves it out (`coveredBy`).
  */
-export function pricedPairs(changes: PriceChange[], report: CompareView, marketplaces: ReadonlySet<string> = new Set(), now = Date.now()): Map<string, Array<string | null>> {
+export function pricedPairs(changes: PriceChange[], report: OverviewCompare, marketplaces: ReadonlySet<string> = new Set(), now = Date.now()): Map<string, Array<string | null>> {
   const pairs = new Map<string, Array<string | null>>();
   const add = (pair: string, at: string | null) => pairs.set(pair, [...pairs.get(pair) ?? [], at]);
   for (const source of chargedSources(report, marketplaces)) add(pairKey(source.upstreamId, source.group, source.model), null);
@@ -287,7 +287,7 @@ function movesItem(moves: Move[]): Attention {
  * price or a rise on a provider that is not a marketplace) is left to it.
  * More than MOVES_PER_PROVIDER at one provider are one item that names them all.
  */
-export function moveItems(changes: PriceChange[], details: UpstreamDetail[], now = Date.now(), covered: ReadonlyMap<string, Array<string | null>> = new Map()): Attention[] {
+export function moveItems(changes: PriceChange[], details: OverviewPriceDetail[], now = Date.now(), covered: ReadonlyMap<string, Array<string | null>> = new Map()): Attention[] {
   const moves: Move[] = [];
   const fresh = (at: string) => now - Date.parse(at) <= DAY_MS;
   // Models whose page shows a move of the whole price, and the keys whose page shows their own.
@@ -338,7 +338,7 @@ export function moveItems(changes: PriceChange[], details: UpstreamDetail[], now
 }
 
 /** Providers whose logs carry seller multipliers: a change recorded as a 4-hour move, or a price with a seller multiplier on a page read here. */
-export function marketplaceIds(changes: PriceChange[], details: UpstreamDetail[]): Set<string> {
+export function marketplaceIds(changes: PriceChange[], details: OverviewPriceDetail[]): Set<string> {
   return new Set([...changes.filter(change => change.average).map(change => change.upstreamId), ...details.filter(detail => detail.prices.some(price => price.seller)).map(detail => detail.upstream.id)]);
 }
 
@@ -348,13 +348,20 @@ export function marketplaceIds(changes: PriceChange[], details: UpstreamDetail[]
  * marketplaces Compare prices names, and those whose logs disagree with their
  * price list. A few, never every provider.
  */
-export function priceSuspects(changes: PriceChange[], report: CompareView): string[] {
+export function priceSuspects(changes: PriceChange[], report: OverviewCompare): string[] {
   return [...new Set([...changes.filter(change => change.average).map(change => change.upstreamId), ...report.marketplaces, ...chargedSources(report).map(source => source.upstreamId)])].sort();
 }
 
-function otherItems(upstreams: Upstream[], margins: MarginReport, platform: OwnPlatform, report: CompareView, changes: PriceChange[], details: UpstreamDetail[], live: boolean, now: number): Attention[] {
+/** Keep the same provider order and alert selection as the individual provider reads. */
+export function overviewDetails(changes: PriceChange[], report: OverviewCompare): OverviewPriceDetail[] {
+  const moves = new Map(report.moves?.map(detail => [detail.upstream.id, detail]));
+  return priceSuspects(changes, report).flatMap(id => moves.get(id) ?? []);
+}
+
+function otherItems(upstreams: Upstream[], margins: MarginReport, platform: OwnPlatform, report: OverviewCompare, changes: PriceChange[], details: OverviewPriceDetail[], live: boolean, now: number): Attention[] {
   // Rises that reach your groups and silent changes, moves of the 4-hour average (each price once), then anything charged differently from the price list.
   const marketplaces = marketplaceIds(changes, details);
+  for (const id of report.marketplaces) marketplaces.add(id);
   const items: Attention[] = [...changeItems(changes, report, now), ...moveItems(changes, details, now, pricedPairs(changes, report, marketplaces, now)), ...chargedItems(report, marketplaces)];
   for (const group of margins.groups) {
     // Only margins whose cost is complete: a partial one leaves a provider out (My groups shows it as not known yet).
@@ -401,10 +408,10 @@ const order = { danger: 0, warning: 1, info: 2 };
 
 /** What the Needs attention list is built from: the reports it needs, and those whose items are left out while they cannot be read. */
 export type AttentionInput = {
-  upstreams: Upstream[]; margins: MarginReport; platform: OwnPlatform; report: CompareView; changes: PriceChange[];
+  upstreams: Upstream[]; margins: MarginReport; platform: OwnPlatform; report: OverviewCompare; changes: PriceChange[];
   /** The provider pages read for their 4-hour moves (priceSuspects). */
-  details: UpstreamDetail[];
-  health?: HealthReport; errors?: ErrorReport; runway?: Runway[]; verdicts?: ProviderVerdict[]; changeLog?: AppliedChange[];
+  details: OverviewPriceDetail[];
+  health?: OverviewHealth; errors?: OverviewErrors; runway?: Runway[]; verdicts?: OverviewVerdict[]; changeLog?: AppliedChange[];
   /** Live mode: Connect items are listed. */
   live: boolean;
   now?: number;
@@ -422,19 +429,19 @@ export function useAttention() {
   const upstreams = useUpstreams();
   const margins = useMargins();
   const own = useOwn();
-  const report = useCompare();
+  const report = useOverviewCompare();
   const changes = useChanges();
-  const health = useHealth('24h');
-  const errors = useErrors('24h');
+  const health = useOverviewHealth();
+  const errors = useOverviewErrors();
   const runway = useRunway();
-  const verdicts = useVerdicts();
+  const verdicts = useOverviewVerdicts();
   // Not in `needed`: a change log that cannot be read leaves its items out, never the whole list.
   const changeLog = useChangeLog();
   // Only a server known to show sample data drops the Connect items: until the mode is known they stay.
   const live = useUpstreamsMeta().data?.mode !== 'demo';
   const needed = [upstreams, margins, own, report, changes];
-  // The few provider pages whose prices need a closer look; one that cannot be read is left out.
-  const suspects = useMemo(() => report.data && changes.data ? priceSuspects(changes.data, report.data) : [], [report.data, changes.data]);
+  // Only older servers need a second round of reads for price moves.
+  const suspects = useMemo(() => report.data && !report.data.moves && changes.data ? priceSuspects(changes.data, report.data) : [], [report.data, changes.data]);
   const details = useUpstreamDetails(suspects);
   const loading = needed.some(query => query.isLoading) || details.some(query => query.isLoading);
   const failed = needed.find(query => query.isError);
@@ -443,7 +450,7 @@ export function useAttention() {
   const detailStamp = details.map(query => query.dataUpdatedAt).join(',');
   const items = useMemo(() => ready ? buildAttention({
     upstreams: upstreams.data!, margins: margins.data!, platform: own.data!, report: report.data!, changes: changes.data!,
-    details: details.flatMap(query => query.data ? [query.data] : []),
+    details: report.data!.moves ? overviewDetails(changes.data!, report.data!) : details.flatMap(query => query.data ? [query.data] : []),
     ...(health.data ? { health: health.data } : {}), ...(errors.data ? { errors: errors.data } : {}), ...(runway.data ? { runway: runway.data } : {}),
     ...(verdicts.data ? { verdicts: verdicts.data } : {}), ...(changeLog.data ? { changeLog: changeLog.data } : {}), live,
   }) : [],

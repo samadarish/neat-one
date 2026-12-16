@@ -402,9 +402,22 @@ describe('Needs attention for 4-hour moves', () => {
     expect(changeItems(changes, report)).toEqual([]);
   });
 
-  it('shows the move on the Overview, read from the marketplace’s page, and not its placeholder list', async () => {
+  it('shows an inline price move without fetching the provider page', async () => {
     vi.mocked(portalApi).mockReset().mockImplementation(api({
-      ...base, [`/admin/upstreams/${id}`]: { ...detail, prices: [{ ...kimi, move }] }, '/admin/upstreams/compare': compare([source(id, -95.2)]), '/admin/upstreams/changes': [],
+      ...base, '/admin/upstreams/changes': [],
+      '/admin/upstreams/compare?view=overview': {
+        ...compare([source(id, -95.2)]), marketplaces: [id],
+        moves: [{ upstream, prices: [{ group: kimi.group, model: kimi.model, move }] }],
+      },
+    }));
+    await page('/admin/providers');
+    expect(host.querySelector('.pd-attn-item strong')?.textContent).toBe('a6api · default: kimi-k3 costs 15.0% more than the 4 hours before');
+    expect(vi.mocked(portalApi)).not.toHaveBeenCalledWith(`/admin/upstreams/${id}`, expect.anything());
+  });
+
+  it('can read the move from the marketplace page when an older server answers', async () => {
+    vi.mocked(portalApi).mockReset().mockImplementation(api({
+      ...base, [`/admin/upstreams/${id}`]: { ...detail, prices: [{ ...kimi, move }] }, '/admin/upstreams/compare?view=overview': compare([source(id, -95.2)]), '/admin/upstreams/changes': [],
     }));
     await page('/admin/providers');
     const items = [...host.querySelectorAll<HTMLElement>('.pd-attn-item')];

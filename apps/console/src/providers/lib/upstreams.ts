@@ -1,6 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query';
-import { platformLabels, type AccountKeyInput, type AppliedChange, type ApplyChangeInput, type ChangeKind, type ChangePlan, type ChangeRequest, type CompareView, type ConnectionTest, type DashboardSettings, type ErrorReport, type HealthReport, type HealthWindow, type LogPage, type MarginReport, type ModelTestPlanInput, type ModelTestResult, type OwnBackground, type OwnPlatform, type Platform, type PriceChange, type PriceHistory, type ProbeApplyInput, type ProbePlan, type ProbePlanInput, type ProbeResult, type ProbeRunPlan, type ProviderVerdict, type RouteTestResult, type RoutingInput, type Runway, type SpeedTestPlanInput, type SyncAllResult, type TestFormatInput, type UndoPlan, type Upstream, type UpstreamDetail, type UpstreamInput, type UpstreamsMeta, type UpstreamsSummary, type WriteKind, type WriteTrial } from '@kineticrouter/portal-contract/upstreams';
+import { platformLabels, type AccountKeyInput, type AppliedChange, type ApplyChangeInput, type ChangeKind, type ChangePlan, type ChangeRequest, type CompareView, type ConnectionTest, type DashboardSettings, type ErrorReport, type HealthReport, type HealthWindow, type LogPage, type MarginReport, type ModelTestPlanInput, type ModelTestResult, type OverviewCompare, type OverviewErrors, type OverviewHealth, type OverviewVerdict, type OwnBackground, type OwnPlatform, type Platform, type PriceChange, type PriceHistory, type ProbeApplyInput, type ProbePlan, type ProbePlanInput, type ProbeResult, type ProbeRunPlan, type ProviderVerdict, type RouteTestResult, type RoutingInput, type Runway, type SpeedTestPlanInput, type SyncAllResult, type TestFormatInput, type UndoPlan, type Upstream, type UpstreamDetail, type UpstreamInput, type UpstreamsMeta, type UpstreamsSummary, type WriteKind, type WriteTrial } from '@kineticrouter/portal-contract/upstreams';
 import { jsonBody, portalApi, queryString } from '../../lib/api';
 import { needsConnect } from './connect';
 import { trialRefusal, type TrialTargets } from './trial';
@@ -366,11 +366,7 @@ export function useUpstream(id: string) {
   });
 }
 
-/**
- * Several providers' pages at once, sharing the provider page's cache. Needs
- * attention reads only the few whose prices need a closer look (marketplaces,
- * prices the logs disagree with), never every provider.
- */
+/** Fallback for a rolling deploy while the server still sends the older comparison. */
 export function useUpstreamDetails(ids: string[]) {
   return useQueries({
     queries: ids.map(id => ({ queryKey: upstreamKeys.detail(id), queryFn: ({ signal }: { signal: AbortSignal }) => portalApi<UpstreamDetail>(`${base}/${encodeURIComponent(id)}`, { signal }) })),
@@ -632,6 +628,37 @@ export function useTestRoutes() {
   return useMutation({
     mutationFn: ({ id }: { id: string }) => portalApi<Upstream>(`${base}/${encodeURIComponent(id)}/routes/test`, { method: 'POST', ...jsonBody({ mode: 'quick' }) }, 60_000),
     onSuccess: (_data, { id }) => refresh(touchedBy.provider(id)),
+  });
+}
+
+// Keep slim summaries separate from the full report caches. Prefix invalidation refreshes both.
+export function useOverviewCompare() {
+  return useQuery({
+    queryKey: [...upstreamKeys.compare, 'overview'],
+    queryFn: ({ signal }) => portalApi<OverviewCompare>(`${base}/compare?view=overview`, { signal }),
+  });
+}
+
+export function useOverviewHealth() {
+  return useQuery({
+    queryKey: [...upstreamKeys.health, '24h', 'overview'],
+    queryFn: ({ signal }) => portalApi<OverviewHealth>(`${base}/health?window=24h&view=overview`, { signal }),
+    refetchInterval: 60_000,
+  });
+}
+
+export function useOverviewErrors() {
+  return useQuery({
+    queryKey: [...upstreamKeys.errors, '24h', 'overview'],
+    queryFn: ({ signal }) => portalApi<OverviewErrors>(`${base}/errors?window=24h&view=overview`, { signal }),
+    refetchInterval: 60_000,
+  });
+}
+
+export function useOverviewVerdicts() {
+  return useQuery({
+    queryKey: [...upstreamKeys.verdicts, 'overview'],
+    queryFn: ({ signal }) => portalApi<OverviewVerdict[]>(`${base}/verdicts?view=overview`, { signal }),
   });
 }
 

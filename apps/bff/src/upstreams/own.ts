@@ -1,4 +1,4 @@
-import type { AccountKey, AccountKeyInput, ChangeEffect, ChangePlan, ChangeRequest, ChangeStep, CompareReport, CompareView, DashboardSettings, ErrorReport, HealthReport, HealthWindow, MarginReport, OwnAccount, OwnBackground, OwnPlatform, Platform, PriceChange, PriceComponents, ProviderKey, ProviderVerdict, RoutingInput, Runway, UsageLog } from '@kineticrouter/portal-contract/upstreams';
+import type { AccountKey, AccountKeyInput, ChangeEffect, ChangePlan, ChangeRequest, ChangeStep, CompareReport, CompareView, OverviewCompare, OverviewPriceDetail, DashboardSettings, ErrorReport, HealthReport, HealthWindow, MarginReport, OwnAccount, OwnBackground, OwnPlatform, Platform, PriceChange, PriceComponents, ProviderKey, ProviderVerdict, RoutingInput, Runway, UsageLog } from '@kineticrouter/portal-contract/upstreams';
 import type { OwnReadNote } from '@kineticrouter/portal-contract/upstreams';
 import { healthReport, errorReport, compareReport, compareView, compareKey, notInCatalogId, modelKey, matchCatalogModel, revenuePerCredit, scalePrices, joinKey, marginReport, normalizeOwn, ownEndpoints, ownFailures, ownUsage, type OwnUsage, type OwnSnapshot, matchAccounts, routeGroup, routingFromSub2Api, type ProviderRef, runways, providerVerdicts, hostOf, originOf, trafficOf, BUCKET_MS, bucketStart, matchAccountKeys, withAccountKeys, keyLogGroups, type AccountKeyMatch, type GroupCheck, type GroupEvidence, type KeyCoverage, type KeyEvidence, type OwnAccountRaw, unknownCostOf } from '@kineticrouter/upstream-client';
 import { logger } from '../logger.js';
@@ -140,6 +140,8 @@ type Shared = {
   backgroundStatus?: { at: number; value: Promise<BackgroundStatus> };
   /** The last picture worked out, with what it was worked out from (pictureOf): a call that finds none of it changed gets the same one. */
   picture?: { key: PictureKey; picture: Picture };
+  /** Only the dashboard reports can join this pending store read. */
+  readingReports?: { own: OwnSnapshot; result: Promise<Picture> };
   /** The reports worked out from each picture (report()). A new picture starts with none, so a change never shows an old report. */
   reports: WeakMap<Picture, Reports>;
 };
@@ -394,7 +396,7 @@ export class OwnService {
     this.startedAt = this.clock();
     this.shared = { readTime: 0, syncedAt: '', lock: new KeyedLock(), billingGroups: new Map(), checking: new Set(), reports: new WeakMap() };
     // After a provider sync its logs may hold requests your Sub2API's last read has one by one: match them while it does.
-    upstreams.onSynced(() => { void this.matchAfterSync(); });
+    upstreams.onSynced(() => { this.invalidateReportRead(); void this.matchAfterSync(); });
   }
 
   /**
@@ -760,6 +762,27 @@ export class OwnService {
     return { ...picture, choices, accounts: this.resolveAccounts({ ...picture, choices, made: picture.matchMade }, false) };
   }
 
+  /** Detach a pending read after edits. Its existing callers can finish. */
+  invalidateReportRead(): void {
+    this.shared.readingReports = undefined;
+  }
+
+  /**
+   * Reports on one page need the same provider, settings and account data.
+   * Each caller first resolves its own admin read. Only the subsequent store
+   * work for that snapshot is shared. Plans and writes always use picture().
+   */
+  private async reportPicture(): Promise<Picture> {
+    const own = await this.own();
+    const shared = this.shared;
+    if (shared.readingReports?.own === own) return shared.readingReports.result;
+    const result = this.pictureOf(own, shared.syncedAt, shared.readTime).finally(() => {
+      if (shared.readingReports?.result === result) shared.readingReports = undefined;
+    });
+    shared.readingReports = { own, result };
+    return result;
+  }
+
   private async picture(): Promise<Picture> {
     const own = await this.own();
     return this.pictureOf(own, this.shared.syncedAt, this.shared.readTime);
@@ -767,7 +790,11 @@ export class OwnService {
 
   /** The picture for one read of your Sub2API, read at `readTime` (ms). */
   private async pictureOf(own: OwnSnapshot, readAt: string, readTime: number): Promise<Picture> {
-    const [providers, settings, choices, madeItems, checks, background] = await Promise.all([this.upstreams.providers(), this.store.readSettings(), this.choices(), this.store.listMadeItems(), this.store.readGroupChecks(), this.backgroundOf()]);
+    const readSettings = this.store.readSettings();
+    const [providers, settings, choices, madeItems, checks, background] = await Promise.all([
+      readSettings.then(value => this.upstreams.providers(value)), readSettings,
+      this.choices(), this.store.listMadeItems(), this.store.readGroupChecks(), this.backgroundOf(),
+    ]);
     const refs = this.refsOf(providers);
     const matchMade = madeItems.map(madeRecordOf).filter((record): record is MadeRecord => Boolean(record));
     // Matching keys needs only each account's provider, which the keys' logs never change.
@@ -853,7 +880,7 @@ export class OwnService {
    */
   async summaryReports(): Promise<SummaryReports | null> {
     let picture: Picture;
-    try { picture = await this.picture(); } catch (error) {
+    try { picture = await this.reportPicture(); } catch (error) {
       if (error instanceof UpstreamsError) return null;
       throw error;
     }
@@ -1063,7 +1090,7 @@ export class OwnService {
   }
 
   async platform(): Promise<OwnPlatform> {
-    const picture = await this.picture();
+    const picture = await this.reportPicture();
     await this.readStatus();
     return this.platformOf(picture);
   }
@@ -1082,7 +1109,7 @@ export class OwnService {
   }
 
   async margins(now?: Date): Promise<MarginReport> {
-    const picture = await this.picture();
+    const picture = await this.reportPicture();
     return this.marginsAt(picture, now?.getTime() ?? this.reportTime(picture));
   }
 
@@ -1094,7 +1121,31 @@ export class OwnService {
    * See CompareView. The page's first view is kept with the picture.
    */
   async compare(groupId?: string, filter: { model?: string; upstreamId?: string } = {}): Promise<CompareView> {
-    const picture = await this.picture();
+    return this.compareViewFor(await this.reportPicture(), groupId, filter);
+  }
+
+  /** Include price moves in the overview so each alert doesn't need a separate provider page. */
+  async overviewCompare(): Promise<OverviewCompare> {
+    const picture = await this.reportPicture();
+    return this.report(picture, 'overview-compare', this.reportTime(picture), () => {
+      const { charged, marketplaces, unmatched, unmatchedTotal } = this.compareViewFor(picture);
+      const moves: OverviewPriceDetail[] = [];
+      for (const { upstream: { id, name, funding }, prices } of picture.providers) {
+        const changes: OverviewPriceDetail['prices'] = [];
+        for (const { group, model, move, byKey } of prices) {
+          if (move) changes.push({ group, model, move });
+          else if (byKey) {
+            const keys = byKey.filter(key => key.move).map(({ key, name, move }) => ({ key, name, move }));
+            if (keys.length) changes.push({ group, model, byKey: keys });
+          }
+        }
+        if (changes.length) moves.push({ upstream: { id, name, funding: { unit: funding.unit, unitsPerRawUnit: funding.unitsPerRawUnit } }, prices: changes });
+      }
+      return { charged, marketplaces, unmatched, unmatchedTotal, moves };
+    });
+  }
+
+  private compareViewFor(picture: Picture, groupId?: string, filter: { model?: string; upstreamId?: string } = {}): CompareView {
     const now = this.reportTime(picture);
     const work = () => {
       const full = this.compareOf(picture, groupId);
@@ -1364,7 +1415,7 @@ export class OwnService {
 
   /** Health of every model in every provider group, from your Sub2API's own requests and failures. */
   async health(window: HealthWindow, now?: number): Promise<HealthReport> {
-    const picture = await this.picture();
+    const picture = await this.reportPicture();
     return this.healthAt(picture, window, now ?? this.reportTime(picture));
   }
 
@@ -1375,7 +1426,7 @@ export class OwnService {
 
   /** Every failure, from your Sub2API and from the providers' own error logs, grouped into issues. */
   async errors(window: HealthWindow, now?: number): Promise<ErrorReport> {
-    const picture = await this.picture();
+    const picture = await this.reportPicture();
     return this.errorsAt(picture, window, now ?? this.reportTime(picture));
   }
 
@@ -1398,13 +1449,13 @@ export class OwnService {
 
   /** How long each provider's balance lasts at the pace your accounts spend it. */
   async runway(now?: number): Promise<Runway[]> {
-    const picture = await this.picture();
+    const picture = await this.reportPicture();
     return this.runwayAt(picture, now ?? this.reportTime(picture));
   }
 
   /** Whether each provider is worth using for what your groups sell, with what to weigh against its price. */
   async verdicts(now?: number): Promise<ProviderVerdict[]> {
-    const picture = await this.picture();
+    const picture = await this.reportPicture();
     const at = now ?? this.reportTime(picture);
     const runways = await this.runwayAt(picture, at);
     return this.report(picture, 'verdicts', at, () => this.verdictsOf(picture, runways, at));
@@ -1440,7 +1491,7 @@ export class OwnService {
    */
   async changes(upstreamId?: string): Promise<PriceChange[]> {
     let picture: Picture;
-    try { picture = await this.picture(); } catch (error) {
+    try { picture = await this.reportPicture(); } catch (error) {
       if (error instanceof UpstreamsError) return this.upstreams.changes(upstreamId);
       throw error;
     }

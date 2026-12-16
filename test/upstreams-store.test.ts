@@ -82,6 +82,27 @@ for (const kind of ['memory', 'postgres'] as const) {
       expect(JSON.stringify(await store.listProviders())).not.toContain('sealed');
     });
 
+    it('returns only requested, connected Chrome pairings and reads the current credentials every time', async () => {
+      const paired = (id: string): UpstreamRecord => ({
+        ...record(id), platform: 'sub2api',
+        auth: { method: 'browser_session', state: 'connected', account: null, connectedAt: T(1), keptIn: 'chrome', reason: null },
+      });
+      await store.saveProvider(paired('a'), 'v1.sealed-a');
+      await store.saveProvider(paired('b'), 'v1.sealed-b');
+      await store.saveProvider(record('token'), 'v1.sealed-token');
+      await store.saveProvider(paired('no-secret'));
+      await store.saveProvider({ ...paired('ended'), auth: {
+        method: 'browser_session', state: 'needs_connect', keptIn: 'chrome', account: null, connectedAt: null, reason: null,
+      } }, 'v1.ended');
+      expect(await store.readRelayCredentials([])).toEqual([]);
+      expect(await store.readRelayCredentials(['a', 'a', 'token', 'no-secret', 'ended', 'missing'])).toEqual([
+        { id: 'a', baseUrl: paired('a').baseUrl, credentials: 'v1.sealed-a' },
+      ]);
+      await store.saveProvider(paired('a'), 'v1.rotated');
+      await store.saveProvider(paired('b'), null);
+      expect(await store.readRelayCredentials(['a', 'b'])).toEqual([{ id: 'a', baseUrl: paired('a').baseUrl, credentials: 'v1.rotated' }]);
+    });
+
     it('lists every provider with its last read in one go, sending again only the reads that changed', async () => {
       const read = (balanceRaw: number, observedAt = T(2)) => ({ sync: { groups: [], listed: [], logs: [], unpricedModels: [], balanceRaw }, observedAt });
       await store.saveProvider(record('b', T(2)));
@@ -173,6 +194,17 @@ for (const kind of ['memory', 'postgres'] as const) {
     it('merges logs by id, replaces what a read covers, drops old ones, and reads the newest oldest first', async () => {
       await store.saveProvider(record('p'));
       await store.mergeLogs('p', 'usage', [usage('b', T(2)), usage('a', T(1)), usage('c', T(3))]);
+      await store.saveProvider(record('other'));
+      await store.mergeLogs('other', 'usage', [{ ...usage('z', T(2)), upstreamId: 'other' }]);
+      const batches = await Promise.all(Array.from({ length: 15 }, () => Promise.all([
+        store.readLogs('p', 'usage', { limit: 2 }),
+        store.readLogs('p', 'usage', { since: T(3) }),
+        store.readLogs('other', 'usage'),
+        store.readLogs('p', 'error'),
+        store.readLogs('missing', 'test'),
+      ])));
+      for (const batch of batches) expect(batch.map(rows => ids(rows))).toEqual([['b', 'c'], ['c'], ['z'], [], []]);
+      expect(batches[0]![0][0]).not.toBe(batches[1]![0][0]);
       await store.mergeLogs('p', 'usage', [{ ...usage('b', T(2)), outputTokens: 9 }, usage('d', T(4))], { dropBefore: T(1, 12) });
       expect((await store.readLogs('p', 'usage')).map(log => [log.id, log.outputTokens])).toEqual([['b', 9], ['c', 1], ['d', 1]]);
       expect(ids(await store.readLogs('p', 'usage', { limit: 2 }))).toEqual(['c', 'd']);

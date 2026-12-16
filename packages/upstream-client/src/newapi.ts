@@ -1,4 +1,5 @@
 import type { LogChannel, LogKey, MarketplaceCharge, PriceComponents, UsageLog, ProviderErrorLog } from '@kineticrouter/portal-contract/upstreams';
+import { errorText } from './error-text.js';
 import type { ListedPrice, NormalizedGroup, PlatformAdapter } from './adapter.js';
 import { pricesFromRatios } from './derive.js';
 import { labelLogs } from './marketplace.js';
@@ -377,7 +378,7 @@ export function newApiErrors(raw: unknown, upstreamId: string): ProviderErrorLog
     return {
       id: `${upstreamId}:err:${newApiErrorKey(item)}`, upstreamId, at: new Date((finite(item.created_at) ?? 0) * 1000).toISOString(),
       group: text(item.group) || null, model: text(item.model_name, 'unknown'),
-      status: finite(other.status_code) ?? 0, type: text(other.error_type), message: text(item.content, 'Request failed'),
+      status: finite(other.status_code) ?? 0, type: text(other.error_type), message: errorText(text(item.content, 'Request failed')),
       ...optional('channel', newApiChannel(item, other)), ...optional('key', newApiKey(item)),
     };
   });

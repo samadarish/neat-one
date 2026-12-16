@@ -107,11 +107,11 @@ export function Overview() {
   // Hiding or resolving the last item of a kind should never leave an empty list under a disabled chip.
   const activeKind = items.some(item => item.kind === kind) ? kind : 'all';
   const shown = activeKind === 'all' ? items : items.filter(item => item.kind === activeKind);
-  const statusOf = (id: string) => health?.providers.find(entry => entry.upstreamId === id);
-  const runwayOf = (id: string) => attention.runway?.find(entry => entry.upstreamId === id);
+  const statuses = new Map(health?.providers.map(entry => [entry.upstreamId, entry]));
+  const runways = new Map(attention.runway?.map(entry => [entry.upstreamId, entry]));
   // Down or out of balance first, then degraded or running low, then the rest by health; each by name.
   const rank = (id: string) => {
-    const status = statusOf(id)?.status ?? 'idle', left = runwayOf(id)?.status;
+    const status = statuses.get(id)?.status ?? 'idle', left = runways.get(id)?.status;
     if (status === 'down' || left === 'empty' || left === 'critical') return 0;
     if (status === 'degraded' || left === 'low') return 1;
     return 2 + severity[status];
@@ -172,11 +172,11 @@ export function Overview() {
           <div className="data-table-wrap"><table className="data-table pd-mini-list">
             <thead><tr><th>Provider</th><th>Health</th><th className="align-right">Balance</th></tr></thead>
             <tbody>{!providers.length && <tr><td colSpan={3}><Link className="pd-link" to="/admin/providers/list">Connect your first provider <ArrowRight size={13} /></Link></td></tr>}{providers.slice(0, OVERVIEW_PROVIDERS).map(upstream => {
-              const status = statusOf(upstream.id);
+              const status = statuses.get(upstream.id);
               return <tr key={upstream.id}>
                 <td><Link className="pd-row-link" to={`/admin/providers/${upstream.id}`}><UpstreamIcon upstream={upstream} size={18} /><span className="pd-model">{upstream.name}</span></Link></td>
                 <td>{status ? <span className="pd-inline"><HealthBadge status={status.status} /><small className="pd-muted mono">{pct(status.successPct)}</small></span> : <span className="pd-muted">No traffic</span>}</td>
-                <td className="align-right"><span className="mono">{balance(upstream.balanceRaw === null ? null : upstream.balanceRaw * upstream.funding.unitsPerRawUnit, upstream.funding.unit)}</span><RunwayNote runway={runwayOf(upstream.id)} /></td>
+                <td className="align-right"><span className="mono">{balance(upstream.balanceRaw === null ? null : upstream.balanceRaw * upstream.funding.unitsPerRawUnit, upstream.funding.unit)}</span><RunwayNote runway={runways.get(upstream.id)} /></td>
               </tr>;
             })}
             {providers.length > OVERVIEW_PROVIDERS && <tr className="pd-mini-more"><td colSpan={3}><Link className="pd-link" to="/admin/providers/list?sort=attention">{providers.length - OVERVIEW_PROVIDERS} more <ArrowRight size={13} /></Link></td></tr>}</tbody>

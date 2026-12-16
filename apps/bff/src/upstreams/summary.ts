@@ -1,7 +1,34 @@
-import type { AttentionKind, CompareReport, ErrorReport, GroupModelPrice, HealthReport, MarginReport, OwnBackground, PriceChange, Runway, Upstream, UpstreamsSummary } from '@kineticrouter/portal-contract/upstreams';
+import type { AttentionKind, CompareReport, ErrorReport, GroupModelPrice, HealthReport, MarginReport, OwnBackground, OverviewErrors, OverviewHealth, OverviewVerdict, PriceChange, ProviderVerdict, Runway, Upstream, UpstreamsSummary } from '@kineticrouter/portal-contract/upstreams';
 import type { ChangeService } from './changes.js';
 import type { OwnService } from './own.js';
 import type { UpstreamService } from './service.js';
+
+/** Only send the data displayed on Overview and Providers. In particular, raw
+ * error samples, account names and detailed traffic strips stay on their tabs. */
+export function overviewHealth(report: HealthReport): OverviewHealth {
+  const { requests, failed, successPct, statuses } = report.totals;
+  return {
+    totals: { requests, failed, successPct, statuses },
+    providers: report.providers.map(({ upstreamId, status, successPct }) => ({ upstreamId, status, successPct })),
+    rows: report.rows.filter(row => row.reasons.length).map(({ upstreamId, upstreamName, group, model, reasons }) =>
+      ({ upstreamId, upstreamName, group, model, reasons })),
+  };
+}
+
+export function overviewErrors(report: ErrorReport): OverviewErrors {
+  return {
+    issues: report.issues.filter(issue => issue.urgent).map(({ id, urgent, ongoing, upstreamId, upstreamName, title, message, own, panel, lastAt, action }) =>
+      ({ id, urgent, ongoing, upstreamId, upstreamName, title, message, own, panel, lastAt, action })),
+  };
+}
+
+export function overviewVerdicts(verdicts: ProviderVerdict[]): OverviewVerdict[] {
+  return verdicts.map(({ upstreamId, upstreamName, verdict, gainUsd, cheaperFor, fillsGaps, servingFor, lines }) => {
+    const top = lines.find(line => line.kind === 'cheaper');
+    return { upstreamId, upstreamName, verdict, gainUsd, cheaperFor, fillsGaps, servingFor,
+      lines: top ? [{ kind: top.kind, model: top.model, groupName: top.groupName }] : [] };
+  });
+}
 
 /** A Needs attention item to fix now, by the key and kind the console's Overview gives it. */
 export type UrgentItem = { key: string; kind: AttentionKind };

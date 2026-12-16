@@ -1,4 +1,5 @@
 import type { LogKey, PriceComponents, UsageLog, ProviderErrorLog } from '@kineticrouter/portal-contract/upstreams';
+import { errorText } from './error-text.js';
 import type { ListedPrice, ModelListing, NormalizedGroup, PlatformAdapter, UnpricedModel } from './adapter.js';
 import { TOKENS_PER_PRICE_UNIT, finite, list, record, text, tidy } from './units.js';
 
@@ -259,15 +260,15 @@ function endpointOf(value: unknown): string | undefined {
   return /^\/[\w./-]{1,100}$/.test(path) ? path : undefined;
 }
 
-/** `/api/v1/usage/errors`: your failed requests on this panel, with `category` and the raw `error_body`. */
+/** `/api/v1/usage/errors`: your failed requests on this panel, with `category` and a bounded excerpt of `error_body`. */
 export function sub2apiErrors(raw: unknown, upstreamId: string): ProviderErrorLog[] {
   const payload = data(raw);
   const items = Array.isArray(payload) ? payload : list(record(payload).items);
   return items.map(record).map(item => ({
     id: `${upstreamId}:err:${text(item.id)}`, upstreamId, at: new Date(text(item.created_at)).toISOString(),
     group: text(item.group_name ?? record(item.group).name) || null, model: text(item.model, 'unknown'),
-    status: finite(item.status_code) ?? 0, type: text(item.category), message: text(item.message, 'Request failed'),
-    ...(text(item.error_body) ? { body: text(item.error_body) } : {}),
+    status: finite(item.status_code) ?? 0, type: text(item.category), message: errorText(text(item.message, 'Request failed')),
+    ...(text(item.error_body) ? { body: errorText(text(item.error_body), 'body') } : {}),
     ...sub2apiKey(item),
   }));
 }

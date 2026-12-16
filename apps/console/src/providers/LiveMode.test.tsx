@@ -105,6 +105,8 @@ function api(meta: UpstreamsMeta, extra: Record<string, Answer> = {}) {
     [`/admin/upstreams/${id}/probe`]: probePlan,
     [`/admin/upstreams/${id}/probe/plan`]: probeRun,
     '/admin/upstreams/verdicts': [verdict],
+    '/admin/upstreams/verdicts?view=overview': [verdict],
+    '/admin/upstreams/health?window=24h&view=overview': health,
     '/admin/upstreams/margins': margins,
     '/admin/upstreams/own': own,
     '/admin/upstreams/own/log': [applied],

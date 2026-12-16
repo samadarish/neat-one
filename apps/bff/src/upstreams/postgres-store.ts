@@ -258,6 +258,32 @@ function ticketFrom(row: TicketRow): StoredConnectTicket {
   };
 }
 
+/**
+ * Combine independent history reads issued together by the dashboard. Each slot
+ * gets its own rows, including repeated provider IDs. Flush on the microtask
+ * boundary, before any database I/O completes. Keep batches small because a
+ * busy provider's entire usage window can be large. Never cache a result.
+ */
+function batchReads<Input, Row extends { slot: number }>(size: number, fetch: (inputs: Input[]) => Promise<Row[]>) {
+  let pending: { inputs: Input[]; rows: Promise<Row[][]> } | undefined;
+  return (input: Input): Promise<Row[]> => {
+    if (!pending) {
+      const inputs: Input[] = [];
+      const rows = Promise.resolve().then(async () => {
+        if (pending?.inputs === inputs) pending = undefined;
+        const groups = inputs.map((): Row[] => []);
+        for (const row of await fetch(inputs)) groups[row.slot - 1]!.push(row);
+        return groups;
+      });
+      pending = { inputs, rows };
+    }
+    const { inputs, rows } = pending;
+    const index = inputs.push(input) - 1;
+    if (inputs.length === size) pending = undefined;
+    return rows.then(groups => groups[index]!);
+  };
+}
+
 /** At most `size` calls at once. The rest wait here, not in the pool's queue, which gives up after connectionTimeoutMillis. */
 class Gate {
   private active = 0;
@@ -382,6 +408,14 @@ export class PostgresUpstreamStore implements UpstreamStore {
   async readCredentials(id: string): Promise<string | undefined> {
     return (await this.query<{ credentials: string | null }>('SELECT credentials FROM kr_upstreams_providers WHERE id=$1', [id]))[0]?.credentials ?? undefined;
   }
+  async readRelayCredentials(ids: readonly string[]) {
+    if (!ids.length) return [];
+    return this.query<{ id: string; baseUrl: string; credentials: string }>(`
+      SELECT id, data->>'baseUrl' AS "baseUrl", credentials
+      FROM kr_upstreams_providers
+      WHERE id = ANY($1::text[]) AND credentials IS NOT NULL AND data->>'platform' = 'sub2api'
+        AND data->'auth' @> '{"method":"browser_session","keptIn":"chrome","state":"connected"}'::jsonb`, [ids]);
+  }
   async deleteProvider(id: string): Promise<boolean> {
     // Its snapshot, sync points, logs and price changes go with it (ON DELETE CASCADE). Its changes stay in the log;
     // what Stage 3 made there and has removed goes (the route refuses the delete while anything else is left).
@@ -433,9 +467,14 @@ export class PostgresUpstreamStore implements UpstreamStore {
 
   // ---------------------------------------------------------------- Sync points
 
+  private readonly pointsByProvider = batchReads<string, Parameters<typeof pointFrom>[0] & { slot: number }>(32, ids =>
+    this.query(`SELECT r.slot::int, p.at, p.last_seen_at, p.data
+      FROM unnest($1::text[]) WITH ORDINALITY AS r(id, slot)
+      JOIN kr_upstreams_sync_points p ON p.upstream_id = r.id
+      ORDER BY r.slot, p.at`, [ids]));
+
   async listSyncPoints(id: string): Promise<StoredSyncPoint[]> {
-    const rows = await this.query<Parameters<typeof pointFrom>[0]>('SELECT at,last_seen_at,data FROM kr_upstreams_sync_points WHERE upstream_id=$1 ORDER BY at', [id]);
-    return rows.map(pointFrom);
+    return (await this.pointsByProvider(id)).map(pointFrom);
   }
   async saveSyncPoint(id: string, point: StoredSyncPoint): Promise<void> {
     await this.transaction(async client => {
@@ -477,12 +516,27 @@ export class PostgresUpstreamStore implements UpstreamStore {
       }
     });
   }
+  // LIMIT applies to each request separately. Select the newest rows first,
+  // then return them oldest first, with the log ID breaking timestamp ties.
+  private readonly logsByProvider = batchReads<
+    { id: string; kind: ProviderLogKind; since: string | null; limit: number },
+    { slot: number; data: ProviderLog<ProviderLogKind> }
+  >(12, requests => this.query(`
+    SELECT r.slot::int, l.data
+    FROM unnest($1::text[], $2::text[], $3::text[], $4::bigint[])
+      WITH ORDINALITY AS r(provider, kind, since, take, slot)
+    CROSS JOIN LATERAL (
+      SELECT data, at, id FROM kr_upstreams_logs
+      WHERE upstream_id = r.provider AND kind = r.kind AND (r.since IS NULL OR at >= r.since)
+      ORDER BY at DESC, id DESC LIMIT r.take
+    ) AS l
+    ORDER BY r.slot, l.at, l.id`, [
+    requests.map(r => r.id), requests.map(r => r.kind), requests.map(r => r.since), requests.map(r => r.limit),
+  ]));
+
   async readLogs<K extends ProviderLogKind>(id: string, kind: K, options: { since?: string; limit?: number } = {}): Promise<Array<ProviderLog<K>>> {
-    const rows = await this.query<{ data: ProviderLog<K> }>(`SELECT data FROM (
-        SELECT data, at, id FROM kr_upstreams_logs WHERE upstream_id=$1 AND kind=$2 AND ($3::text IS NULL OR at >= $3)
-        ORDER BY at DESC, id DESC LIMIT $4
-      ) AS newest ORDER BY at, id`, [id, kind, options.since ?? null, Math.max(0, Math.floor(options.limit ?? LOGS_READ_LIMIT))]);
-    return rows.map(row => row.data);
+    const rows = await this.logsByProvider({ id, kind, since: options.since ?? null, limit: Math.max(0, Math.floor(options.limit ?? LOGS_READ_LIMIT)) });
+    return rows.map(row => row.data as ProviderLog<K>);
   }
   async hasOldLogIds(id: string): Promise<boolean> {
     // Ids only, and it stops at the first one found (the store.ts memory version says the same).
@@ -496,8 +550,17 @@ export class PostgresUpstreamStore implements UpstreamStore {
 
   // ---------------------------------------------------------------- Price changes
 
+  private readonly changesByProvider = batchReads<string, { slot: number; data: StoredPriceChange }>(32, ids =>
+    this.query(`SELECT r.slot::int, p.data
+      FROM unnest($1::text[]) WITH ORDINALITY AS r(id, slot)
+      JOIN kr_upstreams_price_changes p ON p.upstream_id = r.id
+      ORDER BY r.slot, p.at DESC, p.id`, [ids]));
+
   async listPriceChanges(id?: string): Promise<StoredPriceChange[]> {
-    return (await this.query<{ data: StoredPriceChange }>('SELECT data FROM kr_upstreams_price_changes WHERE ($1::text IS NULL OR upstream_id=$1) ORDER BY at DESC, id', [id ?? null])).map(row => row.data);
+    const rows = id === undefined
+      ? await this.query<{ data: StoredPriceChange }>('SELECT data FROM kr_upstreams_price_changes ORDER BY at DESC, id')
+      : await this.changesByProvider(id);
+    return rows.map(row => row.data);
   }
   async savePriceChanges(id: string, changes: StoredPriceChange[]): Promise<void> {
     await this.transaction(async client => {

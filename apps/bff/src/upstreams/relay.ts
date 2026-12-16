@@ -4,6 +4,7 @@ import {
   type RelayJob, type RelayPollInput, type RelayPollResult, type RelayResultInput,
 } from '@kineticrouter/portal-contract/upstreams';
 import { originOf } from '@kineticrouter/upstream-client';
+import { UpstreamsError } from './errors.js';
 import { needsConnect } from './browser-session.js';
 import type { UpstreamContext } from './context.js';
 import { Sub2ApiClient, Sub2ApiError } from '@kineticrouter/sub2api-client';
@@ -62,8 +63,8 @@ type Queued = {
 
 type Waiter = { ids: ReadonlySet<string>; wake(): void };
 
-/** The pairing a provider's sign-in kept in Chrome has: the hash of its secret. Null when it has none (any more). */
-export type RelayVerifier = (providerId: string) => Promise<{ secretHash: string } | null>;
+/** Current hashes for the requested Chrome pairings. Unpaired IDs are absent. */
+export type RelayVerifier = (providerIds: readonly string[]) => Promise<ReadonlyMap<string, string>>;
 
 export const sha256Hex = (text: string): string => createHash('sha256').update(text).digest('hex');
 
@@ -107,9 +108,12 @@ export class BrowserRelay {
   private readonly open = new Map<string, Queued>();
   private readonly waiters = new Set<Waiter>();
   /** When Chrome last checked in for each provider (ms), and how many of its polls wait now. */
-  private readonly seen = new Map<string, number>();
+  // Keep the same object during a pairing. A multi-request read can tell if
+  // its pairing was replaced, even if Chrome reconnected in the same millisecond.
+  private readonly seen = new Map<string, { at: number }>();
   private readonly waiting = new Map<string, number>();
   private closed = false;
+  private pairingRevision = 0;
 
   constructor(
     private readonly verify: RelayVerifier,
@@ -125,16 +129,20 @@ export class BrowserRelay {
 
   /** Whether Chrome is checking in for this provider now, and when it last did. */
   status(providerId: string): { online: boolean; lastSeenAt: string | null } {
-    const seen = this.seen.get(providerId);
+    const seen = this.seen.get(providerId)?.at;
     return { online: this.online(providerId), lastSeenAt: seen ? new Date(seen).toISOString() : null };
   }
 
   /** Counts as a check-in: Chrome just paired this provider (Connect), so the first sync may go through it at once. */
-  touch(providerId: string): void { this.seen.set(providerId, this.now()); }
+  touch(providerId: string): void {
+    const pairing = this.seen.get(providerId);
+    if (pairing) pairing.at = this.now();
+    else this.seen.set(providerId, { at: this.now() });
+  }
 
   online(providerId: string): boolean {
     if ((this.waiting.get(providerId) ?? 0) > 0) return true;
-    const seen = this.seen.get(providerId);
+    const seen = this.seen.get(providerId)?.at;
     return seen !== undefined && this.now() - seen < RELAY_ONLINE_MS;
   }
 
@@ -145,7 +153,7 @@ export class BrowserRelay {
    * more once taken (the outcome is then unknown).
    */
   send(providerId: string, request: Pick<RelayJob, 'method' | 'path' | 'headers' | 'body'>, timeoutMs = DEFAULT_CALL_MS): Promise<RelayReply> {
-    if (this.closed || !this.online(providerId)) return Promise.reject(failure('UNREACHABLE', chromeOffline(this.seen.get(providerId)), true));
+    if (this.closed || !this.online(providerId)) return Promise.reject(failure('UNREACHABLE', chromeOffline(this.seen.get(providerId)?.at), true));
     const job: RelayJob = { jobId: randomBytes(16).toString('base64url'), providerId, ...request, timeoutMs: Math.max(1_000, Math.min(RELAY_CALL_MAX_MS, Math.round(timeoutMs))) };
     return new Promise<RelayReply>((resolve, reject) => {
       const queued: Queued = {
@@ -177,18 +185,21 @@ export class BrowserRelay {
 
   /** The pairings of a poll or result whose secret matches: the rest are unknown here. */
   private async checked(pairings: RelayPollInput['pairings']): Promise<{ known: string[]; forget: string[] }> {
-    const known: string[] = [];
-    const forget: string[] = [];
+    const unique = new Map<string, string | null>();
     for (const { providerId, secret } of pairings) {
-      let pairing: { secretHash: string } | null = null;
-      if (PROVIDER_ID.test(providerId)) {
-        // A storage failure is not "unknown": the extension keeps the pairing and checks in again.
-        pairing = await this.verify(providerId);
-      }
-      if (pairing && hashMatches(secret, pairing.secretHash)) known.push(providerId);
-      else forget.push(providerId);
+      // Never accept a provider and tell Chrome to forget it in the same poll.
+      const previous = unique.get(providerId);
+      unique.set(providerId, previous === undefined || previous === secret ? secret : null);
     }
-    return { known: [...new Set(known)], forget: [...new Set(forget)] };
+    const ids = [...unique.keys()].filter(id => PROVIDER_ID.test(id) && unique.get(id) !== null);
+    const active = ids.length ? await this.verify(ids) : new Map<string, string>();
+    const known: string[] = [], forget: string[] = [];
+    for (const [id, secret] of unique) {
+      const hash = active.get(id);
+      if (secret && hash && hashMatches(secret, hash)) known.push(id);
+      else forget.push(id);
+    }
+    return { known, forget };
   }
 
   /** Hands over the calls queued for `ids`, at most JOBS_PER_POLL, and starts their answer timers. */
@@ -217,17 +228,26 @@ export class BrowserRelay {
    * connected again, or set to another sign-in): the extension drops them.
    */
   async poll(input: RelayPollInput, signal?: AbortSignal): Promise<RelayPollResult> {
+    if (this.closed || signal?.aborted) return { jobs: [], forget: [] };
+    // A store read that overlaps a credential change can describe an old pairing.
+    // Let Chrome poll again with no lost pairings and no jobs handed over.
+    const revision = this.pairingRevision;
     const { known, forget } = await this.checked(input.pairings);
+    if (revision !== this.pairingRevision) return { jobs: [], forget: [] };
     if (!known.length || this.closed || signal?.aborted) return { jobs: [], forget };
     const mark = (step: 1 | -1) => {
       for (const id of known) {
-        this.seen.set(id, this.now());
+        if (step === 1 || this.seen.has(id)) this.touch(id);
         const count = (this.waiting.get(id) ?? 0) + step;
         if (count > 0) this.waiting.set(id, count); else this.waiting.delete(id);
       }
     };
     const jobs = this.take(known);
     if (jobs.length) { mark(1); mark(-1); return { jobs, forget }; }
+    // Chrome sends one poll per batch. Allow a replacement to overlap a slow disconnect.
+    if (known.some(id => (this.waiting.get(id) ?? 0) >= 2)) {
+      throw new UpstreamsError(429, 'RATE_LIMITED', 'A check-in is already waiting. Try again shortly.');
+    }
     mark(1);
     try {
       await new Promise<void>(resolve => {
@@ -249,7 +269,9 @@ export class BrowserRelay {
     if (signal?.aborted || this.closed) return { jobs: [], forget };
     const ready = new Set(known.filter(id => this.queues.has(id)));
     if (!ready.size) return { jobs: [], forget };
+    const beforeCheck = this.pairingRevision;
     const current = await this.checked(input.pairings.filter(pair => ready.has(pair.providerId)));
+    if (beforeCheck !== this.pairingRevision) return { jobs: [], forget };
     return {
       jobs: signal?.aborted || this.closed ? [] : this.take(current.known),
       forget: [...new Set([...forget, ...current.forget])],
@@ -264,9 +286,9 @@ export class BrowserRelay {
 
   /** POST …/result, for a pairing `knows` accepted: how one call went. `accepted` is false when the call is unknown, already answered, or not this pairing's. */
   result(providerId: string, input: RelayResultInput): { accepted: boolean } {
-    this.seen.set(providerId, this.now());
     const queued = this.open.get(input.jobId);
     if (!queued || !queued.taken || queued.job.providerId !== providerId) return { accepted: false };
+    this.touch(providerId);
     const { outcome } = input;
     if (outcome.kind === 'reply') {
       if (byteLength(outcome.body) > PROVIDER_RELAY_MAX_REPLY_BYTES) queued.reject(failure('TOO_LARGE', 'The panel’s reply was too large to read.', false));
@@ -283,9 +305,17 @@ export class BrowserRelay {
     return { accepted: true };
   }
 
-  /** Drops what is queued for a provider whose pairing ended (nothing of it was sent). */
+  /** A replacement sign-in must not inherit old jobs, waiting polls or online status. */
   drop(providerId: string): void {
-    for (const queued of [...this.queues.get(providerId) ?? []]) queued.reject(failure('UNREACHABLE', 'The sign-in kept in your Chrome ended, so nothing was sent.', true));
+    this.pairingRevision++;
+    this.seen.delete(providerId);
+    for (const waiter of this.waiters) if (waiter.ids.has(providerId)) waiter.wake();
+    for (const call of this.open.values()) {
+      if (call.job.providerId !== providerId) continue;
+      call.reject(failure('UNREACHABLE', call.taken
+        ? 'The Chrome pairing changed before the reply arrived. Check the result before retrying.'
+        : 'The Chrome pairing ended before the request was sent.', !call.taken));
+    }
   }
 
   /** At shutdown: waiting polls answer with nothing, and queued calls fail as not sent. */
@@ -327,12 +357,14 @@ export class BrowserRelay {
 
   /** The relay a read of one provider uses (transport.ts PanelRelay). */
   panel(context: Pick<UpstreamContext, 'edit'>, record: Pick<UpstreamRecord, 'id' | 'baseUrl'>): PanelRelay {
+    const pairing = this.seen.get(record.id);
+    const current = () => pairing === this.seen.get(record.id);
+    const fetch = this.fetchFor(record.id, originOf(record.baseUrl));
     return {
-      fetch: this.fetchFor(record.id, originOf(record.baseUrl)),
+      fetch: (...args) => current() ? fetch(...args) : Promise.reject(failure('UNREACHABLE', 'The Chrome pairing changed. Start the request again.', true)),
       end: async code => {
         const reason = chromeSignInEnded(code);
-        await endChromeSignIn(context, record.id, reason);
-        this.drop(record.id);
+        await endChromeSignIn(context, record.id, reason, current);
         return new TransportError('AUTH_REJECTED', reason);
       },
     };
@@ -344,10 +376,13 @@ export class BrowserRelay {
  * Connect again (with why), and the pairing is dropped, so the extension
  * forgets it on its next check-in.
  */
-export async function endChromeSignIn(context: Pick<UpstreamContext, 'edit'>, id: string, reason: string): Promise<void> {
+async function endChromeSignIn(context: Pick<UpstreamContext, 'edit'>, id: string, reason: string, stillPaired: () => boolean): Promise<void> {
   let drop = false;
   try {
     await context.edit(id, current => {
+      // Check under the provider's edit lock. Saving the cleared credential
+      // also drops the pairing. A delayed refusal cannot revoke a newer one.
+      if (!stillPaired()) return;
       if (current.auth.method !== 'browser_session' || current.auth.keptIn !== 'chrome' || current.auth.state !== 'connected') return;
       current.auth = { ...needsConnect(reason, current.auth.account, current.auth.connectedAt), keptIn: 'chrome' };
       current.credentialsRejected = false;

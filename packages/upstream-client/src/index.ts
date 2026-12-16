@@ -9,6 +9,7 @@ export * from './cost.js';
 export * from './derive.js';
 export * from './domains.js';
 export * from './errors.js';
+export { errorText as providerErrorText } from './error-text.js';
 export * from './health.js';
 export * from './history.js';
 export * from './keys.js';
