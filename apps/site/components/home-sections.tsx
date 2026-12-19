@@ -22,7 +22,7 @@ const popular = ['anthropic', 'openai', 'grok'].flatMap((provider) => {
 function PriceCard({ item }: { item: (typeof popular)[number] }) {
   const status = providerDisplayStatus(item.providerId);
   return (
-    <SiteLink href={`/models/${item.id}`} className="surface site-card group block p-4 transition">
+    <SiteLink href={`/models/${item.id}`} className="surface site-card group block min-w-0 p-4 transition">
       <div className="flex items-start gap-3"><ProviderLogo provider={item.providerId} className="mt-0.5 h-6 w-6 shrink-0" /><div className="min-w-0"><h3 className="truncate text-xs font-semibold">{item.provider}: {item.name}</h3><p className="mt-1 truncate font-mono text-xs text-muted-foreground">{item.id} · {status.modelAccessState === 'reference' ? 'Reference' : status.badgeLabel}</p></div></div>
       <div className="mt-4"><PriceDiscount model={item.model} /></div><div className="mt-4 overflow-hidden rounded-lg border border-border bg-muted/30 text-xs"><div className="grid grid-cols-3 border-b border-border px-3 py-2 font-semibold"><span>Per 1M tokens</span><span className="text-primary">kineticRouter</span><span className="text-right">Official ref.</span></div>{[['Input', item.input, item.oi], ['Output', item.output, item.oo], ['Cache read', item.cache, item.oc]].map((row) => <div key={row[0]} className="grid grid-cols-3 border-b border-border/50 px-3 py-2 last:border-0"><span className="text-muted-foreground">{row[0]}</span><span className="text-right text-primary">{row[1]}</span><span className="text-right text-muted-foreground">{row[2]}</span></div>)}</div>
     </SiteLink>

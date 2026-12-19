@@ -244,6 +244,37 @@ textarea:focus-visible {
   object-position: 60% 50%;
 }
 
+.home-hero-motion {
+  pointer-events: none;
+  opacity: 0;
+}
+
+.home-hero-motion[data-ready] { opacity: 1; }
+
+.home-hero-playback {
+  position: absolute;
+  z-index: 4;
+  right: clamp(.5rem, 1vw, 1rem);
+  bottom: clamp(.5rem, 1vw, 1rem);
+  display: grid;
+  width: 2rem;
+  height: 2rem;
+  place-items: center;
+  border: 1px solid rgb(255 255 255 / .44);
+  border-radius: 50%;
+  color: white;
+  background: rgb(5 12 16 / .6);
+  cursor: pointer;
+  transition: opacity .18s ease-out;
+}
+
+.home-hero-playback:focus-visible { outline: 2px solid white; outline-offset: 2px; }
+.home-hero-visual:has(.home-hero-playback[data-playing='false']) .home-hero-period { animation-play-state: paused; }
+
+@media (hover: hover) and (pointer: fine) {
+  .home-hero-visual:not(:hover, :focus-within) .home-hero-playback[data-playing='true'] { opacity: 0; }
+}
+
 .home-hero-scrim {
   z-index: 2;
   background:
@@ -631,6 +662,7 @@ main[data-route-enter] { animation: kr-rise-in var(--motion-slow) var(--ease-out
    slides, lifts, scales, turns, glides or changes size, and anything that
    changes position does so at once. Keep this block last so it wins. */
 @media (prefers-reduced-motion: reduce) {
+  .home-hero-period { animation: none; }
   *, *::before, *::after { scroll-behavior: auto !important; }
   /* Tailwind's transition utilities include transforms: keep only colour and opacity. */
   .transition, .transition-all, .transition-transform { transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, opacity, box-shadow; }
