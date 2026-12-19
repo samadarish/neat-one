@@ -67,17 +67,24 @@ export class LiveTrafficService {
 
   async read(accountId: string, source: LiveTrafficSource): Promise<LiveTraffic> {
     const now = this.now();
-    this.forgetIdle(now, accountId);
+    this.makeRoom(now, !this.accounts.has(accountId));
     let account = this.accounts.get(accountId);
     if (!account) {
       account = { fetchedAt: 0, holdUntil: 0, refreshes: 0, lastRead: now, errors: null };
-      this.accounts.set(accountId, account);
+    } else {
+      // Keep the map in last-read order, including reads that join a pending refresh.
+      this.accounts.delete(accountId);
     }
+    this.accounts.set(accountId, account);
     account.lastRead = now;
     if (account.snapshot && (now - account.fetchedAt < this.settings.pollMs || account.holdUntil > now)) return this.view(account, now);
     if (account.pending) return account.pending;
     const current = account;
-    const pending = this.refresh(current, source).finally(() => { if (current.pending === pending) current.pending = undefined; });
+    const pending = this.refresh(current, source).finally(() => {
+      if (current.pending === pending) current.pending = undefined;
+      // All slots may have been busy when this read started.
+      if (this.accounts.size > this.settings.maxAccounts) this.makeRoom(this.now(), false);
+    });
     current.pending = pending;
     return pending;
   }
@@ -122,14 +129,12 @@ export class LiveTrafficService {
     };
   }
 
-  private forgetIdle(now: number, keep: string) {
-    for (const [id, account] of this.accounts) if (now - account.lastRead > this.settings.idleMs && !account.pending) this.accounts.delete(id);
-    // Least recently asked first. The account being read is never the one dropped.
-    while (this.accounts.size >= this.settings.maxAccounts) {
-      let oldest: string | undefined, oldestRead = Infinity;
-      for (const [id, account] of this.accounts) if (id !== keep && !account.pending && account.lastRead < oldestRead) { oldest = id; oldestRead = account.lastRead; }
-      if (oldest === undefined) break;
-      this.accounts.delete(oldest);
+  private makeRoom(now: number, adding: boolean) {
+    const target = this.settings.maxAccounts - Number(adding);
+    for (const [id, account] of this.accounts) {
+      // Everything after the first recent entry was read at least as recently.
+      if (this.accounts.size <= target && now - account.lastRead <= this.settings.idleMs) break;
+      if (!account.pending) this.accounts.delete(id);
     }
   }
 }

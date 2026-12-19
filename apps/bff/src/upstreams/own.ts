@@ -1359,7 +1359,7 @@ export class OwnService {
    */
   async seedLog(now = Date.now()): Promise<void> {
     await this.exclusive(async () => {
-      if ((await this.store.listChanges()).length) return;
+      if ((await this.store.changeSummary()).total) return;
       const { accounts, refs } = await this.picture();
       const account = accounts.find(item => item.id === '101');
       if (!account?.baseUrl || !account.match.upstreamId) return;

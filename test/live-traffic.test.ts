@@ -67,6 +67,29 @@ describe('live traffic service', () => {
     await expect(service.read('42', working.source)).resolves.toMatchObject({ limited: false });
   });
 
+  it('keeps all slots on a hit and evicts the least recently read account on a miss', async () => {
+    const service = new LiveTrafficService(settings, () => 0);
+    const { calls, source } = counting();
+    for (const id of ['a', 'b', 'c', 'a']) await service.read(id, source);
+    expect(service.size).toBe(3);
+    for (const id of ['d', 'a', 'c']) await service.read(id, source);
+    expect(calls.requests).toBe(4);
+    await service.read('b', source);
+    expect(calls.requests).toBe(5);
+  });
+
+  it('keeps pending polls shared and trims temporary overflow when they settle', async () => {
+    const service = new LiveTrafficService({ ...settings, maxAccounts: 1 }, () => 0);
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const { calls, source } = counting({ requests: () => wait });
+    const reads = ['a', 'b', 'a'].map(id => service.read(id, source));
+    expect(calls.requests).toBe(2);
+    release();
+    await Promise.all(reads);
+    expect(service.size).toBe(1);
+  });
+
   it('forgets accounts nobody is watching and caps how many it holds', async () => {
     let now = 0;
     const service = new LiveTrafficService(settings, () => now);

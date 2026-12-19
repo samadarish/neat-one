@@ -171,19 +171,31 @@ export type UsedModel = { groupId: string; model: string };
 function soldModels(payloads: Record<string, unknown>, earlier: UsedModel[] = []) {
   const rawGroups = items(payloads.groups).map(record);
   const channels = items(payloads.channels).map(record).filter(channel => text(channel.status, 'active') === 'active');
-  const used = new Map<string, string[]>();
-  const use = (groupId: string, model: string) => {
-    const models = used.get(groupId) ?? [];
-    if (!models.includes(model)) models.push(model);
-    used.set(groupId, models);
+  // Match the first active channel in source order, even when two share a group.
+  const channelByGroup = new Map<string, (typeof channels)[number]>();
+  for (const channel of channels) for (const group of list(channel.group_ids)) {
+    const id = text(group);
+    if (!channelByGroup.has(id)) channelByGroup.set(id, channel);
+  }
+  const used = new Map<string, Set<string>>();
+  const recordModel = (groupId: string, model: string) => {
+    let models = used.get(groupId);
+    if (!models) {
+      models = new Set();
+      used.set(groupId, models);
+    }
+    models.add(model);
   };
-  for (const item of items(payloads.usage).map(record)) use(text(item.group_id), text(item.model, 'unknown'));
-  for (const item of earlier) use(item.groupId, item.model);
+  for (const item of items(payloads.usage)) {
+    const row = record(item);
+    recordModel(text(row.group_id), text(row.model, 'unknown'));
+  }
+  for (const item of earlier) recordModel(item.groupId, item.model);
   const named = (entries: PricingEntry[]) => entries.flatMap(entry => list(entry.models).map(value => text(value))).filter(name => name && !name.endsWith('*'));
   return rawGroups.map(raw => {
     const id = text(raw.id);
     const own = list(raw.model_pricing).map(record);
-    const channel = channels.find(item => list(item.group_ids).map(value => text(value)).includes(id));
+    const channel = channelByGroup.get(id);
     const viaChannel = list(channel?.model_pricing).map(record);
     // A group sells the models it or its channel prices by name, and any model its customers used.
     const models = [...new Set([...named(own), ...named(viaChannel), ...(used.get(id) ?? [])])];

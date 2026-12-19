@@ -50,6 +50,7 @@ const SHOWS: ReadonlyArray<{ id: Exclude<Show, 'all'>; label: string; title: str
   { id: 'prices', label: 'Prices missing', title: 'Models it sells whose price is not known yet', keeps: upstream => upstream.counts.missing > 0 },
   { id: 'worth', label: 'Worth using', title: 'Would cost your groups less than what serves them now', keeps: (_, facts) => facts.verdict?.verdict === 'worth_it' },
 ];
+const compareName = new Intl.Collator('en', { sensitivity: 'base' }).compare;
 const SHOW_IDS: readonly Show[] = ['all', ...SHOWS.map(show => show.id)];
 
 function PriceCounts({ upstream }: { upstream: Upstream }) {
@@ -189,24 +190,40 @@ export function ProviderList({ onAdd, onEdit, onConnect, onNotice }: { onAdd(): 
     const statuses = new Map(health.data?.providers.map(item => [item.upstreamId, item]));
     const balances = new Map(runway.data?.map(item => [item.upstreamId, item]));
     const gains = new Map(verdicts.data?.map(item => [item.upstreamId, item]));
-    return (id: string): Facts => ({ status: statuses.get(id), left: balances.get(id), verdict: gains.get(id) });
-  }, [health.data, runway.data, verdicts.data]);
-  const { scoped, list } = useMemo(() => {
+    const facts = new Map<string, Facts>();
+    for (const { id } of upstreams.data ?? []) {
+      facts.set(id, { status: statuses.get(id), left: balances.get(id), verdict: gains.get(id) });
+    }
+    return (id: string) => facts.get(id)!;
+  }, [upstreams.data, health.data, runway.data, verdicts.data]);
+  const searchable = useMemo(() => (upstreams.data ?? []).map(upstream => ({
+    upstream, text: `${upstream.name} ${upstream.baseUrl} ${upstream.routes.map(route => route.url).join(' ')}`.toLowerCase(),
+  })), [upstreams.data]);
+  const { scoped, counted } = useMemo(() => {
     const term = search.trim().toLowerCase();
-    const scoped = (upstreams.data ?? []).filter(upstream => (platform === 'all' || upstream.platform === platform)
-      && (!term || `${upstream.name} ${upstream.baseUrl} ${upstream.routes.map(route => route.url).join(' ')}`.toLowerCase().includes(term)));
+    const scoped: Upstream[] = [];
+    const counted = SHOWS.map(entry => ({ ...entry, count: 0 }));
+    for (const { upstream, text } of searchable) {
+      if ((platform !== 'all' && upstream.platform !== platform) || (term && !text.includes(term))) continue;
+      scoped.push(upstream);
+      const facts = factsOf(upstream.id);
+      for (const entry of counted) if (entry.keeps(upstream, facts)) entry.count++;
+    }
+    return { scoped, counted };
+  }, [searchable, factsOf, search, platform]);
+  const list = useMemo(() => {
     const filter = SHOWS.find(entry => entry.id === show);
     const shown = filter ? scoped.filter(upstream => filter.keeps(upstream, factsOf(upstream.id))) : [...scoped];
     // Balances that are spent come first, soonest to run out on top; ones nobody spends go last.
     const days = (upstream: Upstream) => { const left = factsOf(upstream.id).left; return !left ? Infinity : left.status === 'empty' ? -1 : left.daysLeft ?? Infinity; };
-    if (sort === 'name') shown.sort((left, right) => left.name.localeCompare(right.name, 'en', { sensitivity: 'base' }));
+    if (sort === 'name') shown.sort((left, right) => compareName(left.name, right.name));
     // Red cards first, then amber, each by name (12 Dec 2026).
     const rank = (upstream: Upstream) => { const tone = toneOf(upstream, factsOf(upstream.id)); return tone === 'danger' ? 0 : tone === 'warning' ? 1 : 2; };
-    if (sort === 'attention') shown.sort((left, right) => rank(left) - rank(right) || left.name.localeCompare(right.name, 'en', { sensitivity: 'base' }));
+    if (sort === 'attention') shown.sort((left, right) => rank(left) - rank(right) || compareName(left.name, right.name));
     if (sort === 'gain') shown.sort((left, right) => (factsOf(right.id).verdict?.gainUsd ?? 0) - (factsOf(left.id).verdict?.gainUsd ?? 0));
     if (sort === 'runway') shown.sort((left, right) => days(left) - days(right));
-    return { scoped, list: shown };
-  }, [upstreams.data, factsOf, search, platform, show, sort]);
+    return shown;
+  }, [scoped, factsOf, show, sort]);
   // The list as shown, for a provider page's back link and its previous and next arrows.
   useEffect(() => { if (upstreams.data) rememberList({ search: location.search, ids: list.map(upstream => upstream.id) }); }, [upstreams.data, list, location.search]);
 
@@ -235,7 +252,6 @@ export function ProviderList({ onAdd, onEdit, onConnect, onNotice }: { onAdd(): 
     return <RowActionsMenu label={`Actions for ${upstream.name}`} items={items} />;
   };
   const loading = { health: health.isLoading, runway: runway.isLoading, verdicts: verdicts.isLoading };
-  const counted = SHOWS.map(entry => ({ ...entry, count: scoped.filter(upstream => entry.keeps(upstream, factsOf(upstream.id))).length }));
   const open = (upstream: Upstream) => (event: MouseEvent<HTMLElement>) => openFrom(event, `/admin/providers/${upstream.id}`, navigate);
   // One change to the address: each setter alone would start from the address as this render read it, and the last would undo the others.
   const clear = () => {

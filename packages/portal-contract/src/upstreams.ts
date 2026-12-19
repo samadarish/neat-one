@@ -2168,6 +2168,22 @@ export type ProviderVerdict = {
 };
 
 /** Compact dashboard reads. The detailed reports remain available on their own tabs. */
+export type OverviewOwn = Pick<OwnPlatform, 'background'> & {
+  accounts: Array<Pick<OwnAccount, 'name' | 'requests'> & {
+    match: Pick<OwnAccount['match'], 'upstreamId' | 'group' | 'reason'>;
+  }>;
+};
+export type OverviewMargins = Pick<MarginReport, 'days' | 'total'> & {
+  groups: Array<{
+    group: Pick<OwnGroup, 'id' | 'name' | 'multiplier'>;
+    realised: Pick<Realised, 'marginPct' | 'profit'>;
+    rows: Array<Pick<MarginRow, 'model' | 'coverage'> & {
+      margin: Pick<MarginPcts, 'blended'>;
+      alternative: Pick<NonNullable<MarginRow['alternative']>, 'upstreamName' | 'group' | 'marginPct'> | null;
+    }>;
+  }>;
+};
+export type OverviewChange = Pick<AppliedChange, 'id' | 'state' | 'title' | 'message' | 'leftover'>;
 export type OverviewPriceDetail = {
   upstream: Pick<Upstream, 'id' | 'name'> & { funding: Pick<Funding, 'unit' | 'unitsPerRawUnit'> };
   prices: Array<Pick<GroupModelPrice, 'group' | 'model' | 'move' | 'seller'> & { byKey?: Array<Pick<KeyPrice, 'key' | 'name' | 'move'>> }>;

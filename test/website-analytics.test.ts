@@ -252,14 +252,18 @@ describe('website analytics security and collection', () => {
     expect((await collect(instance, boot, { sequence: 121 })).status).toBe(429);
     expect((await instance.app.request('/healthz')).status).toBe(200);
   });
-  it('revalidates cached administrator permissions after thirty seconds', async () => {
+  it('rechecks administrator permissions immediately and after thirty seconds', async () => {
     let profile = user('admin'); let checks = 0; const time = Date.now();
     const client = new Sub2ApiClient('https://account.test/api/v1', async () => { checks++; return new Response(JSON.stringify({ code: 0, data: profile }), { headers: { 'content-type': 'application/json' } }); });
     const instance = fixture({ client }); const admin = await authenticate(instance, 'admin');
     expect((await instance.app.request('/portal/v1/admin/analytics/live', { headers: { cookie: admin.cookie } })).status).toBe(200);
-    expect((await instance.app.request('/portal/v1/admin/analytics/live', { headers: { cookie: admin.cookie } })).status).toBe(200); expect(checks).toBe(1);
-    profile = user('user'); const clock = vi.spyOn(Date, 'now').mockReturnValue(time + 31_000);
-    try { expect((await instance.app.request('/portal/v1/admin/analytics/live', { headers: { cookie: admin.cookie } })).status).toBe(403); expect(checks).toBe(2); } finally { clock.mockRestore(); }
+    expect((await instance.app.request('/portal/v1/admin/analytics/live', { headers: { cookie: admin.cookie } })).status).toBe(200); expect(checks).toBe(2);
+    profile = user('user');
+    expect((await instance.app.request('/portal/v1/admin/analytics/live', { headers: { cookie: admin.cookie } })).status).toBe(403);
+    expect(checks).toBe(3);
+    // The session now records a non-admin. Later requests are refused locally.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(time + 31_000);
+    try { expect((await instance.app.request('/portal/v1/admin/analytics/live', { headers: { cookie: admin.cookie } })).status).toBe(403); expect(checks).toBe(3); } finally { clock.mockRestore(); }
   });
 });
 

@@ -212,7 +212,7 @@ describe('the background reader', () => {
   it('reports a storage failure as storage, logged without the key', async () => {
     const lines = captureLogs();
     const broken = new MemoryUpstreamStore();
-    broken.readOwnCursors = async () => { throw new Error('database down'); };
+    broken.readOwnCursors = async () => { throw Object.assign(new Error('database down'), { code: 'ECONNREFUSED' }); };
     const fake = fakeSub2Api({}, sample);
     expect(await reader(fake, broken).reader.ingest(now)).toEqual({ ok: false, failure: { kind: 'storage', status: null } });
     expect(fake.calls).toHaveLength(0);
@@ -222,7 +222,8 @@ describe('the background reader', () => {
     expect(await reader(fakeSub2Api({}, sample), failing).reader.ingest(now)).toEqual({ ok: false, failure: { kind: 'storage', status: null } });
 
     expect(lines.length).toBeGreaterThan(0);
-    expect(JSON.parse(lines[0]!)).toMatchObject({ scope: 'upstreams-background', failure: { message: 'database down' } });
+    expect(JSON.parse(lines[0]!)).toMatchObject({ scope: 'upstreams-background', failure: { name: 'Error', errorCode: 'ECONNREFUSED' } });
+    expect(lines.join('')).not.toContain('database down');
     for (const line of lines) expect(line).not.toContain(KEY);
   });
 

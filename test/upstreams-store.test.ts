@@ -421,6 +421,19 @@ for (const kind of ['memory', 'postgres'] as const) {
       id, changeId, upstreamId: 'p', purpose: 'setup', accountId: null, keyId: 'k1', state: 'key', data: { keyName: 'kr-x', keyHint: 'sk-…ab12', createdAt: T(4) }, ...extra,
     });
 
+    it('reads only the tab counts, ongoing changes, unfinished changes and cleanup alerts for Overview', async () => {
+      for (const state of ['applied', 'applying', 'stopped', 'unknown', 'undo_stopped', 'undoing', 'final'] as const) {
+        await store.createChange(stage3Change(state, { state, runId: 'r', message: state === 'stopped' ? 'Review' : null }));
+      }
+      const item = made('final:0', 'final', { state: 'leftover', purpose: 'price_test' });
+      await store.saveStep('final', 'r', 'apply', 1, 0, stage3Change('x').steps[0]!, { item, keySealed: 'fixture' });
+      expect(await store.changeSummary()).toEqual({ total: 7, unfinished: ['stopped', 'unknown', 'undo_stopped'] });
+      const alerts = await store.changeAlerts();
+      expect(alerts.map(row => row.id)).toEqual(['final', 'undoing', 'undo_stopped', 'unknown', 'stopped', 'applying']);
+      expect(alerts[0]).toEqual({ id: 'final', state: 'final', title: expect.any(String), message: null, leftover: [{ upstreamId: 'p', name: 'kr-x' }] });
+      expect(alerts[4]).toMatchObject({ message: 'Review', leftover: [] });
+    });
+
     it('keeps Stage 3 changes with their steps, writes only for the run that holds them, and keeps a click’s token once', async () => {
       await store.createChange(stage3Change('c-one', { clientToken: 'click-000000000001' }));
       await expect(store.createChange(stage3Change('c-one'))).rejects.toMatchObject({ status: 409, code: 'CHANGE_EXISTS' });

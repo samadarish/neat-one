@@ -15,7 +15,7 @@ import type { RunWires } from './executor.js';
 import type { OwnService } from './own.js';
 import type { AdminGroupCheck, AdminRead } from './own-gateway.js';
 import type { UpstreamService } from './service.js';
-import { overviewErrors, overviewHealth, overviewVerdicts, upstreamsSummary } from './summary.js';
+import { overviewErrors, overviewHealth, overviewMargins, overviewOwn, overviewVerdicts, upstreamsSummary } from './summary.js';
 
 /**
  * True when this administrator has used up `limit` calls of `name` within the
@@ -352,7 +352,10 @@ export function installUpstreamRoutes(app: Hono<any>, options: UpstreamRoutesOpt
     return success(c, await own(c).compare(group, { ...(model ? { model } : {}), ...(upstreamId ? { upstreamId } : {}) }));
   }));
   // Your own Sub2API: groups, accounts, margins. Read with the administrator's own session.
-  app.get(`${base}/own`, handle(async c => success(c, await own(c).platform())));
+  app.get(`${base}/own`, handle(async c => {
+    const report = await own(c).platform();
+    return success(c, c.req.query('view') === 'overview' ? overviewOwn(report) : report);
+  }));
   app.post(`${base}/own/refresh`, handle(async c => {
     await limit(c, 'own-refresh');
     const reader = own(c);
@@ -360,7 +363,10 @@ export function installUpstreamRoutes(app: Hono<any>, options: UpstreamRoutesOpt
     return success(c, await reader.platform());
   }));
   app.get(`${base}/own/endpoints`, handle(c => success(c, options.own.endpoints())));
-  app.get(`${base}/margins`, handle(async c => success(c, await own(c).margins())));
+  app.get(`${base}/margins`, handle(async c => {
+    const report = await own(c).margins();
+    return success(c, c.req.query('view') === 'overview' ? overviewMargins(report) : report);
+  }));
   // Health of every model in every provider group, from your own Sub2API's traffic.
   app.get(`${base}/health`, handle(async c => {
     const report = await own(c).health(c.req.query('window') === '7d' ? '7d' : '24h');
@@ -408,6 +414,7 @@ export function installUpstreamRoutes(app: Hono<any>, options: UpstreamRoutesOpt
       if (!found) throw new UpstreamsError(404, 'CHANGE_NOT_FOUND', 'No change was started by that click.');
       return success(c, found);
     }
+    if (!provider && c.req.query('view') === 'overview') return success(c, await options.changes.overviewLog());
     return success(c, await options.changes.log(provider ? { provider } : {}));
   }));
   // Check again: reads back the steps whose result is not known. It only reads, so it needs no write switch;

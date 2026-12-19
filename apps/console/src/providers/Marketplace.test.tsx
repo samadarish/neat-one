@@ -117,7 +117,7 @@ function api(answers: Record<string, Answer>, otherwise: 'wait' | 'fail' = 'wait
     return typeof answer === 'function' ? (answer as (init?: RequestInit) => unknown)(init) : answer;
   };
 }
-const base = { '/admin/upstreams/meta': demoMeta, '/admin/upstreams': [upstream], [`/admin/upstreams/${id}`]: detail, '/admin/upstreams/own': own, '/admin/upstreams/margins': margins };
+const base = { '/admin/upstreams/own?view=overview': own, '/admin/upstreams/margins?view=overview': margins, '/admin/upstreams/own/log?view=overview': [], '/admin/upstreams/meta': demoMeta, '/admin/upstreams': [upstream], [`/admin/upstreams/${id}`]: detail, '/admin/upstreams/own': own, '/admin/upstreams/margins': margins };
 
 let client: QueryClient, root: Root, host: HTMLDivElement;
 const flush = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 15)); });

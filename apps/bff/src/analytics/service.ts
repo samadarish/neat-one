@@ -215,27 +215,56 @@ export class AnalyticsService {
     })().catch(() => { this.health.storageAvailable = false; });
   }
   supportCustomer(userId: string) {
-    const latest = [...this.presence.values()].filter(item => item.customer?.id === userId && item.visible && this.now() - item.at < ACTIVE_MS)
-      .sort((a, b) => b.at - a.at)[0];
+    const now = this.now();
+    let latest: Presence | undefined;
+    for (const item of this.presence.values()) {
+      if (item.customer?.id === userId && item.visible && now - item.at < ACTIVE_MS && (!latest || item.at > latest.at)) latest = item;
+    }
     return latest?.customer;
   }
   live(surface: AnalyticsScope, page: number, pageSize: number): AnalyticsLive {
     const now = this.now();
-    const active = [...this.presence.values()].filter(item => item.visible && now - item.at < ACTIVE_MS && (surface === 'all' || item.surface === surface));
-    const groups = new Map<string, Presence[]>(); const paths = new Map<string, Presence[]>();
-    for (const item of active) {
-      const identityKey = item.userId ? `user:${item.userId}` : `visitor:${item.visitorId}`;
-      const group = groups.get(identityKey);
-      if (group) group.push(item); else groups.set(identityKey, [item]);
+    // Aggregate once. Keep just the most recent tab for each person and
+    // format display labels and dates only for rows on the requested page.
+    const groups = new Map<string, { id: string; latest: Presence; tabs: number }>();
+    const paths = new Map<string, { surface: Presence['surface']; path: string; visitors: Set<string>; tabs: number }>();
+    const visitors = new Set<string>();
+    let customers = 0, activeTabs = 0;
+    for (const item of this.presence.values()) {
+      if (!item.visible || now - item.at >= ACTIVE_MS || (surface !== 'all' && item.surface !== surface)) continue;
+      activeTabs++;
+      visitors.add(item.visitorId);
+      const id = item.userId ? `user:${item.userId}` : `visitor:${item.visitorId}`;
+      const group = groups.get(id);
+      if (group) {
+        group.tabs++;
+        if (item.at > group.latest.at) group.latest = item;
+      } else {
+        groups.set(id, { id, latest: item, tabs: 1 });
+        if (item.userId) customers++;
+      }
       const pathKey = `${item.surface}:${item.path}`;
-      const path = paths.get(pathKey);
-      if (path) path.push(item); else paths.set(pathKey, [item]);
+      let path = paths.get(pathKey);
+      if (!path) {
+        path = { surface: item.surface, path: item.path, visitors: new Set<string>(), tabs: 0 };
+        paths.set(pathKey, path);
+      }
+      path.tabs++;
+      path.visitors.add(item.visitorId);
     }
-    const rows = [...groups].map(([id, items]) => {
-      const latest = items.sort((a, b) => b.at - a.at)[0]!;
-      return { id, ...(latest.customer ? { userId: latest.customer.id } : {}), label: latest.label || (latest.userId ? `Customer #${latest.userId}` : `Visitor ${latest.visitorId.slice(0, 8)}`), authenticated: Boolean(latest.userId), surface: latest.surface, path: latest.path, device: latest.device, lastSeen: new Date(latest.at).toISOString(), tabs: items.length };
-    }).sort((a, b) => Number(b.authenticated) - Number(a.authenticated) || b.lastSeen.localeCompare(a.lastSeen));
-    return { generatedAt: new Date(now).toISOString(), activeWindowSeconds: ACTIVE_MS / 1000, visitors: new Set(active.map(i => i.visitorId)).size, customers: new Set(active.flatMap(i => i.userId ? [i.userId] : [])).size, activeTabs: active.length, items: rows.slice((page - 1) * pageSize, page * pageSize), pages: [...paths.values()].map(items => ({ surface: items[0]!.surface, path: items[0]!.path, visitors: new Set(items.map(i => i.visitorId)).size, tabs: items.length })).sort((a, b) => b.visitors - a.visitors).slice(0, 100), total: rows.length, page, pageSize, health: { ...this.health } };
+    const items = [...groups.values()]
+      .sort((a, b) => Number(Boolean(b.latest.userId)) - Number(Boolean(a.latest.userId)) || b.latest.at - a.latest.at)
+      .slice((page - 1) * pageSize, page * pageSize)
+      .map(({ id, latest, tabs }) => ({
+        id, ...(latest.customer ? { userId: latest.customer.id } : {}),
+        label: latest.label || (latest.userId ? `Customer #${latest.userId}` : `Visitor ${latest.visitorId.slice(0, 8)}`),
+        authenticated: Boolean(latest.userId), surface: latest.surface, path: latest.path, device: latest.device,
+        lastSeen: new Date(latest.at).toISOString(), tabs,
+      }));
+    const pages = [...paths.values()].sort((a, b) => b.visitors.size - a.visitors.size).slice(0, 100)
+      .map(item => ({ surface: item.surface, path: item.path, visitors: item.visitors.size, tabs: item.tabs }));
+    return { generatedAt: new Date(now).toISOString(), activeWindowSeconds: ACTIVE_MS / 1000, visitors: visitors.size,
+      customers, activeTabs, items, pages, total: groups.size, page, pageSize, health: { ...this.health } };
   }
   async report(kind: ReportKind, input: Record<string, string>) {
     if (!this.enabled) throw new Error('Analytics collection is disabled or its database is not configured.');

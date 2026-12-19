@@ -554,7 +554,7 @@ describe('Needs attention', () => {
 
   it('lists it on the Overview instead of the failed sync it causes', async () => {
     vi.mocked(portalApi).mockReset().mockImplementation(api(liveMeta, {
-      '/admin/upstreams': [needing], '/admin/upstreams/margins': margins, '/admin/upstreams/own': own, '/admin/upstreams/compare?view=overview': { ...compare, moves: [] }, '/admin/upstreams/changes': [],
+      '/admin/upstreams': [needing], '/admin/upstreams/margins?view=overview': margins, '/admin/upstreams/own?view=overview': own, '/admin/upstreams/own/log?view=overview': [], '/admin/upstreams/compare?view=overview': { ...compare, moves: [] }, '/admin/upstreams/changes': [],
     }));
     await page('/admin/providers');
     const items = [...host.querySelectorAll<HTMLElement>('.pd-attn-item')];

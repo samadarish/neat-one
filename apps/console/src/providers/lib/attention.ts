@@ -1,8 +1,8 @@
 import { useMemo } from 'react';
-import { PRICE_MOVE_PCT, PRICE_WINDOW_MS, type AppliedChange, type AttentionKind, type OverviewCompare, type OverviewPriceDetail, type OverviewErrors, type HealthReason, type OverviewHealth, type MarginReport, type OwnBackground, type OwnPlatform, type PriceChange, type PriceMove, type OverviewVerdict, type Runway, type Upstream } from '@kineticrouter/portal-contract/upstreams';
+import { PRICE_MOVE_PCT, PRICE_WINDOW_MS, type OverviewChange, type AttentionKind, type OverviewCompare, type OverviewPriceDetail, type OverviewErrors, type HealthReason, type OverviewHealth, type OverviewMargins, type OwnBackground, type OverviewOwn, type PriceChange, type PriceMove, type OverviewVerdict, type Runway, type Upstream } from '@kineticrouter/portal-contract/upstreams';
 import { pct, reasonText } from '../components/HealthTable';
 import { runwayText } from '../components/Runway';
-import { asSentence, stalledText, useChangeLog, useChanges, useOverviewCompare, useOverviewErrors, useOverviewHealth, useMargins, useOwn, useRunway, useUpstreamDetails, useUpstreams, useUpstreamsMeta, useOverviewVerdicts } from './upstreams';
+import { asSentence, stalledText, useOverviewChangeLog, useChanges, useOverviewCompare, useOverviewErrors, useOverviewHealth, useOverviewMargins, useOverviewOwn, useRunway, useUpstreamDetails, useUpstreams, useUpstreamsMeta, useOverviewVerdicts } from './upstreams';
 import { browserSession, connectLabel, connectProblem, needsConnect } from './connect';
 import { amount, balance, dateTime, percent, relative, usd } from './format';
 import { keyName, moveDetail, movePct, shower, type Show } from './paid';
@@ -32,9 +32,10 @@ export const attentionKinds: Array<{ id: AttentionKind; label: string; about: st
  * a temporary key a test or an undo could not delete. A change that changed
  * nothing (failed) is not listed. Each links to its entry in the change log.
  */
-export function changeLogItems(log: AppliedChange[] | undefined, upstreams: Upstream[] = []): Attention[] {
+export function changeLogItems(log: OverviewChange[] | undefined, upstreams: Upstream[] = []): Attention[] {
   const items: Attention[] = [];
-  const nameOf = (id: string) => upstreams.find(upstream => upstream.id === id)?.name ?? id;
+  const names = new Map(upstreams.map(upstream => [upstream.id, upstream.name]));
+  const nameOf = (id: string) => names.get(id) ?? id;
   for (const change of log ?? []) {
     const to = `/admin/providers/log?change=${encodeURIComponent(change.id)}`;
     const why = change.message?.trim() ? `${change.message.trim().replace(/[.!?]+$/, '')}. ` : '';
@@ -358,7 +359,7 @@ export function overviewDetails(changes: PriceChange[], report: OverviewCompare)
   return priceSuspects(changes, report).flatMap(id => moves.get(id) ?? []);
 }
 
-function otherItems(upstreams: Upstream[], margins: MarginReport, platform: OwnPlatform, report: OverviewCompare, changes: PriceChange[], details: OverviewPriceDetail[], live: boolean, now: number): Attention[] {
+function otherItems(upstreams: Upstream[], margins: OverviewMargins, platform: OverviewOwn, report: OverviewCompare, changes: PriceChange[], details: OverviewPriceDetail[], live: boolean, now: number): Attention[] {
   // Rises that reach your groups and silent changes, moves of the 4-hour average (each price once), then anything charged differently from the price list.
   const marketplaces = marketplaceIds(changes, details);
   for (const id of report.marketplaces) marketplaces.add(id);
@@ -367,7 +368,7 @@ function otherItems(upstreams: Upstream[], margins: MarginReport, platform: OwnP
     // Only margins whose cost is complete: a partial one leaves a provider out (My groups shows it as not known yet).
     const losing = group.rows.filter(row => row.coverage === 'full' && row.margin.blended !== null && row.margin.blended < 0);
     if (!losing.length) continue;
-    const worst = [...losing].sort((left, right) => left.margin.blended! - right.margin.blended!)[0]!;
+    const worst = losing.reduce((left, right) => right.margin.blended! < left.margin.blended! ? right : left);
     items.push({
       key: `losing-${group.group.id}`, kind: 'margins', tone: 'danger',
       title: `${group.group.name} sells ${losing.length === 1 ? worst.model : `${losing.length} models`} below cost`,
@@ -408,10 +409,10 @@ const order = { danger: 0, warning: 1, info: 2 };
 
 /** What the Needs attention list is built from: the reports it needs, and those whose items are left out while they cannot be read. */
 export type AttentionInput = {
-  upstreams: Upstream[]; margins: MarginReport; platform: OwnPlatform; report: OverviewCompare; changes: PriceChange[];
+  upstreams: Upstream[]; margins: OverviewMargins; platform: OverviewOwn; report: OverviewCompare; changes: PriceChange[];
   /** The provider pages read for their 4-hour moves (priceSuspects). */
   details: OverviewPriceDetail[];
-  health?: OverviewHealth; errors?: OverviewErrors; runway?: Runway[]; verdicts?: OverviewVerdict[]; changeLog?: AppliedChange[];
+  health?: OverviewHealth; errors?: OverviewErrors; runway?: Runway[]; verdicts?: OverviewVerdict[]; changeLog?: OverviewChange[];
   /** Live mode: Connect items are listed. */
   live: boolean;
   now?: number;
@@ -427,8 +428,8 @@ export function buildAttention(input: AttentionInput): Attention[] {
 
 export function useAttention() {
   const upstreams = useUpstreams();
-  const margins = useMargins();
-  const own = useOwn();
+  const margins = useOverviewMargins();
+  const own = useOverviewOwn();
   const report = useOverviewCompare();
   const changes = useChanges();
   const health = useOverviewHealth();
@@ -436,7 +437,7 @@ export function useAttention() {
   const runway = useRunway();
   const verdicts = useOverviewVerdicts();
   // Not in `needed`: a change log that cannot be read leaves its items out, never the whole list.
-  const changeLog = useChangeLog();
+  const changeLog = useOverviewChangeLog();
   // Only a server known to show sample data drops the Connect items: until the mode is known they stay.
   const live = useUpstreamsMeta().data?.mode !== 'demo';
   const needed = [upstreams, margins, own, report, changes];

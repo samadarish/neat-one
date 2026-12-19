@@ -1,11 +1,11 @@
 import { Client, Pool, type PoolClient } from 'pg';
-import type { DashboardSettings } from '@kineticrouter/portal-contract/upstreams';
+import type { DashboardSettings, OverviewChange } from '@kineticrouter/portal-contract/upstreams';
 import { totalKey, type GroupCheck, type KeyEvidence, type OwnError, type OwnUsage, type UsageTotal, type UsedModel } from '@kineticrouter/upstream-client';
 import { logStorageFailure } from '../logger.js';
 import { UpstreamsError } from './errors.js';
 import { ingestTraffic, trafficCut, type OwnCursors, type OwnErrorList, type OwnTraffic, type OwnTrafficBatch, type TrafficCursor, type TrafficTables } from './traffic.js';
 import {
-  CHANGE_LOG_KEPT, DEFAULT_SETTINGS, LOGS_READ_LIMIT, SYNC_POINTS_KEPT, providerMissing, recentFrom, settingsChanged,
+  CHANGE_LOG_KEPT, OVERVIEW_STATES, UNFINISHED_STATES, DEFAULT_SETTINGS, LOGS_READ_LIMIT, SYNC_POINTS_KEPT, providerMissing, recentFrom, settingsChanged,
   type ConnectTicketResult, type MergeLogsOptions, type KeptSnapshot, type OwnerChoices, type ProviderEntry, type ProviderLog, type ProviderLogKind, type ProviderSnapshot,
   type SettingsValues, type StoredConnectTicket, type StoredPriceChange, type StoredSyncPoint, type UpstreamRecord, type UpstreamStore,
   type AccountKeyChoice, type ChangeRecord, type ChangeRun, type LockHolder, type MadeItem, type MadeWrite, type SpendReservation, type SpendReservationInput, type SpendRow, type WriteLease,
@@ -768,6 +768,26 @@ export class PostgresUpstreamStore implements UpstreamStore {
   }
   async listChanges(): Promise<ChangeRecord[]> {
     return this.withSteps(await this.query<ChangeRow>('SELECT id, data FROM kr_upstreams_change_log WHERE state IS NOT NULL ORDER BY position'));
+  }
+  async changeSummary() {
+    const [summary] = await this.query<{ total: number; unfinished: string[] }>(`
+      SELECT count(*)::int AS total,
+        COALESCE(array_agg(id ORDER BY position) FILTER (WHERE state = ANY($1::text[])), ARRAY[]::text[]) AS unfinished
+      FROM kr_upstreams_change_log WHERE state IS NOT NULL`, [UNFINISHED_STATES]);
+    return summary!;
+  }
+  async changeAlerts() {
+    return this.query<OverviewChange>(`
+      WITH leftovers AS (
+        SELECT change_id, jsonb_agg(jsonb_build_object('upstreamId', upstream_id,
+          'name', COALESCE(data->>'keyName', key_id, id)) ORDER BY position) AS items
+        FROM kr_upstreams_made_items WHERE state = 'leftover' GROUP BY change_id
+      )
+      SELECT c.id, c.state, c.data->>'title' AS title, c.data->>'message' AS message,
+        COALESCE(l.items, '[]'::jsonb) AS leftover
+      FROM kr_upstreams_change_log c LEFT JOIN leftovers l ON l.change_id = c.id
+      WHERE c.state IS NOT NULL AND (c.state = ANY($1::text[]) OR l.change_id IS NOT NULL)
+      ORDER BY c.position DESC`, [OVERVIEW_STATES]);
   }
   async listOpenChanges(): Promise<ChangeRecord[]> {
     return this.withSteps(await this.query<ChangeRow>("SELECT id, data FROM kr_upstreams_change_log WHERE state IN ('applying','undoing') ORDER BY position"));

@@ -1,6 +1,6 @@
 import {
   changeRequestSchema, spendLimitsOf,
-  type AppliedChange, type ApplyChangeInput, type ChangeActions, type ChangeKind, type ChangePlan, type ChangeRequest, type ChangeStep, type CheckChangeInput, type Difference,
+  type AppliedChange, type OverviewChange, type ApplyChangeInput, type ChangeActions, type ChangeKind, type ChangePlan, type ChangeRequest, type ChangeStep, type CheckChangeInput, type Difference,
   type NeedsConfirm, type Platform, type ProbePlanInput, type RetryChangeInput, type SpeedTestPlanInput, type TestSpend, type UndoChangeInput, type UndoPlan, type WriteKind,
 } from '@kineticrouter/portal-contract/upstreams';
 import { Sub2ApiError } from '@kineticrouter/sub2api-client';
@@ -87,6 +87,8 @@ export interface ChangeService {
   apply(scope: ChangeScope, input: ApplyChangeInput): Promise<AppliedChange>;
   /** Every Stage 3 change, newest first. `client`: only the change that click started (none: an empty list). */
   log(filter?: { provider?: string; client?: string; adminId?: string }): Promise<AppliedChange[]>;
+  /** Just the changes that need attention or polling on Overview. */
+  overviewLog(): Promise<OverviewChange[]>;
   /** The change log's size, and the changes that need you (stopped part-way, result not known, undo stopped), for the section tabs (summary.ts). */
   logSummary(): Promise<{ total: number; unfinished: string[] }>;
   check(scope: ChangeScope, changeId: string, input: CheckChangeInput): Promise<AppliedChange>;
@@ -370,7 +372,8 @@ export function createChangeService(options: ChangeServiceOptions): ChangeServic
    * meanwhile in this process waits for it (`recovering`).
    */
   async function recoverIdle(): Promise<void> {
-    if (busy || recovering) return;
+    if (busy) return;
+    if (recovering) return recovering;
     const task = (async () => {
       const open = (await store.listOpenChanges().catch(() => [])).filter(change => !executor.isRunning(change.id));
       if (!open.length || busy) return;
@@ -745,10 +748,14 @@ export function createChangeService(options: ChangeServiceOptions): ChangeServic
       return changes.map(change => viewOf(change, all, items, providers));
     },
 
+    async overviewLog() {
+      await recoverIdle();
+      return store.changeAlerts();
+    },
+
     async logSummary() {
       await recoverIdle();
-      const all = await store.listChanges();
-      return { total: all.length, unfinished: all.filter(change => change.state === 'stopped' || change.state === 'unknown' || change.state === 'undo_stopped').map(change => change.id) };
+      return store.changeSummary();
     },
 
     async check(scope, changeId, input) {

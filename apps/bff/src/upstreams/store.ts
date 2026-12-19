@@ -5,7 +5,7 @@ import { ingestTraffic, trafficCut, type OwnCursors, type OwnErrorList, type Own
 import type { ProviderIcon } from './icons.js';
 import type { NotServedMark } from './not-served.js';
 import type { FoundModels } from './found-models.js';
-import type { ChangeKind, ChangeState, ChangeStep } from '@kineticrouter/portal-contract/upstreams';
+import type { ChangeKind, ChangeState, ChangeStep, OverviewChange } from '@kineticrouter/portal-contract/upstreams';
 import type { CreatedAccount, CreatedKey } from './plan.js';
 import type { StepRecord } from './ops.js';
 import type { UpstreamsSettings } from './config.js';
@@ -395,6 +395,8 @@ export const DEFAULT_SETTINGS: DashboardSettings ={ revision: 0, usdPerCny: 7.1,
 export const SYNC_POINTS_KEPT = 200;
 /** Change-log entries kept (the newest). */
 export const CHANGE_LOG_KEPT = 500;
+export const UNFINISHED_STATES: readonly ChangeState[] = ['stopped', 'unknown', 'undo_stopped'];
+export const OVERVIEW_STATES: readonly ChangeState[] = [...UNFINISHED_STATES, 'applying', 'undoing'];
 /** What `readLogs` returns at most when no limit is given. */
 export const LOGS_READ_LIMIT = 5_000;
 
@@ -498,6 +500,10 @@ export interface UpstreamStore {
   changeByClientToken(adminId: string, token: string): Promise<ChangeRecord | undefined>;
   /** Every Stage 3 change with its steps, oldest first. */
   listChanges(): Promise<ChangeRecord[]>;
+  /** Tab counts and Overview alerts do not need any steps, plans or undo calculations. */
+  changeSummary(): Promise<{ total: number; unfinished: string[] }>;
+  /** Changes to follow or act on, including leftover keys, newest first. */
+  changeAlerts(): Promise<OverviewChange[]>;
   /** Changes a run holds: `applying` or `undoing`. */
   listOpenChanges(): Promise<ChangeRecord[]>;
   /**
@@ -845,6 +851,27 @@ export class MemoryUpstreamStore implements UpstreamStore {
   }
   async listChanges() {
     return copy([...this.changes.values()]);
+  }
+  async changeSummary() {
+    const unfinished: string[] = [];
+    for (const { id, state } of this.changes.values()) if (UNFINISHED_STATES.includes(state)) unfinished.push(id);
+    return { total: this.changes.size, unfinished };
+  }
+  async changeAlerts(): Promise<OverviewChange[]> {
+    const leftovers = new Map<string, NonNullable<OverviewChange['leftover']>>();
+    for (const { item } of this.madeItems.values()) {
+      if (item.state !== 'leftover') continue;
+      const list = leftovers.get(item.changeId) ?? [];
+      list.push({ upstreamId: item.upstreamId, name: item.data.keyName ?? item.keyId ?? item.id });
+      leftovers.set(item.changeId, list);
+    }
+    const alerts: OverviewChange[] = [];
+    for (const { id, title, state, message } of this.changes.values()) {
+      if (OVERVIEW_STATES.includes(state) || leftovers.has(id)) {
+        alerts.push({ id, state, title, message: message ?? null, leftover: leftovers.get(id) ?? [] });
+      }
+    }
+    return alerts.reverse();
   }
   async listOpenChanges() {
     return copy([...this.changes.values()].filter(change => change.state === 'applying' || change.state === 'undoing'));

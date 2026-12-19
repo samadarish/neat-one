@@ -9,7 +9,7 @@ import type { ChangeService } from '../apps/bff/src/upstreams/changes';
 import { OwnService } from '../apps/bff/src/upstreams/own';
 import { UpstreamService } from '../apps/bff/src/upstreams/service';
 import { MemoryUpstreamStore, type ProviderLogKind, type UpstreamStore } from '../apps/bff/src/upstreams/store';
-import { overviewErrors, overviewHealth, overviewVerdicts, upstreamsSummary } from '../apps/bff/src/upstreams/summary';
+import { overviewErrors, overviewHealth, overviewMargins, overviewOwn, overviewVerdicts, upstreamsSummary } from '../apps/bff/src/upstreams/summary';
 import { FixtureTransport } from '../apps/bff/src/upstreams/transport';
 
 /**
@@ -119,7 +119,7 @@ describe('the Overview with about 300 providers', () => {
     // The change log is empty here: its count is one store read either way.
     const changes = { logSummary: async () => ({ total: 0, unfinished: [] }) } as unknown as ChangeService;
     const reads = {
-      upstreams: () => service.list(), margins: () => own.margins(), own: () => own.platform(), compare: () => own.overviewCompare(), changes: () => own.changes(),
+      upstreams: () => service.list(), margins: async () => overviewMargins(await own.margins()), own: async () => overviewOwn(await own.platform()), compare: () => own.overviewCompare(), changes: () => own.changes(),
       health: async () => overviewHealth(await own.health('24h')), errors: async () => overviewErrors(await own.errors('24h')),
       runway: () => own.runway(), verdicts: async () => overviewVerdicts(await own.verdicts()),
       summary: () => upstreamsSummary({ own, service, changes, live: false }),
@@ -142,7 +142,7 @@ describe('the Overview with about 300 providers', () => {
     const each = async () => {
       const times: Record<string, number> = {};
       const fresh: Record<string, () => Promise<unknown>> = {
-        ...reads, margins: () => own.margins(new Date(Date.now() + 1)), health: async () => overviewHealth(await own.health('24h', Date.now() + 2)), errors: async () => overviewErrors(await own.errors('24h', Date.now() + 3)),
+        ...reads, margins: async () => overviewMargins(await own.margins(new Date(Date.now() + 1))), health: async () => overviewHealth(await own.health('24h', Date.now() + 2)), errors: async () => overviewErrors(await own.errors('24h', Date.now() + 3)),
         runway: () => own.runway(Date.now() + 4), verdicts: async () => overviewVerdicts(await own.verdicts(Date.now() + 5)),
       };
       for (const [name, read] of Object.entries(fresh)) {
@@ -162,6 +162,7 @@ describe('the Overview with about 300 providers', () => {
     if (report) writeFileSync(report, JSON.stringify({
       ...(database ? { poolAcquisitions: { first: first.acquisitions, later: later.acquisitions } } : {}),
       providers: PROVIDERS, firstMs: first.ms, firstCpuMs: first.cpuMs, laterMs: later.ms, laterCpuMs: later.cpuMs, aloneMs: alone,
+      replyBytes: later.sizes,
       replyKb: Object.fromEntries(Object.entries(later.sizes).map(([name, size]) => [name, Math.round(size / 1024)])),
       storeCalls: { first: { total: total(first.calls), ...first.calls }, later: { total: total(later.calls), ...later.calls } },
     }, null, 1));
@@ -169,6 +170,8 @@ describe('the Overview with about 300 providers', () => {
     expect(first.ms).toBeLessThan(BUDGET.first);
     expect(later.ms).toBeLessThan(BUDGET.later);
     expect(later.cpuMs).toBeLessThan(first.cpuMs * 0.8);
+    expect(later.sizes.margins).toBeLessThan(100 * 1024);
+    expect(later.sizes.own).toBeLessThan(40 * 1024);
     expect(later.sizes.health).toBeLessThan(HEALTH_REPLY_BUDGET);
     expect(later.sizes.errors).toBeLessThan(150 * 1024);
     expect(later.sizes.verdicts).toBeLessThan(150 * 1024);

@@ -172,7 +172,9 @@ describe('provider dashboard routes', () => {
     expect(prices.status).toBe(200);
     expect(prices.headers.get('cache-control')).toContain('no-store');
     expect(Object.keys((await prices.json()).data).sort()).toEqual(['charged', 'marketplaces', 'moves', 'unmatched', 'unmatchedTotal']);
-    for (const name of ['health', 'errors', 'verdicts']) {
+    for (const [name, field] of Object.entries({
+      health: 'uptime', errors: 'recent', verdicts: 'cautions', margins: 'unmatchedAccounts', own: 'groups', 'own/log': 'steps',
+    })) {
       const path = `${base}/${name}`;
       const compact = path + '?view=overview';
       expect((await denied.request(compact)).status).toBe(403);
@@ -181,7 +183,6 @@ describe('provider dashboard routes', () => {
       expect(response.headers.get('cache-control')).toContain('no-store');
       const slim = JSON.stringify((await response.json()).data);
       const full = JSON.stringify((await (await f.request(path)).json()).data);
-      const field = name === 'health' ? 'uptime' : name === 'errors' ? 'recent' : 'cautions';
       expect(full).toContain(`"${field}"`);
       expect(slim).not.toContain(`"${field}"`);
       expect(slim.length).toBeLessThan(full.length);

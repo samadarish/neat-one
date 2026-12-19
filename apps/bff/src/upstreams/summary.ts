@@ -1,7 +1,31 @@
-import type { AttentionKind, CompareReport, ErrorReport, GroupModelPrice, HealthReport, MarginReport, OwnBackground, OverviewErrors, OverviewHealth, OverviewVerdict, PriceChange, ProviderVerdict, Runway, Upstream, UpstreamsSummary } from '@kineticrouter/portal-contract/upstreams';
+import type { AttentionKind, CompareReport, ErrorReport, GroupModelPrice, HealthReport, MarginReport, OwnBackground, OwnPlatform, OverviewMargins, OverviewOwn, OverviewErrors, OverviewHealth, OverviewVerdict, PriceChange, ProviderVerdict, Runway, Upstream, UpstreamsSummary } from '@kineticrouter/portal-contract/upstreams';
 import type { ChangeService } from './changes.js';
 import type { OwnService } from './own.js';
 import type { UpstreamService } from './service.js';
+
+/** Overview only names accounts with a missing group or unmatched traffic. */
+export function overviewOwn({ accounts, background }: OwnPlatform): OverviewOwn {
+  return {
+    ...(background ? { background } : {}),
+    accounts: accounts.filter(({ match, requests }) => match.upstreamId ? !match.group : requests > 0)
+      .map(({ name, requests, match: { upstreamId, group, reason } }) => ({ name, requests, match: { upstreamId, group, reason } })),
+  };
+}
+
+/** Keep every group and its totals, and just the models used for margin alerts. */
+export function overviewMargins({ days, total, groups }: MarginReport): OverviewMargins {
+  return {
+    days, total,
+    groups: groups.map(({ group: { id, name, multiplier }, realised: { marginPct, profit }, rows }) => ({
+      group: { id, name, multiplier }, realised: { marginPct, profit },
+      rows: rows.filter(row => row.coverage === 'none' || (row.coverage === 'full' && row.margin.blended !== null && row.margin.blended < 0))
+        .map(({ model, coverage, margin, alternative }) => ({
+          model, coverage, margin: { blended: margin.blended },
+          alternative: alternative ? { upstreamName: alternative.upstreamName, group: alternative.group, marginPct: alternative.marginPct } : null,
+        })),
+    })),
+  };
+}
 
 /** Only send the data displayed on Overview and Providers. In particular, raw
  * error samples, account names and detailed traffic strips stay on their tabs. */

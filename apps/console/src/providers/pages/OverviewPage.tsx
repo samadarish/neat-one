@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Activity, AlertCircle, AlertTriangle, ArrowRight, ChevronRight, Coins, EyeOff, Info, RotateCcw, TrendingUp, Wallet, X } from 'lucide-react';
 import type { HealthStatus } from '@kineticrouter/portal-contract/upstreams';
@@ -96,33 +96,41 @@ export function Overview() {
   const [kind, setKind] = useState<AttentionKind | 'all'>('all');
   const [showHidden, setShowHidden] = useState(false);
   const hiding = useHiddenAttention(attention.items);
+  const { health, runway: balances, upstreams } = attention;
+  const { statuses, runways, providers, balanceWorth, topUps, perDay } = useMemo(() => {
+    const statuses = new Map(health?.providers.map(entry => [entry.upstreamId, entry]));
+    const runways = new Map(balances?.map(entry => [entry.upstreamId, entry]));
+    // Outages and depleted balances first. Break ties by health, then name.
+    const rank = (id: string) => {
+      const status = statuses.get(id)?.status ?? 'idle', left = runways.get(id)?.status;
+      if (status === 'down' || left === 'empty' || left === 'critical') return 0;
+      if (status === 'degraded' || left === 'low') return 1;
+      return 2 + severity[status];
+    };
+    const providers = [...(upstreams ?? [])].sort((left, right) => rank(left.id) - rank(right.id) || left.name.localeCompare(right.name));
+    let worth = 0, topUps = 0, perDay = 0;
+    for (const entry of balances ?? []) {
+      worth += entry.estimateUsd ?? entry.balanceUsd ?? 0;
+      if (runwayNeedsTopUp(entry)) topUps++;
+      perDay += entry.perDayUsd;
+    }
+    return { statuses, runways, providers, balanceWorth: balances ? worth : null, topUps, perDay };
+  }, [health, balances, upstreams]);
   if (attention.loading) return <LoadingState shape="cards" />;
   if (attention.error) return <ErrorState error={attention.error} retry={attention.retry} />;
   const data = attention.margins!;
   const { total } = data;
-  const upstreams = attention.upstreams!;
-  const health = attention.health;
-  // Needs attention without what you hid for a week (red ones are never hidden).
   const items = hiding.shown;
-  // Hiding or resolving the last item of a kind should never leave an empty list under a disabled chip.
-  const activeKind = items.some(item => item.kind === kind) ? kind : 'all';
+  const counts = new Map<AttentionKind, number>();
+  let urgent = 0;
+  for (const item of items) {
+    counts.set(item.kind, (counts.get(item.kind) ?? 0) + 1);
+    if (item.tone === 'danger') urgent++;
+  }
+  // Fall back to All when the last item in the selected category disappears.
+  const activeKind = kind !== 'all' && counts.has(kind) ? kind : 'all';
   const shown = activeKind === 'all' ? items : items.filter(item => item.kind === activeKind);
-  const statuses = new Map(health?.providers.map(entry => [entry.upstreamId, entry]));
-  const runways = new Map(attention.runway?.map(entry => [entry.upstreamId, entry]));
-  // Down or out of balance first, then degraded or running low, then the rest by health; each by name.
-  const rank = (id: string) => {
-    const status = statuses.get(id)?.status ?? 'idle', left = runways.get(id)?.status;
-    if (status === 'down' || left === 'empty' || left === 'critical') return 0;
-    if (status === 'degraded' || left === 'low') return 1;
-    return 2 + severity[status];
-  };
-  const providers = [...upstreams].sort((left, right) => rank(left.id) - rank(right.id) || left.name.localeCompare(right.name));
   const problems = health ? health.totals.statuses.down + health.totals.statuses.degraded : 0;
-  // What your balances are worth now at your top-up cost, and how many need topping up (the Providers list has each).
-  const balances = attention.runway;
-  const balanceWorth = balances?.reduce((sum, entry) => sum + (entry.estimateUsd ?? entry.balanceUsd ?? 0), 0) ?? null;
-  const topUps = balances?.filter(runwayNeedsTopUp).length ?? 0;
-  const perDay = balances?.reduce((sum, entry) => sum + entry.perDayUsd, 0) ?? 0;
   const balanceHelper = !balances ? 'Reading balances…'
     : [topUps ? `${topUps} need${topUps === 1 ? 's' : ''} a top-up soon` : balances.length ? 'No top-ups due' : 'No balances yet', perDay >= 0.01 ? `about ${balance(perDay)} spent a day` : ''].filter(Boolean).join(' · ');
 
@@ -137,11 +145,11 @@ export function Overview() {
 
     <div className="pd-overview">
       <Card className="pd-attn">
-        <div className="pd-card-head"><div><h2>Needs attention</h2>{items.some(item => item.tone === 'danger') && <p className="pd-text-danger">{items.filter(item => item.tone === 'danger').length} urgent</p>}</div></div>
+        <div className="pd-card-head"><div><h2>Needs attention</h2>{urgent > 0 && <p className="pd-text-danger">{urgent} urgent</p>}</div></div>
         {items.length > 0 && <div className="pd-chips" role="group" aria-label="Show one kind">
           <button type="button" className={`pd-chip${activeKind === 'all' ? ' active' : ''}`} aria-pressed={activeKind === 'all'} onClick={() => setKind('all')}>All<b>{items.length}</b></button>
           {attentionKinds.map(entry => {
-            const count = items.filter(item => item.kind === entry.id).length;
+            const count = counts.get(entry.id) ?? 0;
             return <button key={entry.id} type="button" className={`pd-chip${activeKind === entry.id ? ' active' : ''}`} aria-pressed={activeKind === entry.id} disabled={!count} title={entry.about} onClick={() => setKind(entry.id)}>{entry.label}<b>{count}</b></button>;
           })}
         </div>}

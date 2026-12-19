@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import { routePath } from 'hono/route';
 import { bodyLimit } from 'hono/body-limit';
 import { PROVIDER_CONNECT_CAPTURE_PREFIX, PROVIDER_RELAY_PREFIX } from '@kineticrouter/portal-contract/upstreams';
 import { secureHeaders } from 'hono/secure-headers';
@@ -141,7 +142,29 @@ export function createApp(
   const settingsCache: SettingsCache = { expiresAt: 0 };
   const app = new Hono<{ Variables: Variables }>();
   const analytics = new AnalyticsService({ store: options.analyticsStore, enabled: options.analyticsEnabled, now: options.analyticsNow, identify: async cookie => (await store.get(cookie))?.user });
-  const adminProfiles = new Map<string, { until: number; pending: boolean; value: Promise<boolean> }>();
+  // Only explicit, idempotent reads can join work that is already in flight.
+  // Every request still loads its session and handles refresh or failure independently.
+  const pending = new Map<string, { userId: string; value: Promise<unknown> }>();
+  function readAccount(c: Context<{ Variables: Variables }>, path: string, purpose: 'account' | 'admin' = 'account') {
+    const session = requireSession(c);
+    return authRequest(c, store, client, token => {
+      const load = () => client.request(path, {}, authOptions(token));
+      if (c.req.method !== 'GET' || token !== session.tokens.accessToken) return load();
+      const address = config.forwardClientIp ? clientAddress(c) : undefined;
+      const key = JSON.stringify([purpose, session.id, session.user.id, session.revision, address, path]);
+      const earlier = pending.get(key);
+      if (earlier) return earlier.value;
+      if (pending.size >= 256) return load();
+      const value = load().finally(() => {
+        if (pending.get(key)?.value === value) pending.delete(key);
+      });
+      pending.set(key, { userId: session.user.id, value });
+      return value;
+    });
+  }
+  function invalidateAccount(userId: string) {
+    for (const [key, read] of pending) if (read.userId === userId) pending.delete(key);
+  }
   const metrics = new MetricsService(analytics, config.serverTimezone, options.analyticsNow);
   const liveTraffic = options.liveTraffic ?? new LiveTrafficService({
     pollMs: config.liveTraffic.pollSeconds * 1000,
@@ -154,7 +177,7 @@ export function createApp(
     const revoked = await store.revoke(id);
     analytics.revokeSession(id);
     void supportRealtime.revoke(id);
-    adminProfiles.delete(id);
+    if (revoked) invalidateAccount(revoked.user.id);
     if (revoked?.tokens.refreshToken) void revokeRefreshToken(client, id, revoked.tokens.refreshToken);
   };
   // Signs out an account's other sessions, oldest first, keeping the newest `keep`.
@@ -180,6 +203,16 @@ export function createApp(
     strictTransportSecurity: config.production ? 'max-age=31536000; includeSubDomains' : false,
     referrerPolicy: 'no-referrer',
   }));
+  // Set response policy before size checks so early rejections get it too.
+  app.use('*', async (c, next) => {
+    const supplied = c.req.header('x-request-id');
+    const requestId = supplied && /^[a-zA-Z0-9_.:-]{1,128}$/.test(supplied) ? supplied : randomUUID();
+    c.set('requestId', requestId);
+    c.header('X-Request-Id', requestId);
+    c.header('Cache-Control', 'no-store, max-age=0');
+    c.header('Pragma', 'no-cache');
+    await next();
+  });
   const standardBodyLimit = bodyLimit({
     maxSize: 128 * 1024,
     onError: c => failure(c, 413, 'PAYLOAD_TOO_LARGE', 'The request is too large. Shorten it and try again.'),
@@ -199,14 +232,6 @@ export function createApp(
     // The default middleware would buffer chunked requests before those checks.
     if (c.req.method === 'POST' && isProviderExtensionPath(c.req.path)) return next();
     return supportImageUpload ? next() : standardBodyLimit(c, next);
-  });
-  app.use('*', async (c, next) => {
-    const requestId = c.req.header('x-request-id')?.slice(0, 128) || randomUUID();
-    c.set('requestId', requestId);
-    c.header('X-Request-Id', requestId);
-    c.header('Cache-Control', 'no-store, max-age=0');
-    c.header('Pragma', 'no-cache');
-    await next();
   });
 
   app.get('/healthz', (c) => c.json({ status: 'ok' }));
@@ -349,7 +374,8 @@ export function createApp(
     }
     c.set('sessionId', loaded.id);
     c.set('session', loaded);
-    await next();
+    if (SAFE_METHODS.has(c.req.method)) return next();
+    try { await next(); } finally { invalidateAccount(loaded.user.id); }
   });
 
   app.get('/portal/v1/website', async c => {
@@ -368,26 +394,13 @@ export function createApp(
     const session = requireSession(c);
     if (session.user.role !== 'admin' || session.user.status !== 'active') return failure(c, 403, 'ADMIN_REQUIRED', 'Administrator access is required.');
     try {
-      let entry = adminProfiles.get(session.id);
-      // A dashboard page starts several reads together. Share a pending check, never a
-      // completed approval. Writes still verify independently on every request.
-      const dashboard = c.req.path === '/portal/v1/admin/upstreams' || c.req.path.startsWith('/portal/v1/admin/upstreams/');
-      if (!SAFE_METHODS.has(c.req.method) || !entry || entry.until <= Date.now() || (dashboard && !entry.pending)) {
-        if (adminProfiles.size >= 100) adminProfiles.delete(adminProfiles.keys().next().value!);
-        const value = authRequest(c, store, client, token => client.request('user/profile', {}, authOptions(token))).then(raw => {
-          const profile = asRecord(raw);
-          if (String(profile.id) !== session.user.id) return false;
-          const user = mapUser(profile);
-          if (profileNeedsSaving(session, user)) void settleSessionUpdate(updateSessionUser(store, session.id, user, session.revision), session.id, 'profile');
-          return String(profile.id) === session.user.id && profile.role === 'admin' && profile.status === 'active';
-        });
-        entry = { until: Date.now() + 30_000, pending: true, value };
-        adminProfiles.set(session.id, entry);
-      }
-      const allowed = await entry.value;
-      entry.pending = false;
-      if (!allowed) return failure(c, 403, 'ADMIN_REQUIRED', 'Administrator access is required.');
-    } catch { adminProfiles.delete(session.id); return failure(c, 503, 'ADMIN_VERIFICATION_UNAVAILABLE', 'Administrator access could not be verified. Try again shortly.'); }
+      // Recheck the role for each request. Only concurrent reads share the lookup.
+      const profile = asRecord(await readAccount(c, 'user/profile', 'admin'));
+      if (String(profile.id) !== session.user.id) return failure(c, 403, 'ADMIN_REQUIRED', 'Administrator access is required.');
+      const user = mapUser(profile);
+      if (profileNeedsSaving(session, user)) void settleSessionUpdate(updateSessionUser(store, session.id, user, session.revision), session.id, 'profile');
+      if (profile.role !== 'admin' || profile.status !== 'active') return failure(c, 403, 'ADMIN_REQUIRED', 'Administrator access is required.');
+    } catch { return failure(c, 503, 'ADMIN_VERIFICATION_UNAVAILABLE', 'Administrator access could not be verified. Try again shortly.'); }
     await next();
   });
   app.get('/portal/v1/admin/website/settings', async c => success(c, await websiteSettings.read()));
@@ -428,8 +441,8 @@ export function createApp(
   app.get('/portal/v1/dashboard', async (c) => {
     const session = requireSession(c);
     const [profileRaw, statsRaw] = await Promise.all([
-      authRequest(c, store, client, (token) => client.request('user/profile', {}, authOptions(token))),
-      authRequest(c, store, client, (token) => client.request('usage/dashboard/stats', {}, authOptions(token))),
+      readAccount(c, 'user/profile'),
+      readAccount(c, 'usage/dashboard/stats'),
     ]);
     const user = sessionProfile(profileRaw, session);
     if (profileNeedsSaving(session, user)) void settleSessionUpdate(updateSessionUser(store, session.id, user, session.revision), session.id, 'profile');
@@ -441,7 +454,7 @@ export function createApp(
 
   app.get('/portal/v1/me', async (c) => {
     const session = requireSession(c);
-    const raw = await authRequest(c, store, client, (token) => client.request('user/profile', {}, authOptions(token)));
+    const raw = await readAccount(c, 'user/profile');
     const user = sessionProfile(raw, session);
     if (profileNeedsSaving(session, user)) void settleSessionUpdate(updateSessionUser(store, session.id, user, session.revision), session.id, 'profile');
     return success(c, publicUser(user));
@@ -477,13 +490,13 @@ export function createApp(
   });
 
   app.get('/portal/v1/groups', async (c) => {
-    const raw = await authRequest(c, store, client, (token) => client.request('groups/available', {}, authOptions(token)));
+    const raw = await readAccount(c, 'groups/available');
     return success(c, arrayValue(raw).map((value) => publicGroup(mapGroup(value))));
   });
 
   app.get('/portal/v1/groups/model-catalog', async (c) => {
     const [raw, settings] = await Promise.all([
-      authRequest(c, store, client, token => client.request('groups/available', {}, authOptions(token))),
+      readAccount(c, 'groups/available'),
       playgroundSettings.read(),
     ]);
     return success(c, groupModelCatalog(arrayValue(raw).map(value => publicGroup(mapGroup(value))), settings));
@@ -546,7 +559,7 @@ export function createApp(
       startDate: c.req.query('startDate') || fallback.startDate,
       endDate: c.req.query('endDate') || fallback.endDate,
     });
-    if (range.endDate > calendarDateInTimezone(new Date(), config.serverTimezone)) {
+    if (range.endDate > fallback.endDate) {
       throw new Sub2ApiError({ status: 400, code: 'INVALID_DATE_RANGE', message: 'Usage dates cannot be in the future.' });
     }
     const granularity = usageGranularity(range.startDate, range.endDate);
@@ -561,9 +574,9 @@ export function createApp(
       include_group_stats: 'true',
     }).toString();
     const [stats, models, snapshot] = await Promise.all([
-      authRequest(c, store, client, (token) => client.request(`usage/stats?${statsQuery}`, {}, authOptions(token))),
-      authRequest(c, store, client, (token) => client.request(`usage/dashboard/models?${modelsQuery}`, {}, authOptions(token))),
-      authRequest(c, store, client, (token) => client.request(`usage/dashboard/snapshot-v2?${snapshotQuery}`, {}, authOptions(token))),
+      readAccount(c, `usage/stats?${statsQuery}`),
+      readAccount(c, `usage/dashboard/models?${modelsQuery}`),
+      readAccount(c, `usage/dashboard/snapshot-v2?${snapshotQuery}`),
     ]);
     return success(c, {
       range: { ...range, granularity, timezone: config.serverTimezone },
@@ -628,7 +641,7 @@ export function createApp(
   });
 
   app.get('/portal/v1/channels/status', async (c) => {
-    const raw = await authRequest(c, store, client, (token) => client.request('channel-monitors', {}, authOptions(token)));
+    const raw = await readAccount(c, 'channel-monitors');
     const record = asRecord(raw);
     return success(c, arrayValue(record.items ?? raw).map((value) => publicChannel(mapChannel(value))));
   });
@@ -636,7 +649,7 @@ export function createApp(
   app.get('/portal/v1/subscriptions', async (c) => {
     const capabilities = await getCapabilities(client, settingsCache, writeGates);
     if (!capabilities.subscriptions) return failure(c, 403, 'FEATURE_DISABLED', 'Subscriptions are not available.');
-    const raw = await authRequest(c, store, client, (token) => client.request('subscriptions', {}, authOptions(token)));
+    const raw = await readAccount(c, 'subscriptions');
     const record = asRecord(raw);
     return success(c, arrayValue(record.items ?? raw).map((value) => publicSubscription(mapSubscription(value))));
   });
@@ -661,7 +674,7 @@ export function createApp(
 
   app.get('/portal/v1/announcements', async (c) => {
     const unread = c.req.query('unreadOnly') === 'true' ? '?unread_only=1' : '';
-    const raw = await authRequest(c, store, client, (token) => client.request(`announcements${unread}`, {}, authOptions(token)));
+    const raw = await readAccount(c, `announcements${unread}`);
     const record = asRecord(raw);
     return success(c, arrayValue(record.items ?? raw).map((item) => publicAnnouncement(mapAnnouncement(item))));
   });
@@ -707,7 +720,6 @@ export function createApp(
     }),
   });
 
-  const supportAdminChecks = new Map<string, { until: number; value: Promise<boolean> }>();
   installSupportRoutes(app, {
     store: supportStore, realtime: supportRealtime,
     actor: c => { const user = requireSession(c).user; return { id: user.id, label: user.username || user.email, email: user.email, admin: user.role === 'admin' }; },
@@ -739,17 +751,11 @@ export function createApp(
       if (!current || current.user.id !== original.user.id || current.user.status !== 'active') return false;
       if (!admin) return true;
       if (current.user.role !== 'admin') return false;
-      let entry = supportAdminChecks.get(current.id);
-      if (!entry || entry.until <= Date.now()) {
-        if (supportAdminChecks.size >= 100) supportAdminChecks.delete(supportAdminChecks.keys().next().value!);
-        c.set('session', current);
-        const value = authRequest(c, store, client, token => client.request('user/profile', {}, authOptions(token))).then(raw => {
-          const profile = asRecord(raw);
-          return String(profile.id) === current.user.id && profile.role === 'admin' && profile.status === 'active';
-        }).catch(() => false);
-        entry = { until: Date.now() + 30_000, value }; supportAdminChecks.set(current.id, entry);
-      }
-      return entry.value;
+      c.set('session', current);
+      try {
+        const profile = asRecord(await readAccount(c, 'user/profile', 'admin'));
+        return String(profile.id) === current.user.id && profile.role === 'admin' && profile.status === 'active';
+      } catch { return false; }
     },
   });
 
@@ -778,7 +784,7 @@ export function createApp(
     if (error instanceof WebsiteSettingsError) return failure(c, error.status, error.code, error.message);
     if (error instanceof PlaygroundIntroductionError) return failure(c, 503, 'PLAYGROUND_INTRODUCTION_UNAVAILABLE', error.message);
     if (error instanceof PlaygroundGatewayError) {
-      if (error.status >= 500) logger.error({ requestId, upstreamStatus: error.upstreamStatus, failure: error.failure, path: c.req.path }, 'Playground model request failed');
+      if (error.status >= 500) logger.error({ requestId, upstreamStatus: error.upstreamStatus, failure: error.failure, path: routePath(c) }, 'Playground model request failed');
       return failure(c, normalizeStatus(error.status), error.code, error.message);
     }
     // The provider dashboard's own errors, with their plain-data details (who holds the lock, what Undo would overwrite, …).
@@ -797,7 +803,7 @@ export function createApp(
     }
     // A body that is not valid JSON is the caller's mistake, not a portal failure.
     if (error instanceof SyntaxError && !SAFE_METHODS.has(c.req.method)) {
-      logger.debug({ requestId, path: c.req.path }, 'Rejected an unreadable request body');
+      logger.debug({ requestId, path: routePath(c) }, 'Rejected an unreadable request body');
       return failure(c, 400, 'VALIDATION_ERROR', 'Check the highlighted fields and try again.');
     }
     logger.error({ err: error, requestId }, 'Unhandled portal error');
@@ -1231,24 +1237,13 @@ function toUpstreamQuery(
 }
 
 function defaultUsageDateRange() {
-  const endDate = calendarDateInTimezone(new Date(), config.serverTimezone);
+  const endDate = analyticsDay(Date.now(), config.serverTimezone);
   const [year = 0, month = 0, day = 0] = endDate.split('-').map(Number);
   const previous = new Date(Date.UTC(year, month - 1, day - 1));
   return {
     startDate: previous.toISOString().slice(0, 10),
     endDate,
   };
-}
-
-function calendarDateInTimezone(date: Date, timezone: string) {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: timezone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(date);
-  const value = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value ?? '';
-  return `${value('year')}-${value('month')}-${value('day')}`;
 }
 
 function usageGranularity(startDate: string, endDate: string): 'hour' | 'day' {

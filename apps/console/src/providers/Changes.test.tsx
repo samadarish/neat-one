@@ -608,7 +608,7 @@ describe('small things that make it easier (12 Dec 2026)', () => {
   beforeEach(() => { vi.mocked(portalApi).mockReset(); window.localStorage.clear(); });
   afterEach(() => { window.localStorage.clear(); });
   const compareView = { generatedAt: now, blend: { input: 3, output: 1 }, usdPerCny: 7.2, sellingGroup: null, rows: [], unmatched: [], unmatchedTotal: 0, charged: [], marketplaces: [], filter: { model: null, upstreamId: null, shown: 5 } };
-  const overviewApi = (extra: Record<string, Answer> = {}) => api(liveOn, { '/admin/upstreams/compare?view=overview': { ...compareView, moves: [] }, '/admin/upstreams/changes': [], ...extra });
+  const overviewApi = (extra: Record<string, Answer> = {}) => api(liveOn, { '/admin/upstreams/margins?view=overview': margins, '/admin/upstreams/own?view=overview': own, '/admin/upstreams/own/log?view=overview': [], '/admin/upstreams/compare?view=overview': { ...compareView, moves: [] }, '/admin/upstreams/changes': [], ...extra });
   const press = async (key: string, target: EventTarget = document.body) => { await act(async () => { target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })); }); await flush(); };
   /** Opens another page as a new visit (the router keeps its first address otherwise); the browser's storage and the query cache stay. */
   const visit = async (path: string) => { await act(async () => root.unmount()); root = createRoot(host); await page(path); };
@@ -739,7 +739,7 @@ describe('small things that make it easier (12 Dec 2026)', () => {
 
   it('calculates the profit caption from requests with known costs', async () => {
     const total = { ...realised, revenue: 50, unknownCostRequests: 3, unknownCostRevenue: 12, cost: 14, profit: 24 };
-    vi.mocked(portalApi).mockImplementation(overviewApi({ '/admin/upstreams/margins': { ...margins, total } }));
+    vi.mocked(portalApi).mockImplementation(overviewApi({ '/admin/upstreams/margins?view=overview': { ...margins, total } }));
     await page('/admin/providers');
     const card = host.querySelector('.stats-grid .stat-card');
     expect(card?.textContent).toContain('$24.00');

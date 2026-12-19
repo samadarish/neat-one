@@ -501,6 +501,10 @@ The extension checks the sign-in from Chrome (`GET /api/v1/auth/me`) and sends t
 
 The Overview and Providers pages request compact reports. Full histories, error examples and provider details remain on their own tabs. Overview receives price movements with the comparison. During a rolling upgrade it can still read individual providers from an older BFF.
 
+Overview requests `?view=overview` on `/own`, `/margins` and `/own/log`. It receives profit and margin for every group, models sold below cost or without a known price, accounts needing attention, changes in progress, interrupted changes and cleanup alerts. Opening the log still gives you the complete steps and available actions. The tab counts come from the change states without loading the step history. The dashboard refreshes both views when the underlying records change.
+
+On 19 December 2026 the 300-provider PostgreSQL fixture returned about 2.6 KiB of JSON for the combined account and margin summaries. The same two full reports took about 781 KiB. These sizes exclude compression, HTTP headers and the rest of Overview.
+
 On 16 December 2026 a local PostgreSQL comparison alternated the previous BFF (`f38f427`) and the updated code against the same 300 simulated providers. These are medians of four fresh service instances and eight repeat reads per version. The benchmark times ten concurrent service reads and JSON serialization after the own-platform fixture has loaded. It excludes browser rendering, HTTP, authentication, compression and live panel traffic.
 
 | Measurement | Previous | Updated |
@@ -523,12 +527,13 @@ Reviewed on 15 and 16 December 2026 against the local console, BFF, shared contr
 
 | Area | Behavior after the review | Regression coverage |
 | --- | --- | --- |
-| Admin access | Provider reads share an in-flight profile check for the same session. The next read rechecks the active role, even within the usual 30-second cache window. Each write verifies independently. | `upstreams-bff` |
+| Admin access | Simultaneous admin reads can share a profile check for the same session and revision. The next request rechecks admin access once the lookup finishes. Each write verifies independently. | `upstreams-bff`, `bff-reads`, `website-analytics` |
 | Connect and relay | Only capture, poll and result POSTs and their preflights can bypass portal session checks in this feature. POSTs need the configured extension Origin and JSON. A one-use ticket or a current pairing remains required for access. | `upstreams-bff`, `upstreams-connect-routes`, `upstreams-relay` |
 | Request handling | Extension routes count received UTF-8 bytes, check declared lengths and time out the body read after 20 seconds. A relay result needs a length and a valid pairing before reading and again before delivery. Malformed address tests stop before a test can run. | `upstreams-connect-routes`, `upstreams-relay`, `upstreams-bff` |
 | Relay lifetime | A single database read checks each batch of pairings. Waiting polls recheck before taking work. Replacing or removing a pairing retires its pending jobs and rejects late replies. A request already sent may still finish on the panel. | `upstreams-relay`, `upstreams-store` |
 | Relay load | Each provider can have two waiting polls. The BFF reserves up to two maximum-size encoded replies across simultaneous uploads, charging at least 32 KiB each. Excess replies get HTTP 429. A disconnect releases the reservation. | `upstreams-relay` |
 | Error details | New panel and monitoring errors omit oversized text and fields with recognizable credential patterns. Health and Errors apply the same checks to older records on read. Existing rows remain in storage. | `upstreams-health-errors` |
+| BFF logs | The structured error serializer keeps the error type, known diagnostic codes and HTTP status when available. It omits free-form exception text, causes and client response bodies. Requests rejected for size still carry a request ID and a no-store directive. | `bff-reads`, `upstreams-background-reader` |
 | Relay logs | Caddy removes both pairing headers from access records and proxy error logs. The BFF redacts pairing headers and structured secrets. The local proxy tests cover successful forwarding and an unavailable BFF. | `upstreams-caddy`, `upstreams-background-config` |
 | Credentials | Sign-in tests and saves refuse redirects and keep inputs out of the console mutation cache. Changing the panel origin or sign-in method clears pasted credentials. Public icon redirects allow only the Accept header from the caller. | `Connect.test.tsx`, `upstreams-safe-fetch` |
 | Live configuration | Startup rejects separator-only write lists and identical current and previous encryption keys. An unset or blank list still imposes no restriction in its category. | `upstreams-foundation` |

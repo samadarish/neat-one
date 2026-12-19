@@ -2,15 +2,47 @@ import pino from 'pino';
 import { PROVIDER_RELAY_PAIRING_HEADERS } from '@kineticrouter/portal-contract/upstreams';
 import { config } from './config.js';
 
+// Errors from HTTP and database clients can include whole requests in their
+// messages, causes or custom fields. Keep the operation at the call site and
+// only serialize known diagnostic metadata, even for nested library errors.
+const errorNames = new Set([
+  'Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError',
+  'AbortError', 'TimeoutError', 'Sub2ApiError', 'UpstreamsError', 'DatabaseError',
+  'SocketClosedUnexpectedlyError', 'ClientClosedError', 'ConnectionTimeoutError',
+]);
+const systemCodes = new Set([
+  'ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'ETIMEDOUT', 'EAI_AGAIN',
+  'EHOSTUNREACH', 'ENETUNREACH', 'EPIPE', 'EACCES', 'ENOENT', 'ENOSPC', 'EMFILE',
+  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT',
+  'TIMEOUT', 'UPSTREAM_UNAVAILABLE', 'SERVICE_UNAVAILABLE',
+]);
+
+function errorDiagnostic(error: unknown) {
+  if (!(error instanceof Error)) return { name: 'Error' };
+  const { name, code, status } = error as Error & { code?: unknown; status?: unknown };
+  const knownCode = typeof code === 'string' && (systemCodes.has(code) || /^[0-9]{2}[A-Z0-9]{3}$/.test(code));
+  return {
+    name: errorNames.has(name) ? name : 'Error',
+    ...(knownCode ? { errorCode: code } : {}),
+    ...(typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {}),
+  };
+}
+
 export const logger = pino({
   level: config.logLevel,
+  serializers: { err: errorDiagnostic },
   base: { service: 'kineticrouter-customer-portal' },
   redact: {
     paths: [
-      'req.headers.authorization',
-      'req.headers.cookie',
-      'request.headers.authorization',
-      'request.headers.cookie',
+      // Exclude request credentials even when a library preserves header casing.
+      ...['authorization', 'Authorization', 'cookie', 'Cookie', 'set-cookie', 'Set-Cookie',
+        'x-csrf-token', 'X-CSRF-Token', 'X-Api-Key', 'X-API-Key'].flatMap(name => [
+          `headers["${name}"]`, `*.headers["${name}"]`,
+        ]),
+      'csrfToken', '*.csrfToken', 'sessionId', '*.sessionId',
+      'apiKey', '*.apiKey', 'clientSecret', '*.clientSecret',
+      '*.oldPassword', '*.newPassword', '*.tempToken', '*.verifyCode', '*.verify_code',
+      '*.access_token', '*.refresh_token', '*.client_secret',
       'password',
       'oldPassword',
       'newPassword',
@@ -67,17 +99,15 @@ export const logger = pino({
 const storageFailures = new Map<string, { until: number; suppressed: number }>();
 
 /**
- * Storage failures reach clients as generic unavailable responses, so the cause
- * is recorded here. One line per scope every five seconds keeps an outage readable.
+ * Record diagnostic fields only. One line per scope every five seconds keeps an outage readable.
  */
 export function logStorageFailure(scope: string, error: unknown): void {
   const now = Date.now();
   const recent = storageFailures.get(scope);
   if (recent && recent.until > now) { recent.suppressed += 1; return; }
-  const cause = error instanceof Error ? error : new Error(String(error));
   logger.error({
     scope,
-    failure: { name: cause.name, message: cause.message, errorCode: (cause as { code?: unknown }).code },
+    failure: errorDiagnostic(error),
     ...(recent?.suppressed ? { suppressed: recent.suppressed } : {}),
   }, 'Storage operation failed');
   storageFailures.set(scope, { until: now + 5_000, suppressed: 0 });

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildAttention, overviewDetails, priceSuspects } from '../apps/console/src/providers/lib/attention';
-import { overviewErrors, overviewHealth, overviewVerdicts, upstreamsSummary } from '../apps/bff/src/upstreams/summary';
+import { overviewErrors, overviewHealth, overviewMargins, overviewOwn, overviewVerdicts, upstreamsSummary } from '../apps/bff/src/upstreams/summary';
 import { changesWorld, type ChangesWorld } from './fixtures/upstreams-changes';
 
 /** Each test builds the whole demo world and works every report out; on a busy machine that passes the default 5 s limit, which then fails a test that is only slow. An explicit limit, not a weaker check: what each test asserts is unchanged. */
@@ -21,7 +21,7 @@ async function consoleUrgent(world: ChangesWorld, live: boolean): Promise<string
   const details = await Promise.all(priceSuspects(priceChanges, report).map(id => service.detail(id)));
   const full = { upstreams, margins, platform, report, changes: priceChanges, details, health, errors, runway, verdicts, changeLog, live, now: Date.now() };
   const comparison = await own.overviewCompare();
-  const compact = { ...full, report: comparison, details: overviewDetails(priceChanges, comparison), health: overviewHealth(health), errors: overviewErrors(errors), verdicts: overviewVerdicts(verdicts) };
+  const compact = { ...full, margins: overviewMargins(margins), platform: overviewOwn(platform), changeLog: await changes.overviewLog(), report: comparison, details: overviewDetails(priceChanges, comparison), health: overviewHealth(health), errors: overviewErrors(errors), verdicts: overviewVerdicts(verdicts) };
   const items = buildAttention(compact);
   expect(items).toEqual(buildAttention(full));
   return items.filter(item => item.tone === 'danger').map(item => item.key).sort();

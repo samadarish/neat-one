@@ -1,6 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query';
-import { platformLabels, type AccountKeyInput, type AppliedChange, type ApplyChangeInput, type ChangeKind, type ChangePlan, type ChangeRequest, type CompareView, type ConnectionTest, type DashboardSettings, type ErrorReport, type HealthReport, type HealthWindow, type LogPage, type MarginReport, type ModelTestPlanInput, type ModelTestResult, type OverviewCompare, type OverviewErrors, type OverviewHealth, type OverviewVerdict, type OwnBackground, type OwnPlatform, type Platform, type PriceChange, type PriceHistory, type ProbeApplyInput, type ProbePlan, type ProbePlanInput, type ProbeResult, type ProbeRunPlan, type ProviderVerdict, type RouteTestResult, type RoutingInput, type Runway, type SpeedTestPlanInput, type SyncAllResult, type TestFormatInput, type UndoPlan, type Upstream, type UpstreamDetail, type UpstreamInput, type UpstreamsMeta, type UpstreamsSummary, type WriteKind, type WriteTrial } from '@kineticrouter/portal-contract/upstreams';
+import { platformLabels, type AccountKeyInput, type AppliedChange, type ApplyChangeInput, type ChangeKind, type ChangePlan, type ChangeRequest, type CompareView, type ConnectionTest, type DashboardSettings, type ErrorReport, type HealthReport, type HealthWindow, type LogPage, type MarginReport, type ModelTestPlanInput, type ModelTestResult, type OverviewChange, type OverviewCompare, type OverviewMargins, type OverviewOwn, type OverviewErrors, type OverviewHealth, type OverviewVerdict, type OwnBackground, type OwnPlatform, type Platform, type PriceChange, type PriceHistory, type ProbeApplyInput, type ProbePlan, type ProbePlanInput, type ProbeResult, type ProbeRunPlan, type ProviderVerdict, type RouteTestResult, type RoutingInput, type Runway, type SpeedTestPlanInput, type SyncAllResult, type TestFormatInput, type UndoPlan, type Upstream, type UpstreamDetail, type UpstreamInput, type UpstreamsMeta, type UpstreamsSummary, type WriteKind, type WriteTrial } from '@kineticrouter/portal-contract/upstreams';
 import { jsonBody, portalApi, queryString } from '../../lib/api';
 import { needsConnect } from './connect';
 import { trialRefusal, type TrialTargets } from './trial';
@@ -499,6 +499,14 @@ export const changesApi = {
   madeCheck: (id: string) => portalApi<unknown>(`${base}/${encodeURIComponent(id)}/made/check`, { method: 'POST' }, 60_000),
 };
 
+export function useOverviewOwn() {
+  return useQuery({ queryKey: [...upstreamKeys.own, 'overview'], queryFn: ({ signal }) => portalApi<OverviewOwn>(`${base}/own?view=overview`, { signal }) });
+}
+
+export function useOverviewMargins() {
+  return useQuery({ queryKey: [...upstreamKeys.margins, 'overview'], queryFn: ({ signal }) => portalApi<OverviewMargins>(`${base}/margins?view=overview`, { signal }) });
+}
+
 export function useOwn() {
   return useQuery({ queryKey: upstreamKeys.own, queryFn: ({ signal }) => portalApi<OwnPlatform>(`${base}/own`, { signal }) });
 }
@@ -693,12 +701,23 @@ export function usePlan(request: ChangeRequest | null) {
   });
 }
 
+const followChanges = (log?: OverviewChange[]) =>
+  log?.some(change => change.state === 'applying' || change.state === 'undoing') ? 3_000 : false;
+
+export function useOverviewChangeLog() {
+  return useQuery({
+    queryKey: [...upstreamKeys.changeLog, 'overview'],
+    queryFn: ({ signal }) => portalApi<OverviewChange[]>(`${base}/own/log?view=overview`, { signal }),
+    refetchInterval: query => followChanges(query.state.data),
+  });
+}
+
 /** Every change the dashboard made, newest first. Followed every 3 s while one is being applied or undone. */
 export function useChangeLog() {
   return useQuery({
     queryKey: upstreamKeys.changeLog,
     queryFn: ({ signal }) => portalApi<AppliedChange[]>(`${base}/own/log`, { signal }),
-    refetchInterval: query => query.state.data?.some(change => change.state === 'applying' || change.state === 'undoing') ? 3_000 : false,
+    refetchInterval: query => followChanges(query.state.data),
   });
 }
 

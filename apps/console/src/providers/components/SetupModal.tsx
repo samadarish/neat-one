@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { PlugZap } from 'lucide-react';
 import type { ChangeRequest, MarginRow, SetupStart } from '@kineticrouter/portal-contract/upstreams';
 import { supportsModelRouting, unknownCostOf } from '@kineticrouter/upstream-client';
@@ -53,23 +53,38 @@ export function SetupModal({ preset, onClose, onNotice }: { preset?: SetupPreset
 
   /** Its groups, each with the models of your groups it could serve. */
   const offers = useMemo(() => {
-    const byGroup = new Map<string, Array<{ groupId: string; row: MarginRow }>>();
+    const byGroup = new Map<string, Array<{ groupId: string; row: MarginRow; option: MarginRow['options'][number] }>>();
     for (const group of margins.data?.groups ?? []) for (const row of group.rows) for (const option of row.options) {
       if (option.upstreamId !== upstreamId) continue;
       const list = byGroup.get(option.group) ?? [];
-      list.push({ groupId: group.group.id, row });
+      list.push({ groupId: group.group.id, row, option });
       byGroup.set(option.group, list);
     }
     return [...byGroup.entries()].map(([name, rows]) => ({ name, rows })).sort((left, right) => right.rows.length - left.rows.length);
   }, [margins.data, upstreamId]);
   const offer = offers.find(item => item.name === providerGroup);
-  const ownGroups = (margins.data?.groups ?? []).map(group => ({ group: group.group, rows: offer?.rows.filter(item => item.groupId === group.group.id).map(item => item.row) ?? [] })).filter(item => item.rows.length);
+  // Switching a model on or off leaves the provider's options and group order unchanged.
+  const { ownGroups, options } = useMemo(() => {
+    const rows = new Map<string, MarginRow[]>();
+    const options = new Map<MarginRow, MarginRow['options'][number]>();
+    for (const item of offer?.rows ?? []) {
+      const list = rows.get(item.groupId) ?? [];
+      list.push(item.row);
+      rows.set(item.groupId, list);
+      if (!options.has(item.row)) options.set(item.row, item.option);
+    }
+    const ownGroups = (margins.data?.groups ?? []).map(({ group }) => ({ group, rows: rows.get(group.id) ?? [] }))
+      .filter(item => item.rows.length);
+    return { ownGroups, options };
+  }, [margins.data, offer]);
   const own = ownGroups.find(item => item.group.id === groupId);
-  const optionOf = (row: MarginRow) => row.options.find(option => option.upstreamId === upstreamId && option.group === providerGroup);
-  /** One of your accounts in this group buys from this provider group and serves the model already: shown on, left as it is. */
+  const optionOf = (row: MarginRow) => options.get(row);
+  /** Models already in use stay on. Do not send them a second time. */
   const inUse = (row: MarginRow) => optionOf(row)?.account === 'yes';
-  /** What a switch may add: not in use yet, and not a model the provider group said it does not serve. */
-  const addable = (row: MarginRow) => { const option = optionOf(row); return Boolean(option) && !option!.notServed && option!.account !== 'yes'; };
+  const addable = useCallback((row: MarginRow) => {
+    const option = options.get(row);
+    return !!option && !option.notServed && option.account !== 'yes';
+  }, [options]);
   const pairAsked = (own && preset?.groupId === own.group.id && preset.group === providerGroup) || false;
   const suggested = pairAsked && own ? own.rows.filter(row => preset!.models?.includes(row.model) && addable(row)).map(row => row.model) : [];
   const routable = own ? supportsModelRouting(own.group.platform) : true;
@@ -80,7 +95,7 @@ export function SetupModal({ preset, onClose, onNotice }: { preset?: SetupPreset
   const request = useMemo<ChangeRequest | null>(() => {
     if (!upstreamId || !own || !models.size) return null;
     return { kind: 'setup', upstreamId, group: providerGroup, groupId: own.group.id, models: own.rows.filter(row => models.has(row.model) && addable(row)).map(row => row.model), start: routable ? start : 'shared' };
-  }, [upstreamId, own, providerGroup, models, start, routable]);
+  }, [upstreamId, own, providerGroup, models, start, routable, addable]);
   const flow = useChangeFlow(preset ? request : null, change => { appliedNotice(change, onNotice); onClose(); });
   const busy = flow.tracked.busy;
 
@@ -98,7 +113,7 @@ export function SetupModal({ preset, onClose, onNotice }: { preset?: SetupPreset
     if (!offer || own) return;
     setGroupId(ownGroups[0]?.group.id ?? '');
     setModels(new Set());
-  }, [offer, own]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [offer, own, ownGroups]);
   // A new pair of groups starts with nothing to add switched on, but the model whose Set up was pressed; what it serves already shows on and stays as it is.
   useEffect(() => {
     if (!own || models.size) return;

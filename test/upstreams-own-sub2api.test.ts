@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DashboardSettings, GroupModelPrice } from '@kineticrouter/portal-contract/upstreams';
-import { assemble, blended, normalizeOwn, type OwnSnapshot, marginReport, matchAccount, matchAccounts, routeGroup, marginPct, usdPerRawUnit, newApiAdapter, oneApiAdapter, sub2apiAdapter } from '@kineticrouter/upstream-client';
+import { assemble, blended, catalogueModels, normalizeOwn, type OwnSnapshot, marginReport, matchAccount, matchAccounts, routeGroup, marginPct, usdPerRawUnit, newApiAdapter, oneApiAdapter, sub2apiAdapter } from '@kineticrouter/upstream-client';
 import { demoSeeds, payloadsFor } from '../apps/bff/src/upstreams/fixtures/demo';
 import { UpstreamService } from '../apps/bff/src/upstreams/service';
 import { MemoryUpstreamStore } from '../apps/bff/src/upstreams/store';
@@ -11,6 +11,18 @@ import { FixtureTransport } from '../apps/bff/src/upstreams/transport';
 describe('your own Sub2API', () => {
   const own = normalizeOwn(ownPayloads(Date.UTC(2026, 10, 29, 12)));
   const price = (group: string, model: string) => own.prices.find(item => item.group === group && item.model === model)!;
+
+  it('uses the first active channel and preserves the first appearance of each used model per group', () => {
+    const channel = (model: string, status = 'active') => ({ status, group_ids: [1], model_pricing: [{ models: [model] }] });
+    const payloads = {
+      groups: [{ id: 1 }, { id: 2 }],
+      channels: [channel('offline', 'disabled'), channel('priced'), channel('later')],
+      usage: ['priced', 'later', 'offline', 'later'].map(model => ({ group_id: 1, model })),
+    };
+    expect(catalogueModels(payloads, [
+      { groupId: '1', model: 'earlier' }, { groupId: '1', model: 'later' }, { groupId: '2', model: 'priced' },
+    ])).toEqual(['later', 'offline', 'earlier', 'priced']);
+  });
 
   it('resolves each price the way Sub2API does: group, then channel, then catalogue', () => {
     expect(price('codex', 'gpt-6-luna')).toMatchObject({ priceSource: 'group', base: { input: 0.12, output: 0.6 }, credits: { input: 0.072, output: 0.36 } });
