@@ -1,3 +1,4 @@
+import { CatalogRates } from '../components/CatalogRates';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -48,7 +49,7 @@ export function PlaygroundPage() {
   const models = useQuery({ queryKey: ['playground', 'models', user?.id, keyId], queryFn: ({ signal }) => portalApi<PlaygroundModel[]>(`/playground/models${queryString({ apiKeyId: keyId })}`, { signal }), enabled: keyReady, staleTime: 30_000, refetchOnWindowFocus: true });
   const modelId = selectedModel ?? '';
   const modelReady = Boolean(keyReady && modelId && models.isSuccess && models.data.some(model => model.id === modelId));
-  const price = useQuery({ queryKey: ['playground', 'prices', user?.id, keyId, modelId], queryFn: ({ signal }) => portalApi<ModelPrice>(`/model-prices${queryString({ apiKeyId: keyId, model: modelId })}`, { signal }), enabled: ratesOpen && modelReady && capabilities?.modelPlaza === true, staleTime: 60_000, refetchOnWindowFocus: false, retry: false });
+  const price = useQuery({ queryKey: ['playground', 'prices', user?.id, keyId, modelId], queryFn: ({ signal }) => portalApi<ModelPrice>(`/model-prices${queryString({ apiKeyId: keyId, model: modelId })}`, { signal }), enabled: ratesOpen && modelReady, staleTime: 60_000, refetchOnWindowFocus: false, retry: false });
   const channels = useQuery({ queryKey: ['channel-status'], queryFn: ({ signal }) => portalApi<ChannelMonitor[]>('/channels/status', { signal }), enabled: modelReady && capabilities?.channelMonitor === true, staleTime: 60_000, refetchInterval: 60_000, refetchIntervalInBackground: false, retry: false });
   const reportedStatus = modelReady && capabilities?.channelMonitor && channels.isSuccess ? reportedModelStatus(channels.data, modelId) : undefined;
   const availablePrice = modelReady && capabilities?.modelPlaza && price.isSuccess && price.data.status === 'available' ? price.data : undefined;
@@ -168,7 +169,7 @@ export function PlaygroundPage() {
           </section>
           <div className="playground-billing-note">
             <p>Normal usage charges apply.</p><div><button type="button" className="playground-text-button" aria-expanded={ratesOpen} onClick={() => setRatesOpen(value => !value)}>View rates <ChevronDown size={13} /></button><Link to="/usage">Billed usage ↗</Link></div>
-            {ratesOpen && <div className="playground-rates">{price.isFetching && !price.data ? <p>Loading rates…</p> : availablePrice ? <><p>USD per million tokens</p><dl><div><dt>Input</dt><dd>${availablePrice.input}</dd></div><div><dt>Output</dt><dd>${availablePrice.output}</dd></div>{availablePrice.cacheRead !== undefined && <div><dt>Cached input</dt><dd>${availablePrice.cacheRead}</dd></div>}{availablePrice.cacheWrite !== undefined && <div><dt>Cache write</dt><dd>${availablePrice.cacheWrite}</dd></div>}</dl><p>Checked {new Date(availablePrice.observedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</p><button type="button" className="playground-text-button" disabled={price.isFetching} onClick={() => void price.refetch()}>Refresh rates</button></> : <p>Current rates are unavailable. Actual billed costs are in Usage.</p>}</div>}
+            {ratesOpen && <div className="playground-rates">{price.isFetching && !price.data ? <p>Loading rates…</p> : price.data?.status === 'published' ? <><p>Published rates · {price.data.group}</p><CatalogRates offer={price.data.offer} /><p>Updated {new Date(price.data.observedAt).toLocaleString()}</p></> : availablePrice ? <><p>Credits per million tokens</p><dl><div><dt>Input</dt><dd>{availablePrice.input}</dd></div><div><dt>Output</dt><dd>{availablePrice.output}</dd></div>{availablePrice.cacheRead !== undefined && <div><dt>Cached input</dt><dd>{availablePrice.cacheRead}</dd></div>}{availablePrice.cacheWrite !== undefined && <div><dt>Cache write</dt><dd>{availablePrice.cacheWrite}</dd></div>}</dl><p>Checked {new Date(availablePrice.observedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</p><button type="button" className="playground-text-button" disabled={price.isFetching} onClick={() => void price.refetch()}>Refresh rates</button></> : <p>Current rates are unavailable. Actual billed costs are in Usage.</p>}</div>}
           </div>
         </div>
       </details>
@@ -227,7 +228,7 @@ export function PlaygroundPage() {
 {keys.error && <ErrorState error={keys.error} retry={() => void keys.refetch()} />}
 {keys.isSuccess && !keyOptions.length && <p className="playground-notice">{keys.hasNextPage ? 'No available keys on this page. Load more keys to continue.' : <>Create an active key in <Link to="/api-keys">API Keys</Link> to get started.</>}</p>}
 {models.error && <ErrorState error={models.error} retry={() => void models.refetch()} />}
-{keyReady && models.isSuccess && !models.data.length && <p className="playground-notice">No Playground models are enabled for this key. Choose another key or contact your administrator.</p>}</div>
+{keyReady && models.isSuccess && !models.data.length && <p className="playground-notice">No chat models are available for this key. Choose another key or contact your administrator.</p>}</div>
         {persistenceNotice && <p className="playground-notice" role="status">{persistenceNotice}</p>}
       </form>
       <p className="playground-keyboard-help">Enter to send &#183; Shift + Enter for a new line</p>

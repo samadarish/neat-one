@@ -18,12 +18,12 @@ export function modelIdentitiesChanged(saved: PlaygroundModelIdentity[], drafts:
   return [...drafts.values()].some(draft => draft.invalidCutoff) || JSON.stringify(identityEntries(identityDrafts(saved))) !== JSON.stringify(identityEntries(drafts));
 }
 
-export function preparePlaygroundSettings(settings: PlaygroundSettings, enabled: Set<string>, drafts: ModelIdentityDrafts, playgroundEnabled = settings.playgroundEnabled): PlaygroundSettingsUpdate {
+export function preparePlaygroundSettings(settings: PlaygroundSettings, enabled: Set<string>, drafts: ModelIdentityDrafts, playgroundEnabled = settings.playgroundEnabled, hidden?: Set<string>): PlaygroundSettingsUpdate {
   // Native month inputs expose an empty value while partially entered. Keep
   // their invalid state when a row is filtered out instead of treating it as clear.
   const invalidCutoff = [...drafts].find(([, draft]) => draft.invalidCutoff);
   if (invalidCutoff) throw new Error(`${invalidCutoff[0]}: enter a complete month and year or use Clear identity.`);
-  const result = playgroundSettingsUpdateSchema.safeParse({ revision: settings.revision, playgroundEnabled, enabledModelIds: [...enabled].sort(), modelIdentities: identityEntries(drafts) });
+  const result = playgroundSettingsUpdateSchema.safeParse({ revision: settings.revision, playgroundEnabled, enabledModelIds: [...enabled].sort(), ...(hidden && { hiddenModelIds: [...hidden].sort() }), modelIdentities: identityEntries(drafts) });
   if (!result.success) {
     const issue = result.error.issues[0];
     const index = issue?.path[0] === 'modelIdentities' && typeof issue.path[1] === 'number' ? issue.path[1] : undefined;

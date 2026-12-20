@@ -1,22 +1,106 @@
-import { PriceDiscount } from './price-discount';
-import { SiteLink } from './site-link';
-import type { CatalogModel } from '@/data/model-utils';
-import { displayContextWindow, formatTokens, formatUsd, usdPrice } from '@/data/model-utils';
-import { ArrowRightIcon } from './icons';
-import { ProviderLogo } from './provider-logo';
+'use client';
+import { useEffect, useId, useState } from 'react';
+import { useLocale } from '@kineticrouter/i18n/react';
+import { componentNames, priceComponents, rateUnit, type PriceComponent } from '@kineticrouter/portal-contract';
+import { startingRate, type ListedModel, type RateChoice } from '../data/live-models';
+import { CheckIcon, ClipboardIcon } from './icons';
+import { SwapIcon } from './motion';
+import { providerLabel, ProviderLogo } from './provider-logo';
 
-export function ModelCard({ model }: { model: CatalogModel }) {
-  return (
-    <SiteLink href={`/models/${model.provider}/${model.slug}`} className="surface site-card group flex min-h-[250px] flex-col p-5 transition duration-200 hover:border-primary/50">
-      <div className="flex items-start gap-3">
-        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg border border-border bg-muted/50"><ProviderLogo provider={model.provider} className="h-6 w-6" /></span>
-        <div className="min-w-0"><h2 className="line-clamp-2 text-[15px] font-semibold leading-5">{model.name}</h2><p className="mt-1 truncate font-mono text-xs text-muted-foreground">{model.id}</p></div>
+export function providerName(id: string) {
+  const label = providerLabel(id);
+  return label === 'Unknown provider' && id !== 'unknown' ? id : label;
+}
+
+function CopyId({ id }: { id: string }) {
+  const [state, setState] = useState<'ready' | 'copied' | 'failed'>('ready');
+  useEffect(() => {
+    if (state === 'ready') return;
+    const timeout = setTimeout(() => setState('ready'), 2200);
+    return () => clearTimeout(timeout);
+  }, [state]);
+  const label = state === 'copied' ? 'Copied' : state === 'failed' ? 'Copy failed' : 'Copy ID';
+  return <button type="button" className="mc-copy site-press" aria-label={label} data-copy={state} onClick={async () => {
+    try { await navigator.clipboard.writeText(id); setState('copied'); }
+    catch { setState('failed'); }
+  }}>
+    <SwapIcon name={state}>{state === 'copied' ? <CheckIcon /> : <ClipboardIcon />}</SwapIcon>
+    <span className="mc-copy-hint" aria-live="polite">{label}</span>
+  </button>;
+}
+
+// Offset neighboring badges without restarting them when a card changes position.
+let lastVisionPhase: number | undefined;
+function setVisionPhase(badge: HTMLSpanElement | null) {
+  if (!badge) return;
+  const random = Math.random();
+  lastVisionPhase = lastVisionPhase === undefined ? random : (lastVisionPhase + 0.22 + random * 0.06) % 1;
+  badge.style.setProperty('--vision-phase', String(-lastVisionPhase));
+}
+
+function VisionBadge() {
+  return <span ref={setVisionPhase} className="mc-vision" translate="no">Vision</span>;
+}
+
+export function NewBadge() {
+  return <span className="mc-new">New</span>;
+}
+
+const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 2 });
+const fullSize = new Intl.NumberFormat('en');
+const price = new Intl.NumberFormat('en', { maximumSignificantDigits: 12, useGrouping: false });
+export function RateAmount({ value }: { value?: string }) {
+  return value === undefined ? <>—</> : <span title={value} translate="no">{price.format(Number(value))}</span>;
+}
+
+function MainRates({ choice }: { choice: RateChoice }) {
+  const rates = choice.tier?.rates;
+  const cache = rates?.cacheRead === undefined && rates?.cacheWrite !== undefined ? 'cacheWrite' : 'cacheRead';
+  const main: PriceComponent[] = choice.model.mode === 'token' ? ['input', 'output', cache] : ['perRequest'];
+  const columns = !rates || main.some(key => rates[key] !== undefined) ? main :
+    priceComponents.filter(key => rates[key] !== undefined).slice(0, 3);
+  if (!rates || !columns.length) return <p className="mc-rates mc-missing">Price unavailable</p>;
+  return <div className="mc-rates">
+    <dl>{columns.map(key => <div key={key}>
+      <dt>{componentNames[key]}</dt><dd><RateAmount value={rates[key]} /></dd>
+    </div>)}</dl>
+    <div className="mc-units"><span>{rateUnit(choice.model.mode)}</span>{choice.tier?.label && <strong>{choice.tier.label}</strong>}</div>
+  </div>;
+}
+
+export function ModelCard({ model, choice = startingRate(model) }: { model: ListedModel; choice?: RateChoice }) {
+  const nameId = useId();
+  const { locale } = useLocale();
+  const context = model.reference?.context;
+  const groups = new Set(model.offers.map(o => o.group.id)).size;
+  const multiplier = choice.model.appliedMultiplier;
+  const provider = providerName(model.provider);
+  return <article className="model-card surface site-card" aria-labelledby={nameId}>
+    <header className="mc-identity">
+      <span className="mc-logo" title={provider}>
+        <ProviderLogo provider={model.provider} model={model.id} label={provider} className="h-4 w-4" />
+      </span>
+      <h3 id={nameId}><span translate="no">{model.name}</span>{model.newUntil && <> <NewBadge /></>}</h3>
+      {choice.model.vision && <VisionBadge />}
+    </header>
+    <div className="mc-id">
+      <code translate="no">{model.id}</code>
+      <CopyId id={model.id} />
+    </div>
+    <div className="mc-meta">
+      <div className="mc-group">
+        <span className="sr-only">Group</span><strong translate="no">{choice.group.name}</strong>
+        {multiplier !== undefined && <span className="mc-factor" title="Applied multiplier">{multiplier}×</span>}
+        {groups > 1 && <span>+{groups - 1}</span>}
       </div>
-      <div className="mt-4"><PriceDiscount model={model} /></div>
-      <p className="mt-3 line-clamp-3 text-xs leading-5 text-muted-foreground">{model.tagline}</p>
-      <div className="mt-5 flex flex-wrap gap-1.5">{model.capabilityFlags.slice(0, 4).map((flag) => <span key={flag} className="rounded-md bg-muted px-2 py-1 text-xs capitalize text-muted-foreground">{flag}</span>)}</div>
-      <div className="mt-auto grid grid-cols-3 gap-2 border-t border-border/70 pt-4 text-xs"><div><span className="block text-muted-foreground">Input / 1M tokens</span><strong className="mt-1 block text-primary">{formatUsd(usdPrice(model, 'sell', 'input'))}</strong><span className="mt-1 block text-[10px] text-muted-foreground line-through">{formatUsd(usdPrice(model, 'official', 'input'))}</span></div><div><span className="block text-muted-foreground">Output / 1M tokens</span><strong className="mt-1 block text-primary">{formatUsd(usdPrice(model, 'sell', 'output'))}</strong><span className="mt-1 block text-[10px] text-muted-foreground line-through">{formatUsd(usdPrice(model, 'official', 'output'))}</span></div><div><span className="block text-muted-foreground">Upstream context</span><strong className="mt-1 block">{formatTokens(displayContextWindow(model))}</strong></div></div>
-      <div className="mt-4 inline-flex items-center gap-1 text-xs font-semibold text-muted-foreground transition group-hover:text-primary">View model <ArrowRightIcon className="h-3.5 w-3.5" /></div>
-    </SiteLink>
-  );
+      <div className="mc-specs">
+        <span>Context <strong title={context ? fullSize.format(context) : undefined}>{context ? compact.format(context) : '—'}</strong></span>
+        {model.releaseDate && <time dateTime={model.releaseDate} title="Release date">
+          <span className="sr-only">Release date</span>
+          {new Date(model.releaseDate).toLocaleDateString(locale, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })}
+        </time>}
+      </div>
+    </div>
+    <MainRates choice={choice} />
+  </article>;
 }

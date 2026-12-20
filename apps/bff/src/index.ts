@@ -5,7 +5,7 @@ import { config } from './config.js';
 import { logger } from './logger.js';
 import { closeSupportImages } from './support-images.js';
 
-const { app, store, analytics, playground, playgroundSettings, websiteSettings, playgroundIntroduction, conversations, authFlows, supportStore, supportRealtime, upstreams } = createApp();
+const { app, store, analytics, vision, playground, playgroundSettings, websiteSettings, playgroundIntroduction, conversations, authFlows, supportStore, supportRealtime, upstreams } = createApp();
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
   logger.info({ host: config.host, port: info.port, upstream: config.sub2apiBaseUrl }, 'kineticRouter portal BFF listening');
 });
@@ -38,7 +38,7 @@ const shutdown = async (signal: string) => {
   // Event streams and Playground replies never end on their own. End them, and let
   // each running reply store its final state instead of leaving its chat locked.
   closeSupportImages();
-  await Promise.allSettled([supportRealtime.close(), playground.drain(), draining, background]);
+  await Promise.allSettled([vision.close(), supportRealtime.close(), playground.drain(), draining, background]);
   // A finished response leaves its keep-alive socket open, which would hold the close.
   const idle = setInterval(() => (server as Server).closeIdleConnections?.(), 250);
   await closed;

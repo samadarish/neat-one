@@ -14,6 +14,7 @@ const currentCatalog = JSON.parse(await readFile(new URL('../../packages/platfor
 const llms = await readFile(new URL('public/llms.txt', root), 'utf8');
 const llmsFull = await readFile(new URL('public/llms-full.txt', root), 'utf8');
 const homeHero = await readFile(new URL('components/home-hero.tsx', root), 'utf8');
+const heroArtwork = await readFile(new URL('components/home-hero-artwork.tsx', root), 'utf8');
 const docsSitemap = await readFile(new URL('public/docs-sitemap.xml', root), 'utf8');
 const docsNavigationSource = await readFile(new URL('data/docs-navigation.ts', root), 'utf8');
 
@@ -41,7 +42,7 @@ expect(activePrices.length === 188, `Expected 188 active price rows, found ${act
 expect(unique(activePrices.map((price) => price.id)), 'Duplicate active price IDs found');
 expect(status.snapshot.modelCount === 20 && status.snapshot.docsRouteCount === 57, 'Status snapshot counts do not match the locked reference snapshot');
 const catalogModels = currentCatalog.models;
-expect(catalogModels.length === 38, 'The current public catalog must contain 38 listed models');
+expect(catalogModels.length === 38, 'The archived metadata fixture must contain 38 models');
 expect(unique(catalogModels.map((model) => `${model.provider}/${model.slug}`)), 'Duplicate current model IDs');
 expect(currentCatalog.sellMultiplier === 0.1, 'The default display multiplier must remain 0.1');
 const expectedMultipliers = { openai: 0.2, anthropic: 0.15, moonshot: 0.2, deepseek: 0.2, zhipu: 0.2, gemini: 0.5, grok: 0.1, minimax: 0.1 };
@@ -52,8 +53,6 @@ for (const model of catalogModels) {
   expect(Boolean(profile?.sourceUrl?.startsWith('https://')), `${model.slug}: official source missing`);
   expect(profile?.prices.some((price) => price.component === 'input' && !price.tierLabel) && profile?.prices.some((price) => price.component === 'output' && !price.tierLabel), `${model.slug}: base prices missing`);
   expect(profile?.prices.every((price) => Number.isFinite(price.usd) && price.usd >= 0), `${model.slug}: invalid reference price`);
-  const url = `https://kineticrouter.com/models/${model.provider}/${model.slug}`;
-  expect(llms.includes(url) && llmsFull.includes(url), `${model.slug}: current model missing from LLM inventories`);
 }
 expect(providerAvailability.version === 1 && providerAvailability.displayOnly === true, 'Provider availability registry metadata is invalid');
 expect(providerAvailability.checkedAt >= manifest.capturedAt, 'Provider availability fact check cannot predate the reference snapshot');
@@ -82,12 +81,14 @@ expect(JSON.stringify(sitemapRoutes) === JSON.stringify(indexableDocs), 'docs-si
 
 const inventories = `${llms}\n${llmsFull}`;
 expect(!/database-driven|live model catalog|live pricing/i.test(inventories), 'LLM exports still claim live/database-driven catalog data');
-expect(/DeepSeek/.test(inventories) && ['85% off', '80% off', '50% off', '90% off'].every((discount) => inventories.includes(discount)), 'LLM exports must describe the current provider discounts');
-expect(inventories.includes('Kimi K2.7 Code (Deprecated)'), 'LLM exports must identify deprecated models');
+for (const file of [llms, llmsFull]) {
+  expect(file.includes('/portal/v1/public/model-catalog') && file.includes('https://kineticrouter.com/pricing'), 'LLM exports must link to published group rates');
+  expect(!/% off|\/models\/[^/]+\//.test(file), 'LLM exports must not pin prices or model URLs from the archive');
+}
 expect(!inventories.includes('/docs/develop/advanced/model-routing'), 'LLM exports contain the removed model-routing path');
 expect((homeHero.match(/<h1\b/g) ?? []).length === 1, 'Landing hero must contain exactly one semantic h1');
 expect(homeHero.includes('{home.title}<span className="home-hero-period">.</span>'), 'Landing hero must render the gradient period as HTML text');
-expect(/<img[\s\S]*?alt=""[\s\S]*?aria-hidden="true"[\s\S]*?fetchPriority="high"/.test(homeHero), 'Landing hero image must be decorative and loaded with high priority');
+expect(/<img[\s\S]*?alt=""[\s\S]*?aria-hidden="true"[\s\S]*?fetchPriority="high"/.test(heroArtwork) && homeHero.includes('<HomeHeroArtwork'), 'Landing hero image must be decorative and loaded with high priority');
 
 const navigationRoutes = [...docsNavigationSource.matchAll(/href:\s*'([^']+)'/g)].map((match) => match[1]);
 expect(navigationRoutes.length === manifest.docsRoutes.length && unique(navigationRoutes), 'Docs navigation must contain each captured docs route exactly once');
@@ -101,4 +102,4 @@ if (failures.length) {
   process.exit(1);
 }
 
-console.log(`Content checks passed: ${manifest.docsRoutes.length} docs, ${manifest.modelFixture.models.length} archived models, ${catalogModels.length} current models, ${sha256.slice(0, 12)}…`);
+console.log(`Content checks passed: ${manifest.docsRoutes.length} docs, ${manifest.modelFixture.models.length} archived models, ${catalogModels.length} metadata profiles, ${sha256.slice(0, 12)}…`);

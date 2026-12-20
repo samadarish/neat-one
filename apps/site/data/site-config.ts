@@ -4,7 +4,7 @@ import {
   type ProviderId,
   type ProviderInteractionMode,
 } from './provider-availability';
-import { providerDisplayIds, activeProviderIds } from '@kineticrouter/platform-config/providers';
+import { providerDisplayIds } from '@kineticrouter/platform-config/providers';
 import { PRODUCT } from '@kineticrouter/platform-config/brand';
 import { OPENAI_API_BASE_URL, PRODUCTION_ORIGINS } from '@kineticrouter/platform-config/origins';
 
@@ -107,9 +107,7 @@ export const siteConfig: SiteConfig = {
       {
         id: 'providers',
         title: 'Providers',
-        links: [
-          ...activeProviderIds.map((id, index) => ({ id, label: providerAvailability[id].label, href: `/models/${id}`, enabled: true as const, order: (index + 1) * 10 })),
-        ],
+        links: [],
       },
       {
         id: 'resources',

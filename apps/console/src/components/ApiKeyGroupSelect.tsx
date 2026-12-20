@@ -111,7 +111,7 @@ export function ApiKeyGroupSelect({ value, groups, currentGroup, catalog, loadin
       <span className="key-group-logo"><ProviderIcon provider={provider} size={23} /></span>
       <span className="key-group-copy">
         <strong id={selectedValue ? `${id}-value` : undefined} translate="no">{group.name}{group.id === retained?.id ? ' (current group)' : ''}</strong>
-        {entry?.models.length ? <ModelNames models={entry.models} /> : <span className="key-group-preview-state">{loading ? 'Loading models…' : unavailable ? 'Model preview unavailable' : 'No models selected'}</span>}
+        {entry?.models.length ? <ModelNames models={entry.models} /> : <span className="key-group-preview-state">{loading ? 'Loading models…' : unavailable ? 'Model preview unavailable' : 'No models published'}</span>}
       </span>
     </>;
   }

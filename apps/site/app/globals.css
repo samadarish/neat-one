@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import './model-catalog.css';
 @import '@kineticrouter/brand-ui/brand.css';
 
 .docs-article:not([data-playground-enabled="true"]) [data-playground-only],

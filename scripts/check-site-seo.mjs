@@ -3,7 +3,7 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { canonicalUrl, isIndexableRoute, SITE_ORIGIN } from '../apps/site/data/seo-policy.mjs';
-import { documentationRouteStatus, providerAvailability } from '../apps/site/scripts/provider-availability.mjs';
+import { documentationRouteStatus } from '../apps/site/scripts/provider-availability.mjs';
 
 const option = (name) => process.argv.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
 const origin = option('origin') ?? 'http://localhost:3000';
@@ -11,8 +11,9 @@ const requestHost = option('host');
 const production = process.argv.includes('--production');
 const baseline = option('baseline') ? JSON.parse(await readFile(option('baseline'), 'utf8')) : undefined;
 const manifest = JSON.parse(await readFile(new URL('../apps/site/data/reference-manifest.json', import.meta.url), 'utf8'));
-const catalog = JSON.parse(await readFile(new URL('../packages/platform-config/src/model-catalog.json', import.meta.url), 'utf8'));
-manifest.mainRoutes = [...new Set([...manifest.mainRoutes.filter((route) => !route.startsWith('/models/')), '/models/category/chat', ...Object.keys(providerAvailability.providers).filter((id) => catalog.models.some((model) => model.provider === id)).map((id) => `/models/${id}`), ...catalog.models.map((model) => `/models/${model.provider}/${model.slug}`)])];
+const listing = await request('/models');
+const published = [...new Set([...listing.html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '').matchAll(/data-provider="([\w-]+)"/g)].map(match => '/models/' + match[1]))];
+manifest.mainRoutes = [...new Set([...manifest.mainRoutes.filter(route => !route.startsWith('/models/')), '/models/category/chat', ...published])];
 const statuses = JSON.parse(await readFile(new URL('../apps/site/data/documentation-status.json', import.meta.url), 'utf8'));
 const routes = [...manifest.mainRoutes.filter((route) => !route.startsWith('/account')), ...manifest.docsRoutes, '/docs/en'];
 const failures = [];
@@ -64,7 +65,7 @@ for (let i = 0; i < routes.length; i += 4) {
       check(titles.length === 1 && (titles[0][1].match(/kineticRouter/g) ?? []).length === 1, `${route}: title/branding mismatch`);
       check(tags.filter((tag) => tag.name === 'description' && tag.content).length === 1, `${route}: description missing/duplicated`);
       check(tags.find((tag) => tag.property === 'og:url')?.content === canonicalUrl(route), `${route}: OG URL mismatch`);
-      const detailed = route.startsWith('/docs') || catalog.models.some((model) => route === `/models/${model.provider}/${model.slug}`);
+      const detailed = route.startsWith('/docs');
       for (const [attribute, name] of [['property', 'og:image'], ['name', 'twitter:image']]) {
         const images = tags.filter((tag) => tag[attribute] === name).map((tag) => tag.content);
         check(JSON.stringify(images) === JSON.stringify(detailed ? [] : [SITE_ORIGIN + '/og.jpg']), `${route}: ${name} policy changed`);
@@ -97,7 +98,7 @@ for (const path of ['/sitemap.xml', '/docs-sitemap.xml']) {
   check(response.status === 200, `${path}: HTTP ${response.status}`);
   const expected = (path === '/sitemap.xml' ? indexable : indexable.filter((route) => route.startsWith('/docs'))).map(canonicalUrl);
   const actual = [...response.html.matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => match[1]);
-  try { assert.deepEqual(actual, expected); } catch { failures.push(`${path}: sitemap coverage differs from canonical pages`); }
+  try { assert.deepEqual(actual.sort(), expected.sort()); } catch { failures.push(`${path}: sitemap coverage differs from canonical pages`); }
 }
 const robots = await request('/robots.txt');
 check(robots.status === 200 && robots.html.includes(`Sitemap: ${SITE_ORIGIN}/sitemap.xml`) && !robots.html.includes('Disallow: /'), 'robots.txt must allow crawling and advertise sitemap');
@@ -106,7 +107,9 @@ for (const route of ['/account/sign-in', '/account/sign-up', '/account/verify-em
   check(response.headers['x-robots-tag']?.includes('noindex'), `${route}: utility response needs noindex header`);
   check(route.endsWith('.json') ? response.status === 200 : response.status >= 300 && response.status < 400 && !!response.headers.location, `${route}: utility response/redirect failed`);
 }
-for (const route of ['/seo-check-missing-page', '/models/unknown', '/models/openai/unknown', '/docs/unknown']) {
+const legacyModel = await request('/models/openai/gpt-6-astra');
+check(legacyModel.status === 308 && new URL(legacyModel.headers.location, origin).pathname === '/models', 'Old model URLs must redirect to the catalog');
+for (const route of ['/seo-check-missing-page', '/models/unknown', '/docs/unknown']) {
   const response = await request(route);
   check(response.status === 404, `${route}: expected real 404, got ${response.status}`);
   check(!withoutScripts(response.html).includes('rel="canonical"'), `${route}: error must not inherit homepage canonical`);
@@ -114,9 +117,9 @@ for (const route of ['/seo-check-missing-page', '/models/unknown', '/models/open
 }
 // Ordinary browser and Googlebot responses may stream metadata; the complete HTML must still agree.
 for (const agent of ['Mozilla/5.0', 'Googlebot']) {
-  const response = await request('/models/openai/gpt-6-astra', agent);
+  const response = await request(published[0] ?? '/models', agent);
   const html = withoutScripts(response.html);
-  check((html.match(/rel="canonical"/g) ?? []).length === 1 && html.includes(canonicalUrl('/models/openai/gpt-6-astra')), `${agent}: streamed canonical mismatch`);
+  check((html.match(/rel="canonical"/g) ?? []).length === 1 && html.includes(canonicalUrl(published[0] ?? '/models')), `${agent}: streamed canonical mismatch`);
 }
 await mkdir(new URL('../.cache/seo/', import.meta.url), { recursive: true });
 await writeFile(new URL('../.cache/seo/report.json', import.meta.url), JSON.stringify({ origin, pages: routes.length, failures, results }, null, 2));

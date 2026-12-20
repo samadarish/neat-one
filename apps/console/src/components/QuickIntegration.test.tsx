@@ -3,8 +3,12 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { measureApiLatency } from '../lib/api-latency';
-import { defaultProviderModel } from '@kineticrouter/platform-config/models';
-import { activeProviderIds, getProviderDisplayStatus } from '@kineticrouter/platform-config/providers';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+const ids = ['alpha/chat', 'anthropic/new', 'deepseek/new', 'grok/chat', 'moonshot/latest', 'zhipu/glm-5.3'];
+vi.mock('../lib/auth', () => ({ useAuth: () => ({ user: { id: '7' } }) }));
+vi.mock('../lib/api', () => ({ portalApi: async () => ({ revision: 1, publishedAt: null, groups: ['A','B'].map(id => ({
+  id, name: id, platform: 'openai', models: [...ids, 'image'].map(model => ({ id: model, chat: model !== 'image', platform: 'openai', mode: 'token', tiers: [], conditions: [] })),
+})) }) }));
 import { QuickIntegration } from './QuickIntegration';
 
 vi.mock('../lib/api-latency', () => ({ measureApiLatency: vi.fn() }));
@@ -25,7 +29,7 @@ async function click(selector: string) {
 }
 async function selectProvider(id: string) {
   await click('.integration-model-trigger');
-  const option = Array.from(host.querySelectorAll<HTMLElement>('[role="option"]')).find(item => item.textContent === getProviderDisplayStatus(id).label);
+  const option = Array.from(host.querySelectorAll<HTMLElement>('[role="option"]')).find(item => item.textContent?.startsWith(id + '/'));
   expect(option, id).toBeTruthy();
   await act(async () => option!.click());
 }
@@ -46,7 +50,8 @@ beforeEach(async () => {
   document.body.appendChild(host);
   root = createRoot(host);
   mounted = true;
-  await act(async () => root.render(<QuickIntegration />));
+  await act(async () => root.render(<QueryClientProvider client={new QueryClient()}><QuickIntegration /></QueryClientProvider>));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
 });
 
 afterEach(async () => {
@@ -57,16 +62,14 @@ afterEach(async () => {
 });
 
 describe('dashboard quick integration', () => {
-  it('offers each active company once and uses its default example without changing URLs', async () => {
-    expect(code()).toContain(defaultProviderModel('openai').id);
+  it('offers published chat IDs once across groups, including new companies', async () => {
+    expect(code()).toContain(ids[0]);
     await click('.integration-model-trigger');
-    expect(host.querySelectorAll('[role="option"]')).toHaveLength(activeProviderIds.length);
-    expect(host.querySelectorAll('[role="group"][aria-labelledby]')).toHaveLength(0);
-    expect(element('.integration-model-trigger').textContent).not.toContain('gpt-');
+    expect(Array.from(host.querySelectorAll('[role="option"]'), item => item.textContent)).toEqual(ids);
     await act(async () => element('[role="listbox"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
-    for (const provider of activeProviderIds) {
-      await selectProvider(provider);
-      expect(code()).toContain(defaultProviderModel(provider).id);
+    for (const id of ids) {
+      await selectProvider(id.split('/')[0]!);
+      expect(code()).toContain(id);
       expect(code()).toContain('https://api.kineticrouter.com/v1');
     }
   });
@@ -114,7 +117,7 @@ describe('dashboard quick integration', () => {
   });
 
   it.each(['anthropic', 'grok'] as const)('uses the OpenAI SDK and /v1 on both routes for %s', async (provider) => {
-      const model = defaultProviderModel(provider).id;
+      const model = ids.find(id => id.startsWith(provider + '/'))!;
       await selectProvider(provider);
       for (const [origin, label] of [['https://api.kineticrouter.com', 'Direct API'], ['https://cdn-api.kineticrouter.com', 'Cloudflare CDN']]) {
         await click('[aria-label="Use ' + label + '"]');
@@ -138,14 +141,14 @@ describe('dashboard quick integration', () => {
     await click('.integration-model-trigger');
     expect(document.activeElement).toBe(element('[role="listbox"]'));
     for (const key of ['ArrowDown', 'Enter']) await act(async () => element('[role="listbox"]').dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
-    expect(code()).toContain(defaultProviderModel('anthropic').id);
+    expect(code()).toContain('anthropic/new');
     expect(document.activeElement).toBe(element('.integration-model-trigger'));
     await click('.integration-model-trigger');
     await act(async () => element('[role="listbox"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
     expect(host.querySelector('[role="listbox"]')).toBeNull();
     await click('.integration-model-trigger');
     for (const key of ['End', 'ArrowDown', 'Home', 'Enter']) await act(async () => element('[role="listbox"]').dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
-    expect(code()).toContain(defaultProviderModel('openai').id);
+    expect(code()).toContain('alpha/chat');
   });
 
   it('runs both host tests independently and keeps their results when providers change', async () => {

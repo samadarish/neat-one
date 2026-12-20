@@ -73,6 +73,10 @@ import {
 import { createSession, createSessionStore, type PortalSession, type SessionStore } from './session-store.js';
 import { AnalyticsService } from './analytics/service.js';
 import { MetricsService, MetricsError } from './metrics/service.js';
+import { VisionService } from './catalog/vision.js';
+import { installCatalogRoutes, visionEvents } from './catalog/routes.js';
+import { CatalogError, createCatalogStore, type CatalogStore } from './catalog/store.js';
+import { visibleCatalog } from './catalog/views.js';
 import { groupModelCatalog } from './group-model-catalog.js';
 import { LIVE_TRAFFIC_READS_PER_MINUTE, LiveTrafficService, liveError, liveKey, liveRequest } from './live-traffic.js';
 import { MetricsSourceError } from '@kineticrouter/sub2api-client';
@@ -125,7 +129,7 @@ const configuredWriteGates: WriteGates = {
 
 export function createApp(
   store: SessionStore = createSessionStore(),
-  options: { client?: AccountServiceClient; onboardingClient?: OnboardingClient; authFlowStore?: AuthFlowStore; authGates?: AuthGates; playgroundClient?: PlaygroundGateway; playgroundSettingsStore?: PlaygroundSettingsStore; websiteSettingsStore?: WebsiteSettingsStore; playgroundIntroductionStore?: PlaygroundIntroductionStore; conversationStore?: ConversationStore; supportStore?: SupportStore; supportRealtime?: SupportRealtime; supportValidationIntervalMs?: number; writeGates?: Partial<WriteGates>; analyticsStore?: AnalyticsStore; analyticsEnabled?: boolean; analyticsNow?: () => number; liveTraffic?: LiveTrafficService; upstreams?: UpstreamsOptions } = {},
+  options: { catalogStore?: CatalogStore; client?: AccountServiceClient; onboardingClient?: OnboardingClient; authFlowStore?: AuthFlowStore; authGates?: AuthGates; playgroundClient?: PlaygroundGateway; playgroundSettingsStore?: PlaygroundSettingsStore; websiteSettingsStore?: WebsiteSettingsStore; playgroundIntroductionStore?: PlaygroundIntroductionStore; conversationStore?: ConversationStore; supportStore?: SupportStore; supportRealtime?: SupportRealtime; supportValidationIntervalMs?: number; writeGates?: Partial<WriteGates>; analyticsStore?: AnalyticsStore; analyticsEnabled?: boolean; analyticsNow?: () => number; liveTraffic?: LiveTrafficService; upstreams?: UpstreamsOptions } = {},
 ) {
   const client = options.client ?? defaultUpstream;
   const { parts: upstreamParts, ...upstreamSettings } = options.upstreams ?? {};
@@ -133,6 +137,9 @@ export function createApp(
   const authFlows = options.authFlowStore ?? createAuthFlowStore();
   const conversations = options.conversationStore ?? createConversationStore();
   const playgroundSettings = options.playgroundSettingsStore ?? createPlaygroundSettingsStore();
+  const catalogStore = options.catalogStore ?? createCatalogStore();
+  const playgroundGateway = options.playgroundClient ?? new PlaygroundClient(config.sub2apiInferenceBaseUrl);
+  const vision = new VisionService(catalogStore, playgroundGateway);
   const websiteSettings = options.websiteSettingsStore ?? createWebsiteSettingsStore();
   const playgroundIntroduction = options.playgroundIntroductionStore ?? createPlaygroundIntroductionStore();
   const supportStore = options.supportStore ?? createSupportStore();
@@ -246,6 +253,19 @@ export function createApp(
   });
 
   app.options('/portal/v1/public-session', (c) => publicCorsPreflight(c));
+  for (const path of ['/portal/v1/public/model-catalog', '/portal/v1/model-catalog', '/portal/v1/public/vision-events']) {
+    app.options(path, c => publicCorsPreflight(c, true));
+    app.use(path, async (c, next) => {
+      const denied = applyCredentialedPublicCors(c, true);
+      if (denied) return denied;
+      await next();
+    });
+  }
+  app.get('/portal/v1/public/vision-events', c => visionEvents(c, vision));
+  app.get('/portal/v1/public/model-catalog', async c => {
+    const [snapshot, results] = await Promise.all([catalogStore.read(), vision.results()]);
+    return success(c, visibleCatalog(snapshot, undefined, results, c.req.query('display')));
+  });
   app.options('/portal/v1/website', c => publicCorsPreflight(c, true));
   app.use('/portal/v1/website', async (c, next) => {
     const denied = applyCredentialedPublicCors(c, true);
@@ -403,6 +423,26 @@ export function createApp(
     } catch { return failure(c, 503, 'ADMIN_VERIFICATION_UNAVAILABLE', 'Administrator access could not be verified. Try again shortly.'); }
     await next();
   });
+  installCatalogRoutes(app, {
+    vision,
+    background: c => {
+      const { id, user } = requireSession(c);
+      return async () => {
+        const session = await store.get(id);
+        if (!session || session.user.id !== user.id || session.user.status !== 'active' ||
+            session.user.role !== 'admin' || session.tokens.expiresAt <= Date.now()) return null;
+        const read = (path: string) => client.request(path, {}, authOptions(session.tokens.accessToken));
+        const profile = asRecord(await read('user/profile'));
+        if (String(profile.id) !== user.id || profile.role !== 'admin' || profile.status !== 'active') return null;
+        return read;
+      };
+    },
+    store: catalogStore, gateway: playgroundGateway, userId: c => requireSession(c).user.id,
+    limited: c => store.hitRateLimit('catalog:test:' + requireSession(c).user.id, 5, 60),
+    read: c => path => path.startsWith('admin/')
+      ? authRequest(c, store, client, token => client.request(path, { headers: { 'X-Admin-UI-Request': '1' } }, { ...authOptions(token), userUiRequest: false, maxResponseBytes: 16 * 1024 * 1024 }))
+      : readAccount(c, path),
+  });
   app.get('/portal/v1/admin/website/settings', async c => success(c, await websiteSettings.read()));
   for (const kind of ['overview', 'users', 'activity', 'averages', 'peaks'] as const) {
     app.get(`/portal/v1/admin/metrics/${kind}`, async c => {
@@ -497,7 +537,7 @@ export function createApp(
   app.get('/portal/v1/groups/model-catalog', async (c) => {
     const [raw, settings] = await Promise.all([
       readAccount(c, 'groups/available'),
-      playgroundSettings.read(),
+      catalogStore.read(),
     ]);
     return success(c, groupModelCatalog(arrayValue(raw).map(value => publicGroup(mapGroup(value))), settings));
   });
@@ -769,7 +809,8 @@ export function createApp(
     getUserId: c => requireSession(c).user.id,
     getOwner: c => { const user = requireSession(c).user; return { id: user.id, label: user.email || user.username }; },
     history: conversations,
-    client: options.playgroundClient ?? new PlaygroundClient(config.sub2apiInferenceBaseUrl),
+    client: playgroundGateway,
+    catalogStore,
     settings: playgroundSettings,
     modelPricesEnabled: async () => (await getCapabilities(client, settingsCache, writeGates)).modelPlaza,
   });
@@ -778,6 +819,7 @@ export function createApp(
 
   app.onError((error, c) => {
     const requestId = c.get('requestId') || randomUUID();
+    if (error instanceof CatalogError) return failure(c, error.status, 'CATALOG_ERROR', error.message);
     if (error instanceof SupportError) return failure(c, normalizeStatus(error.status), error.code, error.message);
     if (error instanceof ConversationError) return failure(c, error.status, error.code, error.message);
     if (error instanceof PlaygroundSettingsError) return failure(c, error.status, error.code, error.message);
@@ -810,7 +852,7 @@ export function createApp(
     return failure(c, 500, 'INTERNAL_ERROR', 'The portal could not complete the request.');
   });
 
-  return { app, store, analytics, playground, playgroundSettings, websiteSettings, playgroundIntroduction, conversations, authFlows, supportStore, supportRealtime, upstreams };
+  return { app, store, analytics, catalogStore, vision, playground, playgroundSettings, websiteSettings, playgroundIntroduction, conversations, authFlows, supportStore, supportRealtime, upstreams };
 }
 
 function isProviderExtensionPath(path: string) {

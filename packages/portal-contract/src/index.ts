@@ -4,6 +4,8 @@ export * from './onboarding.js';
 export * from './analytics.js';
 export * from './metrics.js';
 export * from './playground.js';
+export * from './model-catalog.js';
+export * from './model-display.js';
 export * from './stream-idle.js';
 export * from './conversations.js';
 export * from './support.js';
@@ -234,7 +236,7 @@ export const groupModelCatalogSchema = z.object({
     groups: z.array(z.object({
         groupId: z.string().min(1),
         provider: z.enum(['openai', 'anthropic', 'grok', 'deepseek', 'zhipu', 'moonshot', 'gemini', 'minimax', 'meta', 'unknown']),
-        models: z.array(z.string().min(1).max(200).refine(value => !/[\x00-\x1f\x7f]/.test(value))).max(500),
+        models: z.array(z.string().min(1).max(200).refine(value => !/[\x00-\x1f\x7f]/.test(value))),
     }).strict()),
 }).strict();
 export type GroupModelCatalog = z.infer<typeof groupModelCatalogSchema>;

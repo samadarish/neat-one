@@ -1,9 +1,13 @@
+import { useSlidingIndicator } from '@kineticrouter/brand-ui';
+import { ModelDisplayPanel } from './ModelDisplayPanel';
+import { VisionChecks } from './VisionChecks';
+import { CatalogPanel, useCatalogReview } from './CatalogPanel';
 import { useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { Plus, Search } from 'lucide-react';
+import { ArrowUpRight, Eye, LayoutGrid, MessageSquare, Plus, Search, Tags } from 'lucide-react';
 import { playgroundModelSchema, playgroundSettingsSchema, type PlaygroundModel, type PlaygroundSettings, type PlaygroundSettingsUpdate, type SessionView } from '@kineticrouter/portal-contract';
-import { Button, ErrorState, LoadingState, PageHeader } from '../components/Ui';
+import { Button, Card, ErrorState, LoadingState, PageHeader } from '../components/Ui';
 import { Modal } from '../components/Modal';
 import { jsonBody, portalApi, queryString } from '../lib/api';
 import { usePlaygroundKeys } from '../lib/playground-queries';
@@ -12,16 +16,66 @@ import { identityDrafts, modelIdentitiesChanged, preparePlaygroundSettings, type
 import { useAuth } from '../lib/auth';
 import './playground-settings.css';
 
+const sections = [
+  { id: 'catalog', label: 'Catalog & prices', icon: Tags },
+  { id: 'display', label: 'Website display', icon: LayoutGrid },
+  { id: 'vision', label: 'Vision tests', icon: Eye },
+  { id: 'playground', label: 'Playground', icon: MessageSquare },
+] as const;
+type Section = typeof sections[number]['id'];
+
 export function PlaygroundSettingsPage() {
-  const { user, playgroundEnabled: available } = useAuth();
-  const settings = useQuery({ queryKey: playgroundAdminSettingsKey(user?.id), queryFn: async ({ signal }) => playgroundSettingsSchema.parse(await portalApi<unknown>('/admin/playground/settings', { signal })), staleTime: Infinity, refetchOnWindowFocus: false, retry: false });
-  return <>
-    <PageHeader title="Model settings" description="Choose the shared models for Playground and API key groups." action={available && <Link to="/playground" className="button button-secondary">Open Playground ↗</Link>} />
-    {settings.isLoading ? <LoadingState label="Loading playground settings" shape="form" /> : settings.data ? <SettingsEditor key={user?.id} settings={settings.data} reload={async () => { const result = await settings.refetch({ throwOnError: true }); return result.data!; }} /> : <ErrorState error={settings.error} retry={() => void settings.refetch()} />}
-  </>;
+  const { user, playgroundEnabled } = useAuth();
+  return user ? <ModelSettings key={user.id} userId={user.id} available={playgroundEnabled} /> : null;
 }
 
-function SettingsEditor({ settings, reload }: { settings: PlaygroundSettings; reload(): Promise<PlaygroundSettings> }) {
+function ModelSettings({ userId, available }: { userId: string; available: boolean }) {
+  const review = useCatalogReview(userId);
+  const settings = useQuery({ queryKey: playgroundAdminSettingsKey(userId), queryFn: async ({ signal }) => playgroundSettingsSchema.parse(await portalApi<unknown>('/admin/playground/settings', { signal })), staleTime: Infinity, refetchOnWindowFocus: false, retry: false });
+  const [tab, setTab] = useState<Section>('catalog');
+  const [visited, setVisited] = useState(new Set<Section>(['catalog']));
+  const tabList = useRef<HTMLDivElement>(null);
+  useSlidingIndicator(tabList, '[aria-selected=true]');
+  const revision = review.data?.revision;
+  function activate(section: Section) {
+    setVisited(current => new Set(current).add(section));
+    setTab(section);
+  }
+  function navigate(event: KeyboardEvent, index: number) {
+    const count = sections.length;
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? count - 1 :
+      event.key === 'ArrowRight' ? (index + 1) % count : event.key === 'ArrowLeft' ? (index + count - 1) % count : -1;
+    if (next < 0) return;
+    event.preventDefault();
+    activate(sections[next]!.id);
+    tabList.current?.querySelectorAll('button')[next]?.focus();
+  }
+  return <div className="model-settings">
+    <PageHeader title="Model settings" description="Manage model availability, pricing and website display." action={available &&
+      <Link to="/playground" className="button button-secondary">Open Playground <ArrowUpRight size={15} /></Link>} />
+    <div ref={tabList} className="analytics-tabs model-settings-tabs" role="tablist" aria-label="Model settings">
+      {sections.map(({ id, label, icon: Icon }, index) => <button type="button" role="tab" key={id} id={'models-tab-' + id}
+        aria-controls={'models-panel-' + id} aria-selected={tab === id} tabIndex={tab === id ? 0 : -1}
+        onKeyDown={event => navigate(event, index)} onClick={() => activate(id)}>
+        <Icon size={16} />{label}
+        {id === 'catalog' && !!review.data?.changes.length && <i className="model-pending-dot" aria-hidden="true" title="Unpublished changes" />}
+      </button>)}
+    </div>
+    {sections.map(({ id }) => <section key={id} role="tabpanel" tabIndex={0} id={'models-panel-' + id}
+      aria-labelledby={'models-tab-' + id} hidden={id !== tab}>
+      {visited.has(id) && (id === 'catalog' ? <CatalogPanel review={review} userId={userId} /> :
+        id === 'display' ? <ModelDisplayPanel userId={userId} /> :
+        id === 'vision' ? <VisionChecks userId={userId} revision={revision} /> :
+        settings.isLoading ? <LoadingState label="Loading playground settings" shape="form" /> :
+        settings.data ? <SettingsEditor settings={settings.data}
+          discovered={review.data?.groups.flatMap(g => g.models.filter(m => m.chat).map(m => m.id)) ?? []}
+          reload={async () => { const result = await settings.refetch({ throwOnError: true }); return result.data!; }} /> :
+        <ErrorState error={settings.error} retry={() => void settings.refetch()} />)}
+    </section>)}
+  </div>;
+}
+
+function SettingsEditor({ settings, discovered, reload }: { settings: PlaygroundSettings; discovered: string[]; reload(): Promise<PlaygroundSettings> }) {
   const tabsId = useId();
   const queryClient = useQueryClient();
   const { user } = useAuth();
@@ -30,7 +84,7 @@ function SettingsEditor({ settings, reload }: { settings: PlaygroundSettings; re
   const [view, setView] = useState<'key' | 'saved'>('key');
   const [sourceKey, setSourceKey] = useState('');
   const [playgroundEnabled, setPlaygroundEnabled] = useState(settings.playgroundEnabled);
-  const [enabled, setEnabled] = useState(() => new Set(settings.enabledModelIds));
+  const [hidden, setHidden] = useState(() => new Set(settings.hiddenModelIds));
   const [identities, setIdentities] = useState(() => identityDrafts(settings.modelIdentities));
   const [editedModels, setEditedModels] = useState(() => new Set<string>());
   const [configuring, setConfiguring] = useState<string | null>(null);
@@ -42,19 +96,19 @@ function SettingsEditor({ settings, reload }: { settings: PlaygroundSettings; re
   const [reloadError, setReloadError] = useState('');
   const sourceReady = keyOptions.some(key => key.id === sourceKey);
   const models = useQuery({ queryKey: ['admin', 'playground', 'models', user?.id, sourceKey], queryFn: ({ signal }) => portalApi<PlaygroundModel[]>(`/admin/playground/models${queryString({ apiKeyId: sourceKey })}`, { signal }), enabled: sourceReady && view === 'key', staleTime: 30_000, refetchOnWindowFocus: false, retry: false });
-  const savedEnabled = useMemo(() => new Set(settings.enabledModelIds), [settings.enabledModelIds]);
+  const savedHidden = useMemo(() => new Set(settings.hiddenModelIds), [settings.hiddenModelIds]);
   const savedIdentities = useMemo(() => identityDrafts(settings.modelIdentities), [settings.modelIdentities]);
   const savedModels = useMemo(() => new Set([
-    ...settings.enabledModelIds,
+    ...discovered, ...settings.enabledModelIds, ...savedHidden,
     ...settings.modelIdentities.map(identity => identity.modelId),
-    ...enabled,
+    ...hidden,
     ...[...identities].filter(([, identity]) => identity.name.trim() || identity.knowledgeCutoff).map(([id]) => id),
     ...editedModels,
-  ]), [settings.enabledModelIds, settings.modelIdentities, enabled, identities, editedModels]);
+  ]), [discovered, settings.enabledModelIds, settings.modelIdentities, savedHidden, hidden, identities, editedModels]);
   const catalog = sourceReady && models.isSuccess ? models.data : [];
   const visible = (view === 'saved' ? [...savedModels] : catalog.map(model => model.id))
     .filter(id => id.toLowerCase().includes(search.trim().toLowerCase())).sort((a, b) => a.localeCompare(b));
-  const changed = playgroundEnabled !== settings.playgroundEnabled || enabled.size !== settings.enabledModelIds.length || settings.enabledModelIds.some(id => !enabled.has(id)) || modelIdentitiesChanged(settings.modelIdentities, identities);
+  const changed = playgroundEnabled !== settings.playgroundEnabled || hidden.size !== savedHidden.size || [...savedHidden].some(id => !hidden.has(id)) || modelIdentitiesChanged(settings.modelIdentities, identities);
   const save = useMutation({
     mutationFn: async (input: PlaygroundSettingsUpdate) => {
       const session = queryClient.getQueryData<SessionView>(['session']);
@@ -64,7 +118,7 @@ function SettingsEditor({ settings, reload }: { settings: PlaygroundSettings; re
     retry: false,
     onSuccess: ({ result, owner }) => {
       if (!applySavedPlaygroundSettings(queryClient, result, owner)) return;
-      setEnabled(new Set(result.enabledModelIds));
+      setHidden(new Set(result.hiddenModelIds));
       setIdentities(identityDrafts(result.modelIdentities));
       setPlaygroundEnabled(result.playgroundEnabled);
       setEditedModels(new Set());
@@ -81,7 +135,7 @@ function SettingsEditor({ settings, reload }: { settings: PlaygroundSettings; re
   }
   function toggleModel(id: string, checked: boolean) {
     setEditedModels(current => new Set([...current, id]));
-    setEnabled(current => {
+    setHidden(current => {
       const next = new Set(current);
       if (checked && next.size < 500) next.add(id);
       else if (!checked) next.delete(id);
@@ -91,15 +145,15 @@ function SettingsEditor({ settings, reload }: { settings: PlaygroundSettings; re
   function addModel() {
     const result = playgroundModelSchema.safeParse(manual);
     if (!result.success) { setInputError('Enter an exact model ID, up to 200 characters, without control characters.'); return; }
-    if (!enabled.has(result.data) && enabled.size >= 500) { setInputError('You can enable up to 500 models.'); return; }
+    if (!hidden.has(result.data) && hidden.size >= 500) { setInputError('You can hide up to 500 models.'); return; }
     setEditedModels(current => new Set([...current, result.data]));
-    setEnabled(current => new Set([...current, result.data]));
+    setHidden(current => new Set([...current, result.data]));
     setManual(''); setInputError(''); setSearch('');
   }
   function submit(event: FormEvent) {
     event.preventDefault();
     if (!changed || disabled || configuring !== null || save.isError) return;
-    try { const input = preparePlaygroundSettings(settings, enabled, identities, playgroundEnabled); setIdentityError(''); save.mutate(input); }
+    try { const input = preparePlaygroundSettings(settings, new Set(settings.enabledModelIds), identities, playgroundEnabled, hidden); setIdentityError(''); save.mutate(input); }
     catch (error) { setIdentityError(error instanceof Error ? error.message : 'Check the identity fields before saving.'); }
   }
   async function reloadSaved() {
@@ -110,7 +164,7 @@ function SettingsEditor({ settings, reload }: { settings: PlaygroundSettings; re
       const saved = await reload();
       if (!isPlaygroundAdminOwner(queryClient, owner)) throw new Error('Your session changed. Reopen Playground settings to load the current account.');
       save.reset();
-      setEnabled(new Set(saved.enabledModelIds));
+      setHidden(new Set(saved.hiddenModelIds));
       setPlaygroundEnabled(saved.playgroundEnabled);
       setIdentities(identityDrafts(saved.modelIdentities)); setIdentityError('');
       setEditedModels(new Set());
@@ -120,10 +174,11 @@ function SettingsEditor({ settings, reload }: { settings: PlaygroundSettings; re
   }
 
   return <><form className="playground-admin" onSubmit={submit}>
-    <div className="playground-global-setting">
+    <Card className="playground-global-setting">
       <label className="playground-global-toggle"><input type="checkbox" role="switch" checked={playgroundEnabled} disabled={disabled} onChange={event => setPlaygroundEnabled(event.target.checked)} /><span>Enable Playground</span></label>
-      <p>Show Playground and allow new chats for all users. Turning it off keeps saved chats and model settings.</p>
-    </div>
+      <p>The selected API key automatically supplies all chat models. Check a model below to hide it from Playground for everyone. This does not affect API access or published prices.</p>
+    </Card>
+    <Card className="model-playground-card">
     <div className="playground-admin-tabs" role="tablist" aria-label="Model views">
       <button type="button" role="tab" id={`${tabsId}-tab-key`} aria-controls={`${tabsId}-panel-key`} aria-selected={view === 'key'} tabIndex={view === 'key' ? 0 : -1} disabled={disabled} onKeyDown={event => tabKey(event, 0)} onClick={() => selectView('key')}>Key models</button>
       <button type="button" role="tab" id={`${tabsId}-tab-saved`} aria-controls={`${tabsId}-panel-saved`} aria-selected={view === 'saved'} tabIndex={view === 'saved' ? 0 : -1} disabled={disabled} onKeyDown={event => tabKey(event, 1)} onClick={() => selectView('saved')}>Saved models <span>{savedModels.size}</span></button>
@@ -134,29 +189,30 @@ function SettingsEditor({ settings, reload }: { settings: PlaygroundSettings; re
         {keys.hasNextPage && <Button variant="secondary" type="button" disabled={keys.isFetchingNextPage || disabled} onClick={() => void keys.fetchNextPage()}>Load more keys</Button>}
         {keys.error && <><ErrorState error={keys.error} /><Button variant="secondary" type="button" disabled={disabled} onClick={() => void keys.refetch()}>Try again</Button></>}
         {keys.isSuccess && !keyOptions.length && <p>No active keys found. Use Saved models to manage your configuration.</p>}
-        {sourceReady && <p>Image and review models are included; Playground supports text conversations.</p>}
+        {sourceReady && <p>Only chat models can be used in Playground.</p>}
         {sourceReady && models.isFetching && <p role="status">Loading model catalog…</p>}
         {sourceReady && models.error && <><ErrorState error={models.error} /><Button variant="secondary" type="button" disabled={disabled || models.isFetching} onClick={() => void models.refetch()}>Try again</Button></>}
-      </div> : <p className="playground-saved-help">Manage enabled models and identity settings across all keys.</p>}
+      </div> : <p className="playground-saved-help">Manage hidden models and identity settings across all keys.</p>}
       <div className="playground-admin-toolbar"><label className="playground-admin-search"><Search size={16} /><span className="sr-only">Search models</span><input aria-label="Search models" value={search} onChange={event => setSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }} placeholder="Search model IDs" /></label>{view === 'key' && sourceReady && models.isSuccess && <strong>{`${catalog.length} available for this key`}</strong>}</div>
       <div className="playground-admin-models" aria-label="Available model choices">
       {visible.length ? visible.map(id => {
         const identity = identities.get(id);
         const savedIdentity = savedIdentities.get(id);
-        const rowChanged = savedEnabled.has(id) !== enabled.has(id) || (identity?.name.trim() ?? '') !== (savedIdentity?.name ?? '') || (identity?.knowledgeCutoff ?? '') !== (savedIdentity?.knowledgeCutoff ?? '');
+        const rowChanged = savedHidden.has(id) !== hidden.has(id) || (identity?.name.trim() ?? '') !== (savedIdentity?.name ?? '') || (identity?.knowledgeCutoff ?? '') !== (savedIdentity?.knowledgeCutoff ?? '');
         return <div key={id} className="playground-admin-row">
-          <label className="playground-admin-model"><input type="checkbox" checked={enabled.has(id)} disabled={disabled || (!enabled.has(id) && enabled.size >= 500)} onChange={event => toggleModel(id, event.target.checked)} /><span translate="no">{id}</span></label>
+          <label className="playground-admin-model"><input type="checkbox" aria-label={`Hide ${id} from Playground`} checked={hidden.has(id)} disabled={disabled || (!hidden.has(id) && hidden.size >= 500)} onChange={event => toggleModel(id, event.target.checked)} /><span translate="no">{id}</span></label>
           <div className="playground-admin-row-actions">{rowChanged ? <small className="playground-model-unsaved">Unsaved changes</small> : Boolean(identity?.name.trim() || identity?.knowledgeCutoff) && <small>Configured</small>}<Button variant="ghost" type="button" aria-label={`Configure ${id}`} disabled={disabled} onClick={() => setConfiguring(id)}>Configure</Button></div>
         </div>;
       }) : <p>{view === 'saved' ? (search ? 'No matching models.' : 'No saved models yet.') : !sourceReady ? (sourceKey ? 'Key unavailable. Choose another key.' : 'Choose a source key to see its models.') : models.isError ? 'Model catalog unavailable. Try again above.' : !models.isSuccess ? 'Loading model catalog…' : search ? 'No matching models.' : 'No models are available through this key.'}</p>}
       </div>
-      {view === 'saved' && <details className="playground-admin-advanced"><summary>Advanced</summary><div className="playground-admin-manual"><label><span>Add an exact model ID</span><input value={manual} maxLength={200} disabled={disabled} onChange={event => setManual(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); addModel(); } }} placeholder="provider/model-id" /></label><Button variant="secondary" type="button" disabled={disabled || !manual.trim()} onClick={addModel}><Plus size={15} /> Add</Button></div>{Boolean(inputError) && <p className="form-error" role="alert">{inputError}</p>}</details>}
+      {view === 'saved' && <details className="playground-admin-advanced"><summary>Advanced</summary><div className="playground-admin-manual"><label><span>Hide an exact model ID</span><input value={manual} maxLength={200} disabled={disabled} onChange={event => setManual(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); addModel(); } }} placeholder="provider/model-id" /></label><Button variant="secondary" type="button" disabled={disabled || !manual.trim()} onClick={addModel}><Plus size={15} /> Hide</Button></div>{Boolean(inputError) && <p className="form-error" role="alert">{inputError}</p>}</details>}
     </div>
     {Boolean(identityError) && <p className="form-error" role="alert">{identityError}</p>}
     {Boolean(reloadError) && <p className="form-error" role="alert">{reloadError} Your selections are preserved.</p>}
     {save.error && <p className="form-error" role="alert">{save.error.message} Reload saved settings before trying again.</p>}
     {save.isSuccess && !changed && <p role="status">Settings saved.</p>}
-    <div className="playground-admin-footer"><div><strong>{enabled.size ? `${enabled.size} enabled overall` : 'No models enabled'}</strong><p>{changed ? 'Unsaved changes' : enabled.size ? 'Customers will see models available to their selected key.' : 'Customers cannot send Playground requests until you enable models.'}</p></div><div><Button variant="secondary" type="button" disabled={disabled || configuring !== null} onClick={() => void reloadSaved()}>{reloading ? 'Reloading…' : 'Reload saved'}</Button><Button type="submit" disabled={!changed || disabled || configuring !== null || save.isError}>{save.isPending ? 'Saving…' : 'Save settings'}</Button></div></div>
+    <div className="playground-admin-footer"><div><strong>{hidden.size} hidden from Playground</strong><p>{changed ? 'Unsaved changes' : 'New chat models appear automatically.'}</p></div><div><Button variant="secondary" type="button" disabled={disabled || configuring !== null} onClick={() => void reloadSaved()}>{reloading ? 'Reloading…' : 'Reload saved'}</Button><Button type="submit" disabled={!changed || disabled || configuring !== null || save.isError}>{save.isPending ? 'Saving…' : 'Save settings'}</Button></div></div>
+    </Card>
   </form>
     {configuring !== null && <ModelConfiguration key={configuring} modelId={configuring} identity={identities.get(configuring)} onClose={() => setConfiguring(null)} onApply={identity => {
       setIdentities(current => new Map(current).set(configuring, identity));

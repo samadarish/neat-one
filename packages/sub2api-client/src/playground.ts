@@ -7,6 +7,8 @@ export type PlaygroundRequestOptions = { systemPrompt?: string };
 export interface PlaygroundGateway {
   models(key: string, signal?: AbortSignal): Promise<PlaygroundModel[]>;
   billing(key: string, signal?: AbortSignal): Promise<unknown>;
+  testVision?(key: string, model: string, image: string, answer: string, signal: AbortSignal): Promise<'supported' | 'unsupported' | 'inconclusive'>;
+  testPrice?(key: string, model: string, signal: AbortSignal): Promise<string | null>;
   chat(key: string, input: PlaygroundChatInput, signal: AbortSignal, options?: PlaygroundRequestOptions): Promise<AsyncIterable<PlaygroundEvent>>;
 }
 
@@ -70,8 +72,8 @@ function explicitlyRejectsLowReasoning(value: unknown): boolean {
     || (error.param === 'reasoning_effort' && /\b(?:unsupported value[: ]+low|low (?:is )?(?:not supported|unsupported))\b/.test(message));
 }
 
-/** Inspect a validation rejection privately, without buffering arbitrary upstream bodies. */
-async function lowReasoningUnsupported(response: Response, signal: AbortSignal, onActivity: () => void): Promise<boolean> {
+/** Inspect a small provider response without buffering arbitrary upstream bodies. */
+async function boundedJson(response: Response, signal: AbortSignal, onActivity: () => void): Promise<unknown> {
   const maximum = 8 * 1024;
   if (!response.body || response.body.locked || Number(response.headers.get('content-length')) > maximum) {
     if (!response.body?.locked) void response.body?.cancel().catch(() => {});
@@ -95,7 +97,7 @@ async function lowReasoningUnsupported(response: Response, signal: AbortSignal, 
       if (size > maximum) return false;
       text += decoder.decode(chunk.value, { stream: true });
     }
-    return explicitlyRejectsLowReasoning(JSON.parse(text + decoder.decode()));
+    return JSON.parse(text + decoder.decode());
   } catch {
     signal.throwIfAborted();
     return false;
@@ -142,7 +144,7 @@ export class PlaygroundClient implements PlaygroundGateway {
     signal?.throwIfAborted();
     try {
       const response = await this.fetcher(`${this.baseUrl}/${path}`, {
-        ...init, headers: { Authorization: `Bearer ${key}`, Accept: path === 'chat/completions' ? 'text/event-stream' : 'application/json', ...(init.body ? { 'Content-Type': 'application/json' } : {}) },
+        ...init, headers: { Authorization: `Bearer ${key}`, Accept: new Headers(init.headers).get('accept') ?? (path === 'chat/completions' ? 'text/event-stream' : 'application/json'), ...(init.body ? { 'Content-Type': 'application/json' } : {}) },
         redirect: 'manual', signal: signal ?? AbortSignal.timeout(12_000),
       });
       if (signal?.aborted) { void response.body?.cancel().catch(() => {}); signal.throwIfAborted(); }
@@ -175,6 +177,39 @@ export class PlaygroundClient implements PlaygroundGateway {
     });
   }
 
+  async testVision(key: string, model: string, image: string, answer: string, signal: AbortSignal) {
+    const response = await this.fetchResponse('chat/completions', key, {
+      method: 'POST', headers: { Accept: 'application/json' },
+      body: JSON.stringify({ model, stream: false, max_completion_tokens: 32, messages: [{ role: 'user', content: [
+        { type: 'text', text: 'Read the six squares from left to right. Return only their six initials, using R for red, B for blue, G for green, Y for yellow.' },
+        { type: 'image_url', image_url: { url: image } },
+      ] }] }),
+    }, signal);
+    const body = asRecord(await boundedJson(response, signal, () => {}));
+    if (response.status === 400 || response.status === 422) {
+      const error = asRecord(body.error);
+      const reason = String(error.message ?? body.message ?? '');
+      if (error.code === 'unsupported_image_input' || /(?:does not support|cannot accept) (?:[a-z]+ ){0,2}(?:images?\b|vision\b)|(?:image(?:s| input|_url)?|vision) (?:is |are )?(?:not supported|unsupported) (?:by|for|on) (?:this |the )?model/i.test(reason)) return 'unsupported' as const;
+    }
+    if (!response.ok) return 'inconclusive' as const;
+    const choice = asRecord(arrayValue(body.choices)[0]);
+    const content = asRecord(choice.message).content;
+    return typeof content === 'string' && content.toUpperCase().replace(/[\s,.-]+/g, '') === answer
+      ? 'supported' as const : 'inconclusive' as const;
+  }
+
+  // Explicit admin action. One small request, no automatic retries, never retain the reply.
+  async testPrice(key: string, model: string, signal: AbortSignal): Promise<string | null> {
+    const response = await this.request('chat/completions', key, {
+      method: 'POST', headers: { Accept: 'application/json' },
+      body: JSON.stringify({ model, messages: [{ role: 'user', content: 'Reply with OK.' }], max_completion_tokens: 16, stream: false }),
+    }, signal);
+    const requestId = response.headers.get('x-client-request-id');
+    // Drain the bounded, non-streaming completion so upstream accounting can finish.
+    await response.body?.pipeTo(new WritableStream({ write() {} }), { signal }).catch(() => {});
+    return requestId && /^[a-zA-Z0-9._-]{1,120}$/.test(requestId) ? 'client:' + requestId : null;
+  }
+
   async billing(key: string, signal?: AbortSignal): Promise<unknown> {
     const response = await this.request('sub2api/billing', key, {}, signal);
     return response.json();
@@ -195,7 +230,7 @@ export class PlaygroundClient implements PlaygroundGateway {
       idle.touch();
       if (!response.ok) {
         const validationRejection = response.status === 400 || response.status === 422;
-        const useDefault = validationRejection && await lowReasoningUnsupported(response, idle.signal, idle.touch);
+        const useDefault = validationRejection && explicitlyRejectsLowReasoning(await boundedJson(response, idle.signal, idle.touch));
         if (!useDefault) {
           if (!validationRejection) await response.body?.cancel().catch(() => {});
           throw gatewayError(response.status, 'http');
@@ -313,6 +348,12 @@ export function publicModelPrice(plazaValue: unknown, billingValue: unknown, key
   };
   return { status: 'available', model, currency: 'USD', unit: 'million_tokens', input: multiply(input, multiplier, 6), output: multiply(output, multiplier, 6),
     cacheRead: optionalPrice(pricing.cache_read_price), cacheWrite: optionalPrice(pricing.cache_write_price), observedAt };
+}
+
+/** Decimal multiplication for rate cards, including explicit zero and scientific notation. */
+export function priceProduct(value: unknown, factor: unknown = 1, unitExponent = 0): string | undefined {
+  const amount = decimal(value), multiplier = decimal(factor);
+  return amount && multiplier ? multiply(amount, multiplier, unitExponent) : undefined;
 }
 
 type Decimal = { coefficient: bigint; scale: number };

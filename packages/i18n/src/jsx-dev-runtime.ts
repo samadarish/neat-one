@@ -6,7 +6,11 @@ export { Fragment } from 'react/jsx-dev-runtime';
 export type { JSX } from 'react/jsx-dev-runtime';
 
 export function jsxDEV(type: ElementType, props: unknown, key: Key | undefined, isStaticChildren: boolean, source?: { fileName: string; lineNumber: number; columnNumber: number }, self?: unknown) {
-  return localizedType(type, props)
-    ? reactJsxDEV(LocalizedElement, { as: type, elementProps: props }, key, isStaticChildren, source, self)
-    : reactJsxDEV(type, localizedLinkProps(type, props), key, isStaticChildren, source, self);
+  // React validates static children on the outer element, before the translation wrapper runs.
+  if (localizedType(type, props)) {
+    const { children } = props as { children?: unknown };
+    return reactJsxDEV(LocalizedElement, { as: type, elementProps: props, children }, key, isStaticChildren, source, self);
+  }
+  const localized = localizedLinkProps(type, props);
+  return reactJsxDEV(type, localized, key, isStaticChildren && localized === props, source, self);
 }

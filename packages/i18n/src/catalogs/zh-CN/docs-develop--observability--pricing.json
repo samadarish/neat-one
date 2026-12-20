@@ -18,5 +18,9 @@
   "Usage": "使用情况",
   "Verify the answer and billed usage": "检查答案和发票使用",
   "When Playground is enabled, select your key and model there, then open View rates to see verified final token prices when available. Prices show their units and observation time. Final rates unavailable means the console cannot obtain a complete supported price rule; it does not mean the model is free.": "当 Playground 启用时,请选择您的关键和模型在那里,然后打开视图价格以查看可用的确认的最终代币价格。价格显示其单位和观察时间。终端率不提供意味着控制台无法获得完整支持的价格规则;这并不意味着该模式是免费的。",
-  "The Models and Pricing pages compare kineticRouter display prices with official reference rates, with the source verification date. Discounts vary by provider and apply to all listed price components. Deprecated models are marked explicitly. The original imported archive remains separate. Model availability and account pricing can differ.": "模型和价格页面将 kineticRouter 显示价格与官方参考费率进行比较，并注明来源核实日期。折扣因提供商而异，适用于列出的所有价格项目。已弃用的模型会明确标记。最初导入的存档仍单独保留。模型可用性和各账户的价格可能有所不同。"
+  "The Models and Pricing pages compare kineticRouter display prices with official reference rates, with the source verification date. Discounts vary by provider and apply to all listed price components. Deprecated models are marked explicitly. The original imported archive remains separate. Model availability and account pricing can differ.": "模型和价格页面将 kineticRouter 显示价格与官方参考费率进行比较，并注明来源核实日期。折扣因提供商而异，适用于列出的所有价格项目。已弃用的模型会明确标记。最初导入的存档仍单独保留。模型可用性和各账户的价格可能有所不同。",
+  "Compare published rates with the charges in Usage.": "将发布的价格与使用中的费用比较。",
+  "In Playground, choose your key and model, then open View rates. A missing price does not mean the model is free.": "在 Playground 中,选择您的钥匙和模型,然后打开视图率。失去价格并不意味着该模型是免费的。",
+  "Filter Models by group and use the copy icon beside the model ID for API requests. Open Compare all rates to see every pricing tier. Prices in credits include the multiplier shown. Sign in to see groups available to your account.": "按分组筛选模型，并使用模型 ID 旁的复制图标复制 API 请求所需的 ID。打开“比较所有价格”即可查看所有价格档位。积分价格已包含所示倍率。登录后可查看你的账号可用的分组。",
+  "Published group prices": "发布的集团价格"
 }

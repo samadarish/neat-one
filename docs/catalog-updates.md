@@ -1,3 +1,58 @@
+# Publishing models and group prices
+
+The BFF reads Sub2API. It never writes group configuration, changes billing or invalidates the billing cache.
+
+1. Deploy the BFF to all instances, then deploy the console and website. Use the same Redis database as the existing Playground settings in production. The site needs its console origin configured and the BFF must allow the public site origin.
+2. Sign in as an active administrator and open **Model settings** at `/admin/playground`. Opening this page checks the current groups, channel pricing and mapping, accounts, route rules, available pricing schedules and recent usage. It does not publish anything. There is no scheduled price check.
+3. Review the pending changes. **Waiting for route** means a price or mapping exists but no eligible account currently serves that ID in that group. Fix the account mapping or group rules in Sub2API and reopen settings to review.
+4. Choose **Refresh models and prices** once for the first publication and again after future changes. The button reads Sub2API again and publishes one revision across Models, Pricing, homepage cards, examples, API key group previews and Playground rates. Reload an already open page to see it. A failed read of required configuration leaves the last published revision intact. If another admin publishes first, reload settings.
+5. In the **Playground** tab, **Save settings** separately controls Playground visibility and model identities. Playground discovers chat models directly from the selected key. The legacy list of enabled IDs is retained for compatibility and no longer limits discovery.
+
+## Website display
+
+Choose **Website display** in Model settings. In **Recommended**, drag a handle or use the arrows to move any model within the pinned or unpinned list. Pin or unpin to move between those lists. A provider filter or search limits moves to matching positions. Moving Flash 1214 to the top of a DeepSeek filter leaves the other providers in their existing places.
+
+Enter or clear a **Release date** for any model. **Arrange by release date** sorts matching unpinned models once, newest first, with blank dates last. Ties keep their current order. You can adjust the result before saving. The preview shows the first four publicly priced models. Signed-in visitors see the first four priced models available to them. Multiple slots can belong to the same provider.
+
+**Save display changes** updates the website on its next load. It leaves the price publication, Playground, API key previews and code examples alone. Switching tabs keeps draft changes. **Reload saved** discards the draft after a successful reload. If the catalog changes while you edit, reload and reapply your edits.
+
+**Recommended** shows pinned models first, followed by your saved order. New arrivals enter just below the pins and can be moved afterward. Models published together start in alphabetical order. **Newly added** ignores pins and shows recorded publication dates first, newest first. Older models without a recorded publication date follow by release date, then undated models. The saved manual order resolves ties.
+
+Existing models retain their previous order until you arrange them. Release dates start blank, appear beside the context on each card when supplied and never change the date added or the New badge. The first time an exact ID becomes publicly available, it receives a public date even if it previously had restricted access. Adding groups, changing prices or restoring a previously published ID keeps its date and position.
+
+A model gets a **New** badge for seven days after publication. **Mark as new** starts a seven-day badge on save without changing the date or position. Use the × on the badge to remove it early. The BFF stores the order, dates, badge overrides, pins and independent display revision in the existing catalog record. Back up that record to preserve history. Deploy the updated BFF before the console and site. The admin endpoint `/portal/v1/admin/model-catalog/display?display=2` supports GET and PUT. An order update lists each active ID once, including pinned IDs. Release edits send only changed IDs with a calendar date (`YYYY-MM-DD`) or `null` to clear it. The public and signed-in feeds use `?display=2` for release dates and ranks relative to the viewer’s eligible models. Older clients retain their existing response format.
+
+## What customers see
+
+The public feed at `/portal/v1/public/model-catalog` includes routable models in active, nonexclusive standard groups. The authenticated feed at `/portal/v1/model-catalog` checks the user's eligible groups and personal rates. Restricted group details stay out of public HTML, metadata and the sitemap. Refresh promptly after changing group visibility. Previously published public data remains public until replaced.
+
+Group prices are credits per million tokens, request, image or video. The BFF uses the resolved Sub2API schedule when available, then group and channel pricing with default components from the Sub2API pricing API. It preserves known zero prices and leaves missing components unavailable. Schedules may have context tiers, peak windows and other conditions. The displayed price is a published base charge. Sub2API decides the final charge at request time. A wildcard alone cannot enumerate an unlisted ID. A response-dependent price may be unavailable until a charge is observed.
+
+## Browsing and checking Vision support
+
+Each card represents one exact model ID. Use the provider, group and capability filters to narrow the offers. Sorting by a price selects one matching group and tier for each summary. Its multiplier is already included. Open **Compare all rates** to see every matching group and pricing tier on the Pricing page. A dash means unavailable. The **Copy ID** icon beside a model ID copies the exact request ID. The console still provides code samples in Quick Integration. Old individual model links redirect to `/models`.
+
+The Vision badge means the displayed group, platform and exact model ID passed an image test. Only saved test results determine badges and the Vision filter. A missing badge means image support is unverified or the route explicitly rejected images. The same model can have different results across groups.
+
+1. In **Model settings**, open **Vision tests**. The list includes every published, routable chat model by group. New routes appear after **Refresh models and prices**. Routes that only had a static reference are unverified until tested.
+2. **Unverified only** selects models without a conclusive result. **All models** includes previously tested routes. Use the checkboxes to pick individual models. Select your own active key per group.
+3. **Save keys and review requests** remembers key selections and shows the exact paid request count. Groups with no matching key and models unavailable to that key are skipped. Reviewing sends no billable requests. A preview expires after ten minutes or when another batch updates the results.
+4. **Confirm paid tests** allows one small image request per queued route, with a maximum of 32 output tokens. The batch runs in the BFF. Keep your admin session active. Each send rechecks the session, key, catalog revision and route. A correct answer about the generated image confirms Vision. An explicit rejection removes the badge. Inconclusive or skipped rechecks preserve the last confirmed result. Check Usage before repeating a test. Interrupted batches are never replayed automatically.
+
+Results and per-admin key IDs are stored separately in `kr:portal:catalog:vision:v1` or locally in `.cache/model-vision.json`. The service stores no key material, images or replies. The public event stream at `/portal/v1/public/vision-events` carries only a change identifier. Allow streaming through the proxy. Browsers read the appropriate public or signed-in catalog again on a change. Tests never refresh the published pricing snapshot.
+
+## Checking prices
+
+Open **Catalog & prices** and expand a group and model to see the full schedule and **Test price** action. Model settings compares a recent comparable record by group and requested model, including input, output and cache costs only where tokens were recorded. It skips unsupported or ambiguous records. This is a sample from recent usage and cannot verify every tier. **Test price** requires an active key you own in that group. **Confirm paid test** sends one non-streaming chat request capped at 16 output tokens. Only an exact request, key, model and group match counts as a result. A missing result can still be billed. Check Usage before retrying. Neither observed prices nor test messages are used to set catalog prices.
+
+Production stores the normalized snapshot in the non-expiring Redis key `kr:portal:catalog:v1`. Include it in Redis backups. A single local BFF uses `.cache/model-catalog.json` without Redis. Before the first publication the site has no model cards. No database migration, extra Sub2API service or admin API key is required. The bundled registry supplies optional display names, provider labels and token limits. It plays no role in availability, pricing, Vision testing or badges.
+
+---
+
+# Historical catalog notes
+
+The dated releases below describe earlier static catalogs. They are retained for reference.
+
 # Catalog updates
 
 ## Current public catalog - October 30, 2026

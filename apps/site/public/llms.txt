@@ -4,9 +4,9 @@
 
 ## Catalog and availability
 
-The current public catalog contains 38 listed models across 8 providers, including 1 deprecated model. Official reference rates use verification dates from 2026-10-18 through 2026-10-30. Display discounts by provider: OpenAI: 80% off; Anthropic: 85% off; Grok: 90% off; DeepSeek: 80% off; Zhipu: 80% off; Moonshot: 80% off; Gemini: 50% off; MiniMax: 90% off. These discounts apply to published input, output, cache, tiered, and image-token components. Deprecated models are marked explicitly instead of displaying a discount badge. Variants without separate official rates use their named base model's rates. The original August 30, 2026 archive is retained separately.
+The Models and Pricing pages show the last published group prices in balance credits per million tokens or per request. Group multipliers are included. See https://console.kineticrouter.com/portal/v1/public/model-catalog for the current public model IDs, groups, tiers and publication time. Private and subscription groups require an eligible signed-in account.
 
-Every active provider uses the OpenAI-compatible https://api.kineticrouter.com/v1 base URL, or https://cdn-api.kineticrouter.com/v1. Use provider/model IDs and a kineticRouter API key. Meta support is planned and has no active catalog entries. Public display prices are separate from actual account billing; the authenticated customer console reports billed usage and account rates.
+Use the exact model ID listed for your API key. The OpenAI-compatible base URLs are https://api.kineticrouter.com/v1 and https://cdn-api.kineticrouter.com/v1. Check Usage in the customer console for billed charges.
 
 ## Primary pages
 
@@ -16,58 +16,6 @@ Every active provider uses the OpenAI-compatible https://api.kineticrouter.com/v
 - https://kineticrouter.com/docs
 - https://kineticrouter.com/quickstart
 - Customer console: https://console.kineticrouter.com/sign-in
-
-## Providers
-
-- OpenAI: https://kineticrouter.com/models/openai
-- Anthropic: https://kineticrouter.com/models/anthropic
-- Grok: https://kineticrouter.com/models/grok
-- DeepSeek: https://kineticrouter.com/models/deepseek
-- Zhipu: https://kineticrouter.com/models/zhipu
-- Moonshot: https://kineticrouter.com/models/moonshot
-- Gemini: https://kineticrouter.com/models/gemini
-- MiniMax: https://kineticrouter.com/models/minimax
-
-## Models
-
-- OpenAI: GPT-6 Astra — https://kineticrouter.com/models/openai/gpt-6-astra
-- OpenAI: GPT-6.1 Sol — https://kineticrouter.com/models/openai/gpt-6.1-sol
-- OpenAI: GPT-6 Luna — https://kineticrouter.com/models/openai/gpt-6-luna
-- Anthropic: Claude Sonnet 5.5 — https://kineticrouter.com/models/anthropic/claude-sonnet-5-5
-- Anthropic: Claude Opus 5.5 — https://kineticrouter.com/models/anthropic/claude-opus-5-5
-- DeepSeek: DeepSeek V4.1 Flash — https://kineticrouter.com/models/deepseek/deepseek-flash
-- DeepSeek: DeepSeek V4 Pro — https://kineticrouter.com/models/deepseek/deepseek-v4-pro
-- Zhipu: GLM-5.3 — https://kineticrouter.com/models/zhipu/glm-5.3
-- Zhipu: GLM-5.3-Flash — https://kineticrouter.com/models/zhipu/glm-5.3-flash
-- Moonshot: Kimi K3.1 Pro — https://kineticrouter.com/models/moonshot/kimi-k3.1-pro
-- Moonshot: Kimi K3 — https://kineticrouter.com/models/moonshot/kimi-k3
-- Moonshot: Kimi K2.7 Code (Deprecated) — https://kineticrouter.com/models/moonshot/kimi-k2.7-code
-- Grok: Grok 4.7 — https://kineticrouter.com/models/grok/grok-4.7
-- MiniMax: MiniMax M3 — https://kineticrouter.com/models/minimax/minimax-m3
-- Gemini: Gemini 3.8 Flash — https://kineticrouter.com/models/gemini/gemini-3.8-flash
-- Gemini: Gemini 3.8 Flash High — https://kineticrouter.com/models/gemini/gemini-3.8-flash-high
-- Gemini: Gemini 3.8 Flash Low — https://kineticrouter.com/models/gemini/gemini-3.8-flash-low
-- Gemini: Gemini 3.8 Flash Medium — https://kineticrouter.com/models/gemini/gemini-3.8-flash-medium
-- Gemini: Gemini 3.8 Flash Tiered — https://kineticrouter.com/models/gemini/gemini-3.8-flash-tiered
-- Gemini: Gemini 3.7 Flash High — https://kineticrouter.com/models/gemini/gemini-3.7-flash-high
-- Gemini: Gemini 3.7 Flash Low — https://kineticrouter.com/models/gemini/gemini-3.7-flash-low
-- Gemini: Gemini 3.7 Flash Medium — https://kineticrouter.com/models/gemini/gemini-3.7-flash-medium
-- Gemini: Gemini 3.6 Flash High — https://kineticrouter.com/models/gemini/gemini-3.6-flash-high
-- Gemini: Gemini 3.6 Flash Low — https://kineticrouter.com/models/gemini/gemini-3.6-flash-low
-- Gemini: Gemini 3.6 Flash Medium — https://kineticrouter.com/models/gemini/gemini-3.6-flash-medium
-- Gemini: Gemini 3.5 Flash Extra Low — https://kineticrouter.com/models/gemini/gemini-3.5-flash-extra-low
-- Gemini: Gemini 3.5 Flash Low — https://kineticrouter.com/models/gemini/gemini-3.5-flash-low
-- Gemini: Gemini 3.5 Flash Lite — https://kineticrouter.com/models/gemini/gemini-3.5-flash-lite
-- Gemini: Gemini 3.1 Flash Image — https://kineticrouter.com/models/gemini/gemini-3.1-flash-image
-- Gemini: Gemini 3.1 Flash Lite — https://kineticrouter.com/models/gemini/gemini-3.1-flash-lite
-- Gemini: Gemini 3.1 Pro High — https://kineticrouter.com/models/gemini/gemini-3.1-pro-high
-- Gemini: Gemini 3.1 Pro Low — https://kineticrouter.com/models/gemini/gemini-3.1-pro-low
-- Gemini: Gemini 3 Flash — https://kineticrouter.com/models/gemini/gemini-3-flash
-- Gemini: Gemini 3 Flash Agent — https://kineticrouter.com/models/gemini/gemini-3-flash-agent
-- Gemini: Gemini 2.5 Flash — https://kineticrouter.com/models/gemini/gemini-2.5-flash
-- Gemini: Gemini 2.5 Flash Thinking — https://kineticrouter.com/models/gemini/gemini-2.5-flash-thinking
-- Gemini: Gemini 2.5 Flash Lite — https://kineticrouter.com/models/gemini/gemini-2.5-flash-lite
-- Gemini: Gemini 2.5 Pro — https://kineticrouter.com/models/gemini/gemini-2.5-pro
 
 ## API references
 

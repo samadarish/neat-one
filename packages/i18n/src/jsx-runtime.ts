@@ -19,7 +19,13 @@ export function jsx(type: ElementType, props: unknown, key?: Key) {
   return localizedType(type, props) ? reactJsx(LocalizedElement, { as: type, elementProps: props }, key) : reactJsx(type, localizedLinkProps(type, props), key);
 }
 export function jsxs(type: ElementType, props: unknown, key?: Key) {
-  return localizedType(type, props) ? reactJsxs(LocalizedElement, { as: type, elementProps: props }, key) : reactJsxs(type, localizedLinkProps(type, props), key);
+  return localizedType(type, props) ? reactJsxs(LocalizedElement, { as: type, elementProps: props, children: (props as { children?: unknown }).children }, key)
+    : renderStatic(type, props, key);
+}
+
+function renderStatic(type: ElementType, props: unknown, key?: Key) {
+  const localized = localizedLinkProps(type, props);
+  return (localized === props ? reactJsxs : reactJsx)(type, localized, key);
 }
 
 export function localizedLinkProps(type: ElementType, props: unknown) {

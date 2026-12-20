@@ -68,23 +68,23 @@ function assertNoPrivateProperties(value: unknown) {
 }
 
 describe('playground model administration and discovery', () => {
-  it('uses one admin selection for Playground and API key group previews while preserving per-key access checks', async () => {
+  it('follows the selected key before publication and keeps hidden models separate from previews', async () => {
     const fx = await fixture({ role: 'admin', enabled: ['gpt-test', 'gpt-other'], modelRows: [{ id: 'gpt-test' }] });
     const preview = async () => (await (await fx.app.request('/portal/v1/groups/model-catalog', { headers: fx.headers })).json()).data.groups[0].models;
     const playground = async () => (await (await fx.app.request('/portal/v1/playground/models?apiKeyId=7', { headers: fx.headers })).json()).data.map((model: { id: string }) => model.id);
-    expect(await preview()).toEqual(['gpt-other', 'gpt-test']);
+    expect(await preview()).toEqual([]);
     expect(await playground()).toEqual(['gpt-test']);
 
-    const saved = await fx.app.request('/portal/v1/admin/playground/settings', { method: 'PUT', headers: fx.headers, body: JSON.stringify({ revision: 1, enabledModelIds: ['gpt-other'] }) });
+    const saved = await fx.app.request('/portal/v1/admin/playground/settings', { method: 'PUT', headers: fx.headers, body: JSON.stringify({ revision: 1, enabledModelIds: ['gpt-other'], hiddenModelIds: ['gpt-test'] }) });
     expect(saved.status).toBe(200);
-    expect(await preview()).toEqual(['gpt-other']);
+    expect(await preview()).toEqual([]);
     expect(await playground()).toEqual([]);
   });
-  it('starts closed and blocks forged requests without inference', async () => {
-    const { app, headers, gatewayFetch } = await fixture({ enabled: [] });
-    expect((await (await app.request('/portal/v1/playground/models?apiKeyId=7', { headers })).json()).data).toEqual([]);
+  it('automatically shows new chat IDs without an allowlist but blocks forged sends', async () => {
+    const { app, headers, gatewayFetch } = await fixture({ enabled: [], modelRows: [{ id: 'vendor/new-chat' }, { id: 'text-embedding-3' }] });
+    expect((await (await app.request('/portal/v1/playground/models?apiKeyId=7', { headers })).json()).data).toEqual([{ id: 'vendor/new-chat', name: 'vendor/new-chat' }]);
     expect((await app.request('/portal/v1/playground/chat', { method: 'POST', headers, body: JSON.stringify(input) })).status).toBe(400);
-    expect(gatewayFetch).not.toHaveBeenCalled();
+    expect(gatewayFetch.mock.calls.filter(([url]) => String(url).endsWith('/chat/completions'))).toHaveLength(0);
   });
   it('shows full admin discovery, filters customer discovery, and enforces saved changes on warm sends', async () => {
     const fx = await fixture({ role: 'admin', modelRows: [{ id: 'gpt-test', ...sentinels }, { id: 'gpt-image-1' }, { id: 'codex-auto-review' }] });
@@ -93,8 +93,8 @@ describe('playground model administration and discovery', () => {
     const customer = await (await fx.app.request('/portal/v1/playground/models?apiKeyId=7', { headers: fx.headers })).json();
     expect(customer.data).toEqual([{ id: 'gpt-test', name: 'gpt-test' }]);
     const settings = await (await fx.app.request('/portal/v1/admin/playground/settings', { headers: fx.headers })).json();
-    const update = await fx.app.request('/portal/v1/admin/playground/settings', { method: 'PUT', headers: fx.headers, body: JSON.stringify({ revision: settings.data.revision, enabledModelIds: ['gpt-image-1'] }) });
-    expect(update.status).toBe(200); expect((await update.json()).data).toEqual({ playgroundEnabled: true, revision: 2, enabledModelIds: ['gpt-image-1'], modelIdentities: [] });
+    const update = await fx.app.request('/portal/v1/admin/playground/settings', { method: 'PUT', headers: fx.headers, body: JSON.stringify({ revision: settings.data.revision, enabledModelIds: ['gpt-image-1'], hiddenModelIds: ['gpt-test'] }) });
+    expect(update.status).toBe(200); expect((await update.json()).data).toEqual({ playgroundEnabled: true, revision: 2, enabledModelIds: ['gpt-image-1'], hiddenModelIds: ['gpt-test'], modelIdentities: [] });
     const rejected = await fx.app.request('/portal/v1/playground/chat', { method: 'POST', headers: fx.headers, body: JSON.stringify(input) });
     expect(rejected.status).toBe(400);
     expect(fx.gatewayFetch.mock.calls.filter(([url]) => String(url).endsWith('/chat/completions'))).toHaveLength(0);
@@ -191,7 +191,7 @@ describe('global Playground availability', () => {
     expect((await fx.history.detail('42', input.conversationId)).turns).toEqual([]);
     if (role === 'admin') {
       const keys = await (await fx.app.request('/portal/v1/admin/playground/keys', { headers: fx.headers })).json();
-      expect(keys.data.items).toEqual([{ id: '7', name: 'Test key' }]); assertNoPrivateProperties(keys);
+      expect(keys.data.items).toEqual([{ id: '7', name: 'Test key', groupId: '4' }]); assertNoPrivateProperties(keys);
       expect((await fx.app.request('/portal/v1/admin/playground/models?apiKeyId=7', { headers: fx.headers })).status).toBe(200);
       expect((await fx.app.request('/portal/v1/admin/playground/conversations', { headers: fx.headers })).status).toBe(200);
       const update = await fx.app.request('/portal/v1/admin/playground/settings', { method: 'PUT', headers: fx.headers, body: JSON.stringify({ ...before, revision: before.revision + 1, playgroundEnabled: true }) });

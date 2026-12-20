@@ -1,13 +1,13 @@
+import { IntegrationModelSelect } from './IntegrationProviderSelect';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Activity, Check, ChevronDown, Code2, Copy, ExternalLink, Globe2, LoaderCircle, TerminalSquare } from 'lucide-react';
-import { defaultProviderModel } from '@kineticrouter/platform-config/models';
-import type { ActiveProviderId } from '@kineticrouter/platform-config/providers';
-import { IntegrationProviderSelect } from './IntegrationProviderSelect';
-import { isProviderIntegrationCopyable } from '../lib/provider-display-status';
+import { publishedModelExamples } from '@kineticrouter/platform-config/models';
+import { publishedCatalogSchema } from '@kineticrouter/portal-contract';
+import { useQuery } from '@tanstack/react-query';
+import { portalApi } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import {
   getIntegrationEndpoint,
-  getIntegrationExamples,
-  getIntegrationProvider,
   integrationLanguages as languages,
   integrationRouteIds,
   integrationRoutes,
@@ -43,8 +43,15 @@ const integrationGuides = [
 ];
 
 export function QuickIntegration() {
-  const [providerId, setProviderId] = useState<ActiveProviderId>('openai');
-  const modelId = defaultProviderModel(providerId).id;
+  const { user } = useAuth();
+  const catalog = useQuery({
+    queryKey: ['model-catalog', user?.id], enabled: Boolean(user),
+    queryFn: async ({ signal }) => publishedCatalogSchema.parse(await portalApi('/model-catalog', { signal })),
+    refetchOnWindowFocus: false,
+  });
+  const models = [...new Set(catalog.data?.groups.flatMap(g => g.models.filter(m => m.chat).map(m => m.id)))].sort();
+  const [selection, setSelection] = useState('');
+  const modelId = models.includes(selection) ? selection : models[0] ?? '';
   const [routeId, setRouteId] = useState<IntegrationRouteId>('direct');
   const [language, setLanguage] = useState<Language>('python');
   const languageTabs = useRef<HTMLDivElement>(null);
@@ -55,9 +62,8 @@ export function QuickIntegration() {
   const resetCopyRef = useRef<number | null>(null);
   const copyAttemptRef = useRef(0);
   const pingControllers = useRef<Partial<Record<IntegrationRouteId, AbortController>>>({});
-  const providerDisplay = getIntegrationProvider(providerId);
-  const examples = getIntegrationExamples(modelId, routeId);
-  const isAvailable = isProviderIntegrationCopyable(providerDisplay);
+  const isAvailable = Boolean(modelId);
+  const examples = isAvailable ? publishedModelExamples(modelId, integrationRoutes[routeId].baseUrl) : { python: '', node: '', curl: '' };
 
   useEffect(() => () => {
     copyAttemptRef.current++;
@@ -117,15 +123,16 @@ export function QuickIntegration() {
           <div className="integration-title-icon"><Code2 size={19} /></div>
           <div><h2 id="quick-integration-title">Quick Integration</h2><p>Choose a company and connect with the OpenAI-compatible API.</p></div>
         </div>
-        <IntegrationProviderSelect value={providerId} onChange={(id) => { setProviderId(id); clearCopyFeedback(); }} />
+        {modelId ? <IntegrationModelSelect models={models} value={modelId} onChange={id => { setSelection(id); clearCopyFeedback(); }} /> :
+          <span role="status">{catalog.isLoading ? 'Loading models…' : 'No published chat models'}</span>}
       </header>
 
       <div className="provider-panel" aria-label="Company integration">
-        {!isAvailable && <div className="integration-availability-warning" role="status"><strong>{providerDisplay.badgeLabel} integration</strong><span>{providerDisplay.summary}</span></div>}
+        {catalog.isError && <div className="integration-availability-warning" role="status">Model list unavailable. Try again later.</div>}
         <div className="integration-endpoints" role="group" aria-label="API connection">
           {integrationRouteIds.map(id => {
             const route = integrationRoutes[id];
-            const endpoint = getIntegrationEndpoint(providerId, id);
+            const endpoint = route.baseUrl;
             const target: CopyTarget = `endpoint-${id}`;
             const ping = pings[id];
             return <div key={id} className="integration-endpoint-card" data-route={id} data-selected={routeId === id}>
@@ -133,11 +140,11 @@ export function QuickIntegration() {
                 {id === 'cloudflare' ? <CloudflareIcon /> : <Globe2 size={19} aria-hidden="true" />}
                 <strong>{route.label}</strong>
               </button>
-              <p className="integration-endpoint-protocol">{isAvailable ? providerDisplay.protocolLabel : `${providerDisplay.badgeLabel} ${providerDisplay.protocolLabel}`} base URL</p>
+              <p className="integration-endpoint-protocol">OpenAI-compatible base URL</p>
               <span className="integration-endpoint-url"><code>{endpoint}</code></span>
               <div className="integration-endpoint-controls">
-                <button className="copy-button" type="button" disabled={!isAvailable} onClick={() => void copy(endpoint, target)} aria-label={`Copy ${route.label} URL`}>
-                  {copied === target ? <Check size={15} /> : <Copy size={15} />}<span>{!isAvailable ? 'Not available' : copied === target ? 'Copied' : copyError === target ? 'Copy failed' : 'Copy URL'}</span>
+                <button className="copy-button" type="button" onClick={() => void copy(endpoint, target)} aria-label={`Copy ${route.label} URL`}>
+                  {copied === target ? <Check size={15} /> : <Copy size={15} />}<span>{copied === target ? 'Copied' : copyError === target ? 'Copy failed' : 'Copy URL'}</span>
                 </button>
                 <button className="copy-button integration-ping-button" type="button" disabled={ping.status === 'testing'} aria-busy={ping.status === 'testing'} aria-label={`Test ${route.label} ping`} onClick={() => void testPing(id)}>
                   {ping.status === 'testing' ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <Activity size={15} aria-hidden="true" />}<span>{ping.status === 'testing' ? 'Testing…' : 'Test ping'}</span>
@@ -148,10 +155,10 @@ export function QuickIntegration() {
           })}
         </div>
         <p className="integration-latency-note">Connection latency from your browser; model response times may differ.</p>
-        <div className="integration-model-note"><span>Example model</span><code>{modelId}</code></div>
+        <div className="integration-model-note"><span>Available in</span><code>{catalog.data?.groups.filter(g => g.models.some(m => m.chat && m.id === modelId)).map(g => g.name).join(', ') || '—'}</code></div>
 
         <details className="example-disclosure">
-          <summary><span><TerminalSquare size={16} />Example Code</span><span className="example-summary-hint">{isAvailable ? 'Python, Node.js, and cURL' : 'Future reference only'}</span><ChevronDown size={16} /></summary>
+          <summary><span><TerminalSquare size={16} />Example Code</span><span className="example-summary-hint">{isAvailable ? 'Python, Node.js, and cURL' : 'No example available'}</span><ChevronDown size={16} /></summary>
           <div className="example-content">
             <div className="example-toolbar">
               <div ref={languageTabs} className="integration-tabs language-tabs" role="tablist" aria-label="Code language">
@@ -168,7 +175,7 @@ export function QuickIntegration() {
                 >{languageLabel(id)}</button>)}
               </div>
               <button className="copy-code-button" type="button" disabled={!isAvailable} onClick={() => void copy(examples[language], 'example')}>
-                {copied === 'example' ? <Check size={14} /> : <Copy size={14} />}{!isAvailable ? providerDisplay.badgeLabel : copied === 'example' ? 'Copied' : copyError === 'example' ? 'Copy failed' : 'Copy code'}
+                {copied === 'example' ? <Check size={14} /> : <Copy size={14} />}{!isAvailable ? 'Unavailable' : copied === 'example' ? 'Copied' : copyError === 'example' ? 'Copy failed' : 'Copy code'}
               </button>
             </div>
             <pre id={`language-panel-${language}`} role="tabpanel" aria-labelledby={`language-tab-${language}`} tabIndex={0} className="integration-code"><code>{examples[language]}</code></pre>

@@ -23,7 +23,8 @@ describe('site SEO', () => {
 
   it('consolidates real duplicate views and keeps planned content out of both sitemaps', () => {
     const routes = indexableRoutes();
-    expect(routes).toHaveLength(104);
+    expect(routes).not.toContain('/models/openai/gpt-6-astra');
+    expect(routes).toEqual(expect.arrayContaining(['/models', '/pricing']));
     expect(new Set(routes).size).toBe(routes.length);
     for (const [alias, canonical] of Object.entries(canonicalAliases)) {
       expect(routes).not.toContain(alias);
@@ -81,7 +82,7 @@ describe('site SEO', () => {
       expect(pageMetadata(route).openGraph).toMatchObject({ images: [{ url: '/og.jpg', width: 1200, height: 630, alt: 'kineticRouter' }] });
       expect(pageMetadata(route).twitter).toMatchObject({ card: 'summary_large_image', images: ['/og.jpg'] });
     }
-    for (const route of ['/docs', '/docs/integrations/codex', '/models/openai/gpt-6-astra']) {
+    for (const route of ['/docs', '/docs/integrations/codex']) {
       expect(pageMetadata(route).openGraph).toMatchObject({ images: [] });
       expect(pageMetadata(route).twitter).toMatchObject({ card: 'summary', images: [] });
     }

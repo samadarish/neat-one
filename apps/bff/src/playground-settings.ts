@@ -28,7 +28,7 @@ function decode(raw: string | null): PlaygroundSettings {
 }
 function nextSettings(current: PlaygroundSettings, input: PlaygroundSettingsUpdate): PlaygroundSettings {
   if (current.revision !== input.revision) throw new PlaygroundSettingsError(409);
-  return playgroundSettingsSchema.parse({ revision: current.revision + 1, enabledModelIds: input.enabledModelIds, modelIdentities: input.modelIdentities ?? current.modelIdentities, playgroundEnabled: input.playgroundEnabled ?? current.playgroundEnabled });
+  return playgroundSettingsSchema.parse({ revision: current.revision + 1, enabledModelIds: input.enabledModelIds, hiddenModelIds: input.hiddenModelIds ?? current.hiddenModelIds, modelIdentities: input.modelIdentities ?? current.modelIdentities, playgroundEnabled: input.playgroundEnabled ?? current.playgroundEnabled });
 }
 
 /** Availability must not make account sign-in depend on the settings store. */

@@ -1,18 +1,13 @@
-import type { Group, GroupModelCatalog, PlaygroundSettings } from '@kineticrouter/portal-contract';
-import { resolveGroupProvider, resolveModelProvider } from '@kineticrouter/platform-config/provider-resolution';
+import type { Group, GroupModelCatalog, CatalogSnapshot } from '@kineticrouter/portal-contract';
+import { resolveGroupProvider } from '@kineticrouter/platform-config/provider-resolution';
 
-/** The caller supplies only groups returned by the authenticated user's API. */
-export function groupModelCatalog(groups: readonly Group[], settings: Pick<PlaygroundSettings, 'revision' | 'enabledModelIds'>): GroupModelCatalog {
-  const models = settings.enabledModelIds.map(id => ({ id, provider: resolveModelProvider(id) }));
+export function groupModelCatalog(groups: readonly Group[], snapshot: CatalogSnapshot): GroupModelCatalog {
+  const byId = new Map(snapshot.groups.map(group => [group.id, group.models]));
   return {
-    revision: settings.revision,
-    groups: groups.map(group => {
-      const provider = resolveGroupProvider(group);
-      return {
-        groupId: group.id,
-        provider,
-        models: provider === 'unknown' ? [] : models.filter(model => model.provider === provider).map(model => model.id).sort((a, b) => a.localeCompare(b, 'en')),
-      };
-    }),
+    revision: snapshot.revision,
+    groups: groups.map(group => ({
+      groupId: group.id, provider: resolveGroupProvider(group),
+      models: [...new Set(byId.get(group.id)?.filter(model => model.ready).map(model => model.id) ?? [])].sort(),
+    })),
   };
 }

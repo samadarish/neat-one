@@ -4,8 +4,8 @@ import { trackDocsCopy } from '@kineticrouter/analytics-client';
 
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { providerDisplayIds } from '@kineticrouter/platform-config/providers';
-import { defaultProviderModel, openAICompatibleExamples } from '@kineticrouter/platform-config/models';
-import type { ProviderId } from '@/data/provider-availability';
+import { useCatalog } from './live-catalog';
+import { publishedModelExamples } from '@kineticrouter/platform-config/models';
 import type { SiteConfig, SiteProviderMap } from '@/data/site-config';
 import { ArrowRightIcon, CheckIcon, ClipboardIcon } from './icons';
 import { useSlidingIndicator } from '@kineticrouter/brand-ui';
@@ -13,8 +13,7 @@ import { SwapIcon } from './motion';
 import { HomeProviderLogo } from './home-provider-logo';
 
 type SyntaxKind = 'keyword' | 'string' | 'property' | 'number';
-type HomeProviderId = ProviderId;
-const allProviders = providerDisplayIds;
+type HomeProviderId = string;
 const pythonTokenPattern = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\b(from|import|as|return|await|async|def|class|if|else|for|in|True|False|None)\b|([A-Za-z_]\w*)(?=\s*=)|(\b\d+(?:\.\d+)?\b)/g;
 
 function syntaxKind(match: RegExpExecArray): SyntaxKind {
@@ -46,16 +45,18 @@ function SyntaxColoredCode({ source }: { source: string }) {
   });
 }
 
-function providerExample(providers: SiteProviderMap, id: HomeProviderId) {
-  if (id === 'meta') return '';
-  return openAICompatibleExamples(defaultProviderModel(id).id, providers[id].baseUrl!).python;
-}
-
-export function HomeApiExample({ home, providers, modelCount }: { home: SiteConfig['home']; providers: SiteProviderMap; modelCount: number }) {
-  const homepageProviders = providers;
-  const enabledProviders = allProviders.filter((id) => homepageProviders[id].enabled);
-  const providerOrder = enabledProviders.length ? enabledProviders : allProviders;
-  const [provider, setProvider] = useState<HomeProviderId>(providerOrder[0]);
+export function HomeApiExample({ home, providers }: { home: SiteConfig['home']; providers: SiteProviderMap }) {
+  const { models } = useCatalog();
+  const modelCount = models.length;
+  const statusFor = (id: string) => {
+    const known = providerDisplayIds.find(key => key === id);
+    return known ? providers[known] : { label: id, badgeLabel: 'Available', baseUrl: undefined };
+  };
+  const chat = models.filter(item => item.offers.some(o => o.model.chat));
+  const live = [...new Set(chat.map(item => item.provider))];
+  const providerOrder = live.length ? live : ['openai'];
+  const [selected, setProvider] = useState<HomeProviderId>(providerOrder[0]);
+  const provider = providerOrder.includes(selected) ? selected : providerOrder[0];
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState('');
   const copyAttempt = useRef(0);
@@ -64,9 +65,10 @@ export function HomeApiExample({ home, providers, modelCount }: { home: SiteConf
   // The code cross-fades only on a switch the reader makes, never on the first paint.
   const [switched, setSwitched] = useState(false);
   useSlidingIndicator(tabList, '[aria-selected="true"]');
-  const selectedStatus = homepageProviders[provider];
-  const code = providerExample(providers, provider);
-  const available = selectedStatus.enabled && selectedStatus.interactionMode !== 'reference-only';
+  const selectedStatus = statusFor(provider);
+  const example = chat.find(item => item.provider === provider);
+  const code = example ? publishedModelExamples(example.id, selectedStatus.baseUrl ?? 'https://api.kineticrouter.com/v1').python : '';
+  const available = Boolean(example);
   const selectedTabId = `home-provider-tab-${provider}`;
   useEffect(() => () => { copyAttempt.current += 1; clearTimeout(copyTimer.current); }, []);
 
@@ -123,13 +125,13 @@ export function HomeApiExample({ home, providers, modelCount }: { home: SiteConf
 
         <div aria-label="Choose a model provider" className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
           {providerOrder.map((id) => {
-            const status = homepageProviders[id];
+            const status = statusFor(id);
             const active = provider === id;
             return (
               <button key={id} type="button" aria-pressed={active} onClick={() => selectProvider(id)} className="provider-pill inline-flex h-10 items-center gap-2 rounded-full border px-4 text-sm font-semibold shadow-lg">
                 <HomeProviderLogo provider={id} className="h-4 w-4" />
                 {status.label}
-                <span className="home-provider-status text-[8px] tracking-wider" data-status={status.badgeLabel.toLowerCase()}>{status.badgeLabel.toUpperCase()}</span>
+                <span className="home-provider-status text-[8px] tracking-wider" data-status={live.includes(id) ? 'available' : 'unknown'}>{live.includes(id) ? 'AVAILABLE' : '—'}</span>
               </button>
             );
           })}
@@ -144,7 +146,7 @@ export function HomeApiExample({ home, providers, modelCount }: { home: SiteConf
           <div ref={tabList} className="site-glide flex min-h-11 items-end overflow-x-auto border-b border-border/70 px-2" role="tablist" aria-label="API provider examples">
             <span key="indicator" aria-hidden="true" className="site-indicator provider-code-indicator" />
             {providerOrder.map((id) => {
-              const status = homepageProviders[id];
+              const status = statusFor(id);
               const active = provider === id;
               return (
                 <button key={id} id={`home-provider-tab-${id}`} type="button" role="tab" aria-selected={active} aria-controls="home-provider-panel" tabIndex={active ? 0 : -1} onClick={() => selectProvider(id)} onKeyDown={(event) => handleTabKeyDown(event, id)} className="provider-code-tab inline-flex h-11 shrink-0 items-center gap-1.5 border-b-2 px-3 text-xs font-medium">
@@ -153,13 +155,13 @@ export function HomeApiExample({ home, providers, modelCount }: { home: SiteConf
                 </button>
               );
             })}
-            <button type="button" aria-label={available ? 'Copy code' : `${selectedStatus.label} example is ${selectedStatus.badgeLabel} and cannot be copied`} disabled={!available} onClick={copy} className="ml-auto flex h-11 shrink-0 items-center gap-1 px-2 text-xs text-muted-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35"><SwapIcon name={copied ? 'copied' : 'copy'}>{copied ? <CheckIcon className="h-3.5 w-3.5" /> : <ClipboardIcon className="h-3.5 w-3.5" />}</SwapIcon>{copied && <span className="site-fade-in">Copied</span>}</button>
+            <button type="button" aria-label={available ? 'Copy code' : 'No chat example available'} disabled={!available} onClick={copy} className="ml-auto flex h-11 shrink-0 items-center gap-1 px-2 text-xs text-muted-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35"><SwapIcon name={copied ? 'copied' : 'copy'}>{copied ? <CheckIcon className="h-3.5 w-3.5" /> : <ClipboardIcon className="h-3.5 w-3.5" />}</SwapIcon>{copied && <span className="site-fade-in">Copied</span>}</button>
           </div>
 
           <div id="home-provider-panel" role="tabpanel" aria-labelledby={selectedTabId} tabIndex={0}>
             {available
               ? <pre key={provider} data-panel-in={switched || undefined} className="h-[278px] overflow-auto p-4 font-mono text-[12px] leading-[1.75] text-foreground sm:h-[292px] sm:text-[13px]"><code><SyntaxColoredCode source={code} /></code></pre>
-              : <div key={provider} data-panel-in={switched || undefined} className="grid h-[278px] place-items-center p-8 text-center sm:h-[292px]"><div><HomeProviderLogo provider={provider} className="mx-auto h-9 w-9" /><strong className="mt-4 block text-sm">{selectedStatus.protocolLabel} route is {selectedStatus.badgeLabel.toLowerCase()}</strong><p className="mx-auto mt-2 max-w-sm text-xs leading-6 text-muted-foreground">{selectedStatus.summary} {selectedStatus.evidenceNote}</p></div></div>}
+              : <div key={provider} data-panel-in={switched || undefined} className="grid h-[278px] place-items-center p-8 text-center sm:h-[292px]"><div><HomeProviderLogo provider={provider} className="mx-auto h-9 w-9" /><strong className="mt-4 block text-sm">No chat example available</strong><p className="mx-auto mt-2 max-w-sm text-xs leading-6 text-muted-foreground">Choose a published chat model from the catalog.</p></div></div>}
           </div>
         </div>
 

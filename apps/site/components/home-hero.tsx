@@ -1,7 +1,6 @@
 import type { SiteConfig, SiteProviderMap } from '@/data/site-config';
 import { HomeApiExample } from './home-api-example';
 import { HomeHeroArtwork } from './home-hero-artwork';
-import { models } from '@/data/content';
 
 export function HomeHero({ home, providers }: { home: SiteConfig['home']; providers: SiteProviderMap }) {
   return <section className="overflow-hidden">
@@ -17,6 +16,6 @@ export function HomeHero({ home, providers }: { home: SiteConfig['home']; provid
         </h1>
       </div>
 
-      <HomeApiExample home={home} providers={providers} modelCount={models.length} />
+      <HomeApiExample home={home} providers={providers} />
     </section>;
 }

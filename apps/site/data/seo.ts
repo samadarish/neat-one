@@ -1,13 +1,14 @@
+import type { ListedModel } from './live-models';
 import { activeProviderIds } from '@kineticrouter/platform-config/providers';
 import type { Metadata } from 'next';
-import { getDocsPage, manifest, models } from './content';
+import { getDocsPage, manifest } from './content';
 import { providerDisplayStatus } from './provider-availability';
 import { canonicalPath, canonicalUrl, isIndexableRoute, SITE_ORIGIN } from './seo-policy.mjs';
 
 const pages: Record<string, { title: string; description: string }> = {
   '/': { title: 'AI API Access & Model Reference', description: 'Access leading AI models through one OpenAI-compatible /v1 API. Explore model reference pricing, API documentation, and coding-agent setup guides.' },
-  '/models': { title: 'AI Models & API Pricing Reference', description: `Browse ${models.length} models from OpenAI, Anthropic, Gemini, DeepSeek, Zhipu, Moonshot, Grok, and MiniMax. Compare reference pricing, context limits, and capabilities with kineticRouter provider availability.` },
-  '/pricing': { title: 'AI API Pricing Comparison', description: 'Compare kineticRouter prices and provider-specific discounts against official reference rates across eight AI providers. Check the customer console for actual billed rates.' },
+  '/models': { title: 'AI Models & API Pricing', description: 'Search available AI models by group and provider. Compare input, output and cache charges in credits across groups.' },
+  '/pricing': { title: 'AI API Pricing Comparison', description: 'Compare published group prices in credits per million tokens or per request, including cache prices and volume tiers.' },
   '/vibe-coding': { title: 'Codex & Claude Code Integration', description: 'Connect Codex and Claude Code to kineticRouter with the shared OpenAI-compatible /v1 route. Follow the setup guides with your API key.' },
   '/privacy': { title: 'Privacy Policy', description: 'Read how kineticRouter handles account information, API requests, usage data, payments, security, and privacy choices.' },
   '/terms-of-service': { title: 'Terms of Service', description: 'Read the kineticRouter terms for accounts, AI API access, usage, payments, content, service availability, and support.' },
@@ -29,28 +30,24 @@ export function routeSeo(requestedRoute: string) {
   const provider = activeProviderIds.find((id) => id === providerSlug);
   if (provider) {
     const status = providerDisplayStatus(provider);
-    details = { title: `${status.label} Models & API Pricing Reference`, description: `Explore ${status.label} model reference prices, context limits, and capabilities. The kineticRouter ${status.protocolLabel} route is ${status.badgeLabel.toLowerCase()}; confirm model access in your account.` };
+    details = { title: `${status.label} Models & API Pricing`, description: `Explore available ${status.label} models and compare published group prices in credits.` };
     kind = 'CollectionPage';
   }
-  const model = models.find((item) => `/models/${item.provider}/${item.slug}` === route);
-  if (model) {
-    const status = providerDisplayStatus(model.provider);
-    const name = model.name.replace(/^[^:]+:\s*/, '');
-    details = model.lifecycle === 'deprecated'
-      ? { title: `${name} - Deprecated`, description: `${name} is deprecated on kineticRouter. View reference pricing and model details, or explore newer Kimi models in the catalog.` }
-      : { title: `${name} API & Reference Pricing`, description: `${name} reference pricing, context limits, capabilities, and route availability. ${status.label} model access on kineticRouter is ${status.modelAccessState}; confirm actual rates in your console.` };
+  if (!provider && providerSlug && /^[a-z0-9_-]+$/.test(providerSlug)) {
+    details = { title: providerSlug + ' models', description: 'Explore available models and compare group prices.' };
+    kind = 'CollectionPage';
   }
   if (!details) return undefined;
   // Some imported titles already include branding. Apply it exactly once.
   const title = details.title.replace(/^kineticRouter\s+/i, '').replace(/\s+(?:[-—|])\s+kineticRouter(?:\.com)?$/i, '').trim();
-  return { route, title, description: details.description.replace(/\s+/g, ' ').trim(), kind, modified, planned: doc?.status.status === 'planned', model };
+  return { route, title, description: details.description.replace(/\s+/g, ' ').trim(), kind, modified, planned: doc?.status.status === 'planned' };
 }
 
 export function pageMetadata(route: string): Metadata {
   const seo = routeSeo(route);
   if (!seo) return { title: { absolute: 'Page not found — kineticRouter' }, robots: { index: false, follow: true } };
   const title = /\bkineticRouter\b/i.test(seo.title) ? seo.title : `${seo.title} — kineticRouter`;
-  const detailed = route.startsWith('/docs') || !!seo.model;
+  const detailed = route.startsWith('/docs');
   return {
     title: { absolute: title }, description: seo.description,
     alternates: { canonical: canonicalUrl(route) },
@@ -60,8 +57,9 @@ export function pageMetadata(route: string): Metadata {
   };
 }
 
-export function indexableRoutes() {
-  return [...new Set([...manifest.mainRoutes, ...manifest.docsRoutes])].filter((route) =>
+export function indexableRoutes(published: ListedModel[] = []) {
+  return [...new Set([...manifest.mainRoutes.filter(route => !route.startsWith('/models/')), ...manifest.docsRoutes,
+    ...published.map(model => '/models/' + model.provider)])].filter((route) =>
     isIndexableRoute(route, route.startsWith('/docs') ? getDocsPage(route).status.status : undefined),
   );
 }

@@ -1,0 +1,141 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ModelCard } from '../apps/site/components/model-card';
+import { ModelCatalog } from '../apps/site/components/model-catalog';
+import { listModels } from '../apps/site/data/live-models';
+import type { PublishedCatalog } from '@kineticrouter/portal-contract';
+
+vi.mock('../apps/site/components/site-link', () => ({ SiteLink: () => null }));
+vi.mock('../apps/site/components/provider-logo', () => ({ ProviderLogo: () => null, providerLabel: (id: string) => id }));
+vi.mock('../apps/site/components/live-catalog', () => ({
+  CatalogNotice: () => null,
+  useCatalog: () => ({ data, models: listModels(data), loading: false, warning: '' }),
+}));
+
+const data: PublishedCatalog = {
+  revision: 1, publishedAt: null, groups: ['openai', 'gemini'].map((platform, index) => ({
+    id: String(index + 1), name: platform, platform, models: [{
+      id: platform + '/example', platform, chat: true, mode: 'token', conditions: [],
+      appliedMultiplier: '1.5', vision: index === 0,
+      tiers: [{ label: '', min: null, max: null, rates: { input: String(index + 1), output: '3' } }],
+    }],
+  })),
+};
+let host: HTMLDivElement;
+let root: Root;
+const writeText = vi.fn(async (_id: string) => {});
+const get = (selector: string) => host.querySelector<HTMLElement>(selector)!;
+const click = (node: HTMLElement) => act(async () => { node.click(); });
+const sort = async (value: string) => {
+  const select = get('select[aria-label="Sort by"]') as HTMLSelectElement;
+  await act(async () => {
+    select.value = value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+};
+
+beforeEach(async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('navigator', { clipboard: { writeText } });
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root.render(<ModelCatalog />));
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  vi.clearAllMocks();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('catalog interactions', () => {
+  it('keeps one sliding selection, the confirmed text-only badge and copy feedback', async () => {
+    const indicator = get('.catalog-providers .site-indicator');
+    expect(indicator).toBeTruthy();
+    expect(host.querySelectorAll('.mc-vision')).toHaveLength(1);
+    expect(get('.mc-vision').textContent).toBe('Vision');
+    expect(get('.mc-vision').children).toHaveLength(0);
+    await click(get('[data-provider="openai"]'));
+    expect(get('.catalog-providers .site-indicator')).toBe(indicator);
+    expect(get('.catalog-providers [data-active]').dataset.provider).toBe('openai');
+    expect(get('.site-results').hasAttribute('data-changed')).toBe(true);
+    expect(host.querySelectorAll('.model-card')).toHaveLength(1);
+    expect(host.querySelector('.model-card a, .model-card footer, .mc-all, .model-card [aria-expanded]')).toBeNull();
+    expect(get('.mc-id button').getAttribute('aria-label')).toBe('Copy ID');
+    expect(get('.mc-factor').textContent).toBe('1.5×');
+    await click(get('.mc-copy'));
+    expect(writeText).toHaveBeenCalledWith('openai/example');
+    expect(get('.mc-copy .site-swap').dataset.swap).toBe('in');
+    expect(get('.mc-copy-hint').textContent).toBe('Copied');
+    await click(get('[data-provider="gemini"]'));
+    expect(get('.mc-vision')).toBeNull();
+  });
+
+  it('keeps independent Vision phases when sorted and displays a release date without a reference profile', async () => {
+    const models = listModels(data);
+    for (const model of models) model.offers[0]!.model.vision = true;
+    models[0]!.releaseDate = '2026-12-14';
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const renderModels = () => act(async () => root.render(models.map(model => <ModelCard key={model.id} model={model} />)));
+    await renderModels();
+    expect(get('time').getAttribute('datetime')).toBe('2026-12-14');
+    expect(get('time').textContent).toMatch(/Dec.*14.*2026|14.*Dec.*2026/);
+    expect(host.querySelectorAll('time')).toHaveLength(1);
+    const phases = () => Array.from(host.querySelectorAll<HTMLElement>('.mc-vision'),
+      badge => Number(badge.style.getPropertyValue('--vision-phase')));
+    const initial = phases();
+    expect(initial).toHaveLength(2);
+    expect(initial[0]).not.toEqual(initial[1]);
+    models.reverse();
+    await renderModels();
+    expect(phases()).toEqual(initial.reverse());
+  });
+
+  it('fades the grid as one unit, keeps card state, cancels rapid sorts and honors reduced motion', async () => {
+    const grid = get('.catalog-grid');
+    const animate = vi.fn(() => ({ cancel: vi.fn() }));
+    Object.assign(grid, { animate });
+    const cards = Array.from(grid.children);
+    const moveCard = vi.fn();
+    cards.forEach(card => Object.assign(card, { animate: moveCard }));
+    await click(get('.mc-copy'));
+    await sort('input');
+    expect(grid.firstElementChild).toBe(cards[1]);
+    expect(grid.dataset.changed).toBe('sort');
+    expect(grid.classList.contains('site-results')).toBe(false);
+    expect(animate).toHaveBeenCalledWith([{ opacity: 0.25 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' });
+    expect(cards[0]!.querySelector('.mc-copy')?.getAttribute('data-copy')).toBe('copied');
+    expect(moveCard).not.toHaveBeenCalled();
+    await sort('name');
+    expect(animate.mock.results[0]!.value.cancel).toHaveBeenCalledOnce();
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    await sort('input');
+    expect(grid.firstElementChild).toBe(cards[1]);
+    expect(animate).toHaveBeenCalledTimes(2);
+    expect(animate.mock.results[1]!.value.cancel).toHaveBeenCalledOnce();
+    expect(get('.catalog-preview')).toBeNull();
+  });
+
+  it('keeps filters separate from the sort fade and works without Web Animations', async () => {
+    const grid = get('.catalog-grid');
+    await sort('input');
+    expect(grid.firstElementChild?.querySelector('code')?.textContent).toBe('openai/example');
+    const cancel = vi.fn();
+    const animate = vi.fn(() => ({ cancel }));
+    Object.assign(grid, { animate });
+    await click(get('[data-provider="openai"]'));
+    expect(animate).not.toHaveBeenCalled();
+    await sort('recommended');
+    expect(animate).toHaveBeenCalledOnce();
+    await click(get('[data-provider="openai"]'));
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(animate).toHaveBeenCalledOnce();
+    expect(grid.children).toHaveLength(2);
+  });
+});

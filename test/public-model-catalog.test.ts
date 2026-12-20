@@ -8,7 +8,7 @@ import { catalogUpdateNotice } from '../apps/site/data/catalog-summary';
 import { discountRate, formatUsd, usdPrice } from '../apps/site/data/model-utils';
 import { indexableRoutes, pageMetadata } from '../apps/site/data/seo';
 
-describe('current public model catalog', () => {
+describe('reference metadata and runtime model catalog', () => {
   it('publishes the requested roster without changing the locked archive', () => {
     const archive = readFileSync('apps/site/data/reference-manifest.json', 'utf8').replace(/\r\n/g, '\n');
     expect(createHash('sha256').update(archive).digest('hex').toUpperCase()).toBe('0E34F76F9BC701DF878CD202683F5B9F3952D5D1A41BA9016F601463EB2ACC8C');
@@ -77,9 +77,7 @@ describe('current public model catalog', () => {
     const deprecated = getModel('moonshot', 'kimi-k2.7-code')!;
     expect(models.filter((model) => model.lifecycle === 'deprecated')).toEqual([deprecated]);
     expect(publicModelChoices.find((model) => model.id === deprecated.id)?.lifecycle).toBe('deprecated');
-    expect(pageMetadata('/models/moonshot/kimi-k2.7-code').description).toContain('deprecated');
-    expect(pageMetadata('/models/moonshot/kimi-k2.7-code').robots).toMatchObject({ index: true });
-    for (const file of ['llms.txt', 'llms-full.txt']) expect(readFileSync(`apps/site/public/${file}`, 'utf8')).toContain('Kimi K2.7 Code (Deprecated)');
+    expect(pageMetadata('/models/moonshot/kimi-k2.7-code').robots).toMatchObject({ index: false });
   });
 
   it('uses the shared /v1 SDK examples for all models and rejects invalid selections', () => {
@@ -98,19 +96,21 @@ describe('current public model catalog', () => {
     expect(() => openAICompatibleExamples(models[0].id, 'https://api.kineticrouter.com/anthropic')).toThrow('/v1');
   });
 
-  it('publishes every active route and inventory entry and retires old model routes', () => {
-    for (const provider of activeProviderIds) expect(indexableRoutes()).toContain(`/models/${provider}`);
+  it('indexes only published routes and points static inventories at the runtime catalog', () => {
+    const item = { id: 'new-model', name: 'New model', path: '/models/new-vendor/new-model', provider: 'new-vendor', offers: [] };
+    expect(indexableRoutes([item])).toContain('/models/new-vendor');
+    expect(indexableRoutes([item])).not.toContain(item.path);
+    expect(indexableRoutes()).not.toContain(item.path);
+    expect(pageMetadata(item.path).robots).toMatchObject({ index: false });
+    for (const file of ['llms.txt', 'llms-full.txt']) {
+      const text = readFileSync(`apps/site/public/${file}`, 'utf8');
+      expect(text).toContain('https://console.kineticrouter.com/portal/v1/public/model-catalog');
+      expect(text).not.toContain('% off');
+    }
     for (const model of models) {
       const path = `/models/${model.provider}/${model.slug}`;
-      expect(manifest.mainRoutes.filter((route) => route === path)).toHaveLength(1);
-      expect(indexableRoutes()).toContain(path);
-      expect(pageMetadata(path).alternates?.canonical).toBe('https://kineticrouter.com' + path);
-      for (const file of ['llms.txt', 'llms-full.txt']) expect(readFileSync(`apps/site/public/${file}`, 'utf8')).toContain('https://kineticrouter.com' + path);
-    }
-    for (const path of ['/models/openai/gpt-5.4', '/models/anthropic/claude-fable-5-1', '/models/grok/grok-4.6']) {
-      expect(indexableRoutes()).not.toContain(path);
+      expect(indexableRoutes([item])).not.toContain(path);
       expect(pageMetadata(path).robots).toMatchObject({ index: false });
     }
-    expect(indexableRoutes()).not.toContain('/models/meta');
   });
 });

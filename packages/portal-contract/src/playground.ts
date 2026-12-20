@@ -15,7 +15,7 @@ export const playgroundChatSchema = z.object({
 export type PlaygroundChatInput = z.infer<typeof playgroundChatSchema>;
 export type PlaygroundMessage = z.infer<typeof playgroundMessageSchema>;
 export type PlaygroundModel = { id: string; name: string };
-export type PlaygroundKeyOption = { id: string; name: string };
+export type PlaygroundKeyOption = { id: string; name: string; groupId?: string };
 export const playgroundModelIdentitySchema = z.object({
   modelId: playgroundModelSchema,
   name: z.string().regex(/^[^\p{Cc}\p{Zl}\p{Zp}]*$/u, 'Use a single-line identity name.').trim().min(1).max(80).optional(),
@@ -29,6 +29,7 @@ const modelIdentitiesSchema = z.array(playgroundModelIdentitySchema).max(500)
 export const playgroundSettingsUpdateSchema = z.object({
   revision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER - 1),
   enabledModelIds: z.array(playgroundModelSchema).max(500).refine(ids => new Set(ids).size === ids.length, { message: 'Model IDs must be unique.' }),
+  hiddenModelIds: z.array(playgroundModelSchema).max(500).refine(ids => new Set(ids).size === ids.length).optional(),
   modelIdentities: modelIdentitiesSchema.optional(),
   playgroundEnabled: z.boolean().optional(),
 }).strict();
@@ -43,6 +44,7 @@ export type PlaygroundEvent =
   | { type: 'done'; finishReason: 'stop' | 'length' | 'content_filter' | 'other' }
   | { type: 'error'; code: string; message: string };
 export type ModelPrice =
+  | { status: 'published'; group: string; offer: import('./model-catalog.js').CatalogOffer; observedAt: string }
   | { status: 'available'; model: string; currency: 'USD'; unit: 'million_tokens'; input: string; output: string; cacheRead?: string; cacheWrite?: string; observedAt: string }
   | { status: 'unavailable'; model: string; message: string };
 

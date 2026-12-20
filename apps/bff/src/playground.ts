@@ -1,6 +1,8 @@
 import type { Context, Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
-import { playgroundTurnSchema, playgroundKeyIdSchema, playgroundModelSchema, playgroundSettingsUpdateSchema, type PlaygroundEvent, type PlaygroundSettings } from '@kineticrouter/portal-contract';
+import { visibleCatalog } from './catalog/views.js';
+import type { CatalogStore } from './catalog/store.js';
+import { isChatModel, playgroundTurnSchema, playgroundKeyIdSchema, playgroundModelSchema, playgroundSettingsUpdateSchema, type PlaygroundEvent, type PlaygroundSettings } from '@kineticrouter/portal-contract';
 import { asRecord, mapPaginated, publicModelPrice, readOwnedPlaygroundKey, unavailableModelPrice, Sub2ApiError, PlaygroundGatewayError, type PlaygroundGateway } from '@kineticrouter/sub2api-client';
 import { PlaygroundCatalog } from './playground-catalog.js';
 import type { PlaygroundSettingsStore } from './playground-settings.js';
@@ -15,6 +17,7 @@ export type PlaygroundRouteOptions = {
   history: ConversationStore;
   client: PlaygroundGateway;
   settings: PlaygroundSettingsStore;
+  catalogStore: CatalogStore;
   modelPricesEnabled(): Promise<boolean>;
   /** True when this account has started too many replies recently. */
   chatRateLimit?(c: Context): Promise<boolean>;
@@ -63,9 +66,10 @@ export function installPlaygroundRoutes(app: Hono<any>, options: PlaygroundRoute
     const result = mapPaginated(raw, value => {
       const key = asRecord(value);
       if (!playgroundKeyIdSchema.safeParse(String(key.id)).success) return null;
-      try { readOwnedPlaygroundKey(key, options.getUserId(c), String(key.id)); }
+      let groupId: string;
+      try { groupId = readOwnedPlaygroundKey(key, options.getUserId(c), String(key.id)).groupId; }
       catch { return null; }
-      return { id: String(key.id), name: typeof key.name === 'string' ? key.name : 'API key' };
+      return { id: String(key.id), ...(c.req.path.includes('/admin/') ? { groupId } : {}), name: typeof key.name === 'string' ? key.name : 'API key' };
     });
     return success(c, { items: result.items.filter(item => item !== null), total: result.total, page: result.page, pageSize: result.pageSize, pages: result.pages });
   };
@@ -73,7 +77,7 @@ export function installPlaygroundRoutes(app: Hono<any>, options: PlaygroundRoute
   app.get('/portal/v1/admin/playground/keys', listKeys);
 
   const publicSettings = (settings: PlaygroundSettings) => ({
-    revision: settings.revision, enabledModelIds: [...settings.enabledModelIds],
+    revision: settings.revision, enabledModelIds: [...settings.enabledModelIds], hiddenModelIds: settings.hiddenModelIds,
     playgroundEnabled: settings.playgroundEnabled,
     modelIdentities: settings.modelIdentities.map(identity => ({ modelId: identity.modelId, name: identity.name, knowledgeCutoff: identity.knowledgeCutoff })),
   });
@@ -89,13 +93,21 @@ export function installPlaygroundRoutes(app: Hono<any>, options: PlaygroundRoute
     return success(c, await catalog.models(options.getUserId(c), key, discoverySignal(c)));
   });
 
+  // A published catalog can rule out known non-chat offers. It is never a prerequisite for a new ID.
+  const chatFilter = async (groupId: string, settings: PlaygroundSettings) => {
+    const snapshot = await options.catalogStore.read().catch(() => null);
+    const offers = snapshot?.groups.find(g => g.id === groupId)?.models ?? [];
+    const excluded = new Set([...settings.hiddenModelIds ?? [], ...offers.filter(m => !m.chat).map(m => m.id)]);
+    return (model: string) => !excluded.has(model) && isChatModel(model);
+  };
+
   app.get('/portal/v1/playground/models', async c => {
     const id = playgroundKeyIdSchema.parse(c.req.query('apiKeyId'));
     const key = await ownedKey(c, id);
     const settings = c.get('playgroundSettings') as PlaygroundSettings;
-    if (!settings.enabledModelIds.length) return success(c, []);
+    const allowed = await chatFilter(key.groupId, settings);
     const models = await catalog.models(options.getUserId(c), key, discoverySignal(c));
-    return success(c, models.filter(model => settings.enabledModelIds.includes(model.id)));
+    return success(c, models.filter(model => allowed(model.id)));
   });
 
   app.get('/portal/v1/model-prices', async c => {
@@ -103,6 +115,14 @@ export function installPlaygroundRoutes(app: Hono<any>, options: PlaygroundRoute
     const model = playgroundModelSchema.parse(c.req.query('model'));
     const key = await ownedKey(c, id);
     try {
+      const snapshot = await options.catalogStore.read();
+      if (snapshot.revision) {
+        const [groups, rates] = await Promise.all([options.accountRequest(c, 'groups/available'), options.accountRequest(c, 'groups/rates')]);
+        const group = visibleCatalog(snapshot, { groups, rates }).groups.find(g => g.id === key.groupId);
+        const offers = group?.models.filter(m => m.id === model) ?? [];
+        return success(c, offers.length === 1 && offers[0]!.tiers.length
+          ? { status: 'published', group: group!.name, offer: offers[0], observedAt: snapshot.publishedAt } : unavailableModelPrice(model));
+      }
       if (!await options.modelPricesEnabled()) return success(c, unavailableModelPrice(model));
       const [plaza, billing] = await Promise.all([
         options.accountRequest(c, 'model-plaza'),
@@ -126,7 +146,7 @@ export function installPlaygroundRoutes(app: Hono<any>, options: PlaygroundRoute
     const input = playgroundTurnSchema.parse(raw);
     const key = await ownedKey(c, input.apiKeyId);
     const settings = c.get('playgroundSettings') as PlaygroundSettings;
-    if (!settings.enabledModelIds.includes(input.model)) throw new Sub2ApiError({ status: 400, code: 'MODEL_UNAVAILABLE', message: 'This model is not enabled for Playground. Choose another model.' });
+    if (!(await chatFilter(key.groupId, settings))(input.model)) throw new Sub2ApiError({ status: 400, code: 'MODEL_UNAVAILABLE', message: 'This model is not enabled for Playground. Choose another model.' });
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, c.req.raw.signal]);
     const models = await catalog.models(options.getUserId(c), key, discoverySignal(c));

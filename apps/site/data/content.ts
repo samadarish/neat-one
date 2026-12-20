@@ -33,14 +33,13 @@ export const sourceProvenance = {
 
 export const manifest = rebrandValue(rawManifest) as unknown as Manifest;
 
+// Kept for reference documentation and archive checks. Published routes come from the BFF.
 export const models = currentModels;
 manifest.modelFixture.models = models;
 manifest.modelFixture.providers = activeProviderIds.map((slug) => { const provider = getProviderDisplayStatus(slug); return { slug, label: provider.label, description: provider.summary }; });
 manifest.mainRoutes = [...new Set([
   ...manifest.mainRoutes.filter((route) => !route.startsWith('/models/')),
   '/models/category/chat',
-  ...activeProviderIds.map((provider) => `/models/${provider}`),
-  ...models.map((model) => `/models/${model.provider}/${model.slug}`),
 ])];
 export const docsRoutes = manifest.docsRoutes;
 export const docsMeta = manifest.docsMeta;
