@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelCard } from '../apps/site/components/model-card';
 import { ModelCatalog } from '../apps/site/components/model-catalog';
+import { useCatalog } from '../apps/site/components/live-catalog';
 import { listModels } from '../apps/site/data/live-models';
 import type { PublishedCatalog } from '@kineticrouter/portal-contract';
 
@@ -11,7 +12,7 @@ vi.mock('../apps/site/components/site-link', () => ({ SiteLink: () => null }));
 vi.mock('../apps/site/components/provider-logo', () => ({ ProviderLogo: () => null, providerLabel: (id: string) => id }));
 vi.mock('../apps/site/components/live-catalog', () => ({
   CatalogNotice: () => null,
-  useCatalog: () => ({ data, models: listModels(data), loading: false, warning: '' }),
+  useCatalog: vi.fn(() => ({ data, models: listModels(data), loading: false, warning: '' })),
 }));
 
 const data: PublishedCatalog = {
@@ -49,12 +50,49 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  vi.mocked(useCatalog).mockReset();
   vi.clearAllMocks();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 describe('catalog interactions', () => {
+  it('shows the chosen group without a count and switches the whole price when filtered', async () => {
+    const first = data.groups[0]!;
+    const alternate = {
+      ...first, id: '3', name: 'Priority',
+      models: [{ ...first.models[0]!, appliedMultiplier: '3',
+        tiers: [{ label: '', min: null, max: null, rates: { input: '2', output: '6' } }] }],
+    };
+    const catalog = { ...data, groups: [first, alternate] };
+    vi.mocked(useCatalog).mockReturnValue({ data: catalog, models: listModels(catalog), loading: false, warning: '' });
+    await act(async () => root.render(<ModelCatalog />));
+    expect(host.querySelectorAll('.model-card')).toHaveLength(1);
+    expect(get('.mc-group').textContent).not.toMatch(/\+\d/);
+    expect(get('.mc-group strong').textContent).toBe('openai');
+    expect(get('.mc-factor').textContent).toBe('1.5×');
+    const rates = () => Array.from(host.querySelectorAll('.mc-rates dd'), node => node.textContent);
+    expect(rates()).toEqual(['1', '3', '—']);
+    const group = get('select[aria-label="Group"]') as HTMLSelectElement;
+    await act(async () => {
+      group.value = alternate.id;
+      group.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(get('.mc-group strong').textContent).toBe('Priority');
+    expect(get('.mc-factor').textContent).toBe('3×');
+    expect(rates()).toEqual(['2', '6', '—']);
+  });
+
+  it('keeps the group and both badges out of the model heading', async () => {
+    const model = listModels(data).find(item => item.offers[0]?.model.vision)!;
+    await act(async () => root.render(<ModelCard model={{ ...model, newUntil: '2030-01-01T00:00:00Z' }} />));
+    expect(get('.mc-identity .mc-group strong').textContent).toBe('openai');
+    expect(get('.mc-identity .mc-new').textContent).toBe('New');
+    expect(get('.mc-identity .mc-vision').textContent).toBe('Vision');
+    expect(get('h3').textContent).toBe(model.name);
+    expect(get('article').getAttribute('aria-labelledby')).toBe(get('h3').id);
+  });
+
   it('keeps one sliding selection, the confirmed text-only badge and copy feedback', async () => {
     const indicator = get('.catalog-providers .site-indicator');
     expect(indicator).toBeTruthy();

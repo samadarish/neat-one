@@ -72,7 +72,6 @@ export function ModelCard({ model, choice = startingRate(model) }: { model: List
   const nameId = useId();
   const { locale } = useLocale();
   const context = model.reference?.context;
-  const groups = new Set(model.offers.map(o => o.group.id)).size;
   const multiplier = choice.model.appliedMultiplier;
   const provider = providerName(model.provider);
   return <article className="model-card surface site-card" aria-labelledby={nameId}>
@@ -80,26 +79,24 @@ export function ModelCard({ model, choice = startingRate(model) }: { model: List
       <span className="mc-logo" title={provider}>
         <ProviderLogo provider={model.provider} model={model.id} label={provider} className="h-4 w-4" />
       </span>
-      <h3 id={nameId}><span translate="no">{model.name}</span>{model.newUntil && <> <NewBadge /></>}</h3>
+      <div className="mc-group">
+        <span className="sr-only">Group</span><strong translate="no">{choice.group.name}</strong>
+        {multiplier !== undefined && <span className="mc-factor" title="Applied multiplier">{multiplier}×</span>}
+      </div>
+      {model.newUntil && <NewBadge />}
       {choice.model.vision && <VisionBadge />}
     </header>
+    <h3 id={nameId} className="mc-title" translate="no">{model.name}</h3>
     <div className="mc-id">
       <code translate="no">{model.id}</code>
       <CopyId id={model.id} />
     </div>
-    <div className="mc-meta">
-      <div className="mc-group">
-        <span className="sr-only">Group</span><strong translate="no">{choice.group.name}</strong>
-        {multiplier !== undefined && <span className="mc-factor" title="Applied multiplier">{multiplier}×</span>}
-        {groups > 1 && <span>+{groups - 1}</span>}
-      </div>
-      <div className="mc-specs">
-        <span>Context <strong title={context ? fullSize.format(context) : undefined}>{context ? compact.format(context) : '—'}</strong></span>
-        {model.releaseDate && <time dateTime={model.releaseDate} title="Release date">
-          <span className="sr-only">Release date</span>
-          {new Date(model.releaseDate).toLocaleDateString(locale, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })}
-        </time>}
-      </div>
+    <div className="mc-specs">
+      <span>Context <strong title={context ? fullSize.format(context) : undefined}>{context ? compact.format(context) : '—'}</strong></span>
+      {model.releaseDate && <time dateTime={model.releaseDate} title="Release date">
+        <span className="sr-only">Release date</span>
+        {new Date(model.releaseDate).toLocaleDateString(locale, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })}
+      </time>}
     </div>
     <MainRates choice={choice} />
   </article>;
