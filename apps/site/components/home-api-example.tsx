@@ -50,7 +50,7 @@ export function HomeApiExample({ home, providers }: { home: SiteConfig['home']; 
   const modelCount = models.length;
   const statusFor = (id: string) => {
     const known = providerDisplayIds.find(key => key === id);
-    return known ? providers[known] : { label: id, badgeLabel: 'Available', baseUrl: undefined };
+    return known ? providers[known] : { label: id, baseUrl: undefined };
   };
   const chat = models.filter(item => item.offers.some(o => o.model.chat));
   const live = [...new Set(chat.map(item => item.provider))];
@@ -119,19 +119,18 @@ export function HomeApiExample({ home, providers }: { home: SiteConfig['home']; 
   return (
     <>
       <div className="relative overflow-hidden pb-10 pt-4 md:pb-16 md:pt-5">
-        <div className="relative z-10 mx-auto max-w-5xl px-4 text-center">
+        <div className="relative z-10 mx-auto max-w-6xl px-4 text-center">
           {home.eyebrow && <p className="mb-3 text-xs font-semibold uppercase tracking-[.18em] text-primary">{home.eyebrow}</p>}
           <p className="mx-auto max-w-2xl text-sm leading-7 text-muted-foreground">{home.description}</p>
 
-        <div aria-label="Choose a model provider" className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+        <div aria-label="Choose a model provider" className="mt-5 flex flex-wrap items-center justify-center gap-2 xl:gap-2.5">
           {providerOrder.map((id) => {
             const status = statusFor(id);
             const active = provider === id;
             return (
-              <button key={id} type="button" aria-pressed={active} onClick={() => selectProvider(id)} className="provider-pill inline-flex h-10 items-center gap-2 rounded-full border px-4 text-sm font-semibold shadow-lg">
+              <button key={id} type="button" aria-pressed={active} onClick={() => selectProvider(id)} className="provider-pill inline-flex h-10 items-center gap-1.5 rounded-full border px-2.5 text-sm font-semibold shadow-lg sm:gap-2 sm:px-3 xl:px-4">
                 <HomeProviderLogo provider={id} className="h-4 w-4" />
                 {status.label}
-                <span className="home-provider-status text-[8px] tracking-wider" data-status={live.includes(id) ? 'available' : 'unknown'}>{live.includes(id) ? 'AVAILABLE' : '—'}</span>
               </button>
             );
           })}
