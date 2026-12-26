@@ -7,7 +7,7 @@ import { usePresence } from './motion.js';
 export type NotificationTone = 'success' | 'info' | 'warning' | 'error' | 'support';
 
 const durations: Record<NotificationTone, number | null> = {
-  success: 4000, info: 4000, warning: 6000, error: null, support: null,
+  success: 4000, info: 4000, warning: 6000, error: null, support: 10_000,
 };
 
 const symbols: Record<NotificationTone, string> = {

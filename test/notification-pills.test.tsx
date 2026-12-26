@@ -75,7 +75,31 @@ describe('notification pills', () => {
     expect(dismiss).toHaveBeenCalledTimes(4);
   });
 
-  it('groups by chat, ignores old events and keeps persistent pills independent of page actions', async () => {
+  it('restarts the ten-second timeout only for the chat with a new message', async () => {
+    let support: ReturnType<typeof useSupportNotices>;
+    const open = vi.fn();
+    function App() {
+      support = useSupportNotices();
+      return <SupportPills notices={support.notices} dismiss={support.dismiss} open={open} />;
+    }
+    await act(async () => root.render(<App />));
+    await act(async () => {
+      support.receive({ ticketId: 'a', id: '1', body: 'First', sequence: 1 });
+      support.receive({ ticketId: 'b', id: '2', body: 'Other chat', sequence: 1 });
+    });
+    await advance(8_000);
+    await act(async () => support.receive({ ticketId: 'a', id: '3', body: 'Latest', sequence: 2 }));
+    await advance(2_000);
+    expect(host.querySelectorAll('.kr-pill')).toHaveLength(1);
+    expect(host.textContent).toContain('2 new messages');
+    await advance(7_999);
+    expect(host.textContent).toContain('Latest');
+    await advance(1);
+    expect(query('.kr-pill')).toBeNull();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('groups by chat, ignores old events and keeps pills independent of page actions', async () => {
     let support: ReturnType<typeof useSupportNotices>;
     const open = vi.fn();
     function App({ route }: { route: string }) {
@@ -97,7 +121,7 @@ describe('notification pills', () => {
     expect(host.textContent).toContain('Latest');
     expect(host.textContent).not.toContain('Old');
     await act(async () => root.render(<App route="profile" />));
-    await advance(90_000);
+    await advance(5_000);
     expect(host.querySelectorAll('.kr-pill')).toHaveLength(2);
     expect(host.textContent).toContain('Image');
     await click('.kr-pill-dismiss');

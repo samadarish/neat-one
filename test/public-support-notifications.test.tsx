@@ -10,21 +10,71 @@ function NoticeTrigger() {
 }
 
 const state = vi.hoisted(() => ({
-  session: { user: { id: 'customer-1' }, supportNotifications: { csrfToken: 'csrf' } } as { user: { id: string }; supportNotifications: { csrfToken: string } } | null,
+  session: { user: { id: 'customer-1' }, supportNotifications: { csrfToken: 'csrf' } } as { user: { id: string }; supportNotifications: { csrfToken: string; admin?: true } } | null,
+  blocked: false,
   signedOut: vi.fn(), sounds: [] as Array<{ notify: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }>,
 }));
 vi.mock('../apps/site/components/use-public-session', () => ({ usePublicSession: () => ({ session: state.session, consoleOrigin: 'https://console.example.test', signedOut: state.signedOut }) }));
 vi.mock('@kineticrouter/portal-contract/support-client', async importOriginal => ({
   ...await importOriginal<object>(),
   SupportSoundController: class {
-    notify = vi.fn(() => this.options.onState({ ready: false, blocked: true })); close = vi.fn();
+    notify = vi.fn(() => this.options.onState({ ready: !state.blocked, blocked: state.blocked })); close = vi.fn();
     constructor(private options: { onState(state: { ready: boolean; blocked: boolean }): void }) { state.sounds.push(this); }
-    start() {} connect() { return Promise.resolve(); } activate() { return Promise.resolve(); }
+    start() {} connect() { return Promise.resolve(); }
+    async activate() { this.options.onState({ ready: true, blocked: false }); }
   },
 }));
-afterEach(() => { vi.unstubAllGlobals(); state.sounds.length = 0; state.session = { user: { id: 'customer-1' }, supportNotifications: { csrfToken: 'csrf' } }; });
+afterEach(() => { vi.unstubAllGlobals(); state.blocked = false; state.sounds.length = 0; state.session = { user: { id: 'customer-1' }, supportNotifications: { csrfToken: 'csrf' } }; });
 
 describe('public-page notification UI', () => {
+  it('gives admins a customer preview and an admin chat link, without scheduling a welcome', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.useFakeTimers();
+    state.session = { user: { id: 'admin-1' }, supportNotifications: { csrfToken: 'claim', admin: true } };
+    const fetchImpl = vi.fn(async () => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      const message = { id: 'm', ticketId: 't', body: 'Customer reply', sequence: 2, sender: 'customer' };
+      const events = [{ type: 'ready' }, { type: 'message', message: { ...message, id: 'own', sender: 'admin' } },
+        { type: 'message', message }, { type: 'message', message }];
+      controller.enqueue(new TextEncoder().encode(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('')));
+    } })));
+    vi.stubGlobal('fetch', fetchImpl);
+    const host = document.createElement('div'), root = createRoot(host);
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    try {
+      await act(async () => root.render(<SiteNoticeProvider>Home</SiteNoticeProvider>));
+      await act(async () => { await vi.advanceTimersByTimeAsync(9_999); });
+      expect(fetchImpl).toHaveBeenCalledExactlyOnceWith('https://console.example.test/portal/v1/admin/support/notifications/events', expect.objectContaining({ credentials: 'include' }));
+      expect(host.querySelector('.public-support-notice')?.textContent).toContain('Customer reply');
+      expect(host.querySelector('a')?.href).toBe('https://console.example.test/admin/support?ticket=t');
+      expect(state.sounds[0]!.notify).toHaveBeenCalledExactlyOnceWith('m');
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(host.querySelector('.public-support-notice')).toBeNull();
+      state.session.supportNotifications = { csrfToken: 'replacement' };
+      await act(async () => root.render(<SiteNoticeProvider>Models</SiteNoticeProvider>));
+      expect(host.querySelector('.public-support-notice a')?.href).toBe('https://console.example.test/support?ticket=t');
+      expect(state.sounds[0]!.close).toHaveBeenCalledOnce();
+    } finally { await act(async () => root.unmount()); focus.mockRestore(); vi.useRealTimers(); }
+  });
+
+  it('offers audio activation on the pill only after the browser blocked a customer sound', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    state.blocked = true;
+    const message = { id: 'one', ticketId: 'ticket', body: 'Message', sequence: 1, sender: 'admin' };
+    vi.stubGlobal('fetch', async () => new Response(new ReadableStream({ start(controller) {
+      controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: 'message', message })}\n\n`));
+    } })));
+    const host = document.createElement('div'), root = createRoot(host);
+    try {
+      await act(async () => root.render(<SiteNoticeProvider>Home</SiteNoticeProvider>));
+      const button = host.querySelector<HTMLButtonElement>('button.kr-pill-action');
+      expect(button?.textContent).toBe('Enable sound');
+      await act(async () => button!.click());
+      expect(host.querySelector('button.kr-pill-action')).toBeNull();
+      expect(host.querySelector('.public-support-notice')?.textContent).toContain('Message');
+      expect(state.sounds[0]!.notify).toHaveBeenCalledOnce();
+    } finally { await act(async () => root.unmount()); }
+  });
+
   it('keeps replies through navigation and session refresh, without replaying sound or marking the ticket read', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.useFakeTimers();
@@ -42,7 +92,7 @@ describe('public-page notification UI', () => {
     try {
       await render('Home');
       await send(1); await send(2); await send(2); await send(3);
-      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
       await render('Models');
       expect(host.querySelectorAll('.public-support-notice')).toHaveLength(1);
       expect(host.textContent).toContain('3 new messages');
@@ -53,7 +103,7 @@ describe('public-page notification UI', () => {
       expect(host.textContent).toContain('Reply 3');
       expect(state.sounds[1]!.notify).not.toHaveBeenCalled();
       const beforeDismiss = fetchImpl.mock.calls.length;
-      await act(async () => host.querySelector<HTMLButtonElement>('.kr-pill-dismiss')!.click());
+      await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
       expect(host.querySelector('.public-support-notice')).toBeNull();
       expect(fetchImpl).toHaveBeenCalledTimes(beforeDismiss);
       await send(4);

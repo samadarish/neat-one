@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+/** Public-site admin pills only. The full admin stream stays on the console. */
+export const ADMIN_SUPPORT_NOTIFICATION_EVENTS = '/portal/v1/admin/support/notifications/events';
+
 export type SupportStatus = 'open' | 'resolved';
 export type SupportSender = 'customer' | 'admin';
 export type SupportPresenceMode = 'automatic' | 'online' | 'away' | 'offline';

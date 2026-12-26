@@ -164,20 +164,75 @@ describe('public support notifications', () => {
     } finally { unsubscribe(); }
   });
 
-  it('offers notification credentials only to active customers with configured support', async () => {
+  it('offers notification credentials only to active participants with configured support', async () => {
     const f = await fixture();
     const presentation = async (session?: PortalSession) => (await (await f.app.request('/portal/v1/public-session', { headers: { origin: config.publicSiteOrigins[0]!, ...(session ? { cookie: `${config.sessionCookieName}=${session.id}` } : {}) } })).json()).data;
     expect((await presentation(f.customer)).supportNotifications).toEqual({ csrfToken: f.customer.csrfToken });
-    expect((await presentation(f.admin)).supportNotifications).toBeNull();
+    const admin = (await presentation(f.admin)).supportNotifications;
+    expect(admin).toEqual({ admin: true, csrfToken: expect.any(String) });
+    expect(admin.csrfToken).not.toBe(f.admin.csrfToken);
     expect((await presentation()).supportNotifications).toBeNull();
     await f.store.set({ ...f.customer, user: { ...f.customer.user, status: 'disabled' } });
     expect((await presentation(f.customer)).supportNotifications).toBeNull();
+    await f.store.set({ ...f.admin, user: { ...f.admin.user, status: 'disabled' } });
+    expect((await presentation(f.admin)).supportNotifications).toBeNull();
     const unavailable = await fixture({ unconfigured: true });
     const response = await unavailable.request(unavailable.customer, '/public-session');
     // This fixture sends the console Origin, which is deliberately not a public-session origin.
     expect(response.status).toBe(403);
     const publicResponse = await unavailable.app.request('/portal/v1/public-session', { headers: { origin: config.publicSiteOrigins[0]!, cookie: `${config.sessionCookieName}=${unavailable.customer.id}` } });
     expect((await publicResponse.json()).data.supportNotifications).toBeNull();
+  });
+
+  it('limits the public admin token to sound claims and shares them with the console', async () => {
+    const f = await fixture(), origin = config.publicSiteOrigins[0]!;
+    const response = await f.app.request('/portal/v1/public-session', { headers: { ...headers(f.admin), origin } });
+    const token = (await response.json()).data.supportNotifications.csrfToken;
+    const post = (path: string, body: unknown, session = f.admin, from = origin) => f.app.request(`/portal/v1/support/${path}`, {
+      method: 'POST', headers: { ...headers(session), origin: from, 'x-csrf-token': token }, body: JSON.stringify(body),
+    });
+    const message = { messageId: randomUUID() };
+    expect((await post('notification-claims', message, f.customer)).status).toBe(403);
+    expect((await post('notification-claims', message, f.admin, config.portalOrigin)).status).toBe(403);
+    expect((await (await post('welcome', {})).json()).error.code).toBe('CSRF_INVALID');
+    expect((await (await post('notification-claims', message)).json()).data.claimed).toBe(true);
+    expect((await (await f.request(f.admin, '/support/notification-claims', 'POST', message)).json()).data.claimed).toBe(false);
+  });
+
+  it('sends public admins only customer previews and stops if the admin loses access', async () => {
+    const f = await fixture(), origin = config.publicSiteOrigins[0]!;
+    const path = '/portal/v1/admin/support/notifications/events';
+    const request = (session: PortalSession) => f.app.request(path, { headers: { ...headers(session), origin } });
+    expect((await f.app.request(path, { headers: { origin } })).status).toBe(401);
+    expect((await request(f.customer)).status).toBe(403);
+    const response = await request(f.admin);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('access-control-allow-origin')).toBe(origin);
+    expect(response.headers.get('access-control-allow-credentials')).toBe('true');
+    const reader = response.body!.getReader();
+    const read = async () => {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return;
+        const data = new TextDecoder().decode(value).split('\n').find(line => line.startsWith('data:'));
+        if (data) return JSON.parse(data.slice(5));
+      }
+    };
+    try {
+      expect(await read()).toMatchObject({ type: 'ready' });
+      const audience = { admins: true, ownerId: f.customer.user.id };
+      const summary = { id: randomUUID(), ticketId: randomUUID(), sequence: 3, createdAt: new Date().toISOString() };
+      await f.supportRealtime.publish({ type: 'read', ticketId: summary.ticketId }, audience);
+      await f.supportRealtime.publish({ type: 'message', message: { ...summary, sender: 'admin', body: 'Outgoing' } }, audience);
+      await f.supportRealtime.publish({ type: 'message', message: { ...summary, sender: 'customer', body: 'a'.repeat(150),
+        replyTo: { id: randomUUID(), sender: 'admin', body: 'Private quote', sequence: 1 },
+        image: { url: '/private', width: 40, height: 40, byteSize: 10, mimeType: 'image/webp' },
+      } }, audience);
+      expect(await read()).toEqual({ type: 'message', message: { ...summary, sender: 'customer', body: 'a'.repeat(100) } });
+      f.profile.role = 'user';
+      expect(await read()).toBeUndefined();
+      expect((await request(f.admin)).status).toBe(403);
+    } finally { await reader.cancel(); }
   });
 
   it('allows public-origin welcome requests with CSRF while keeping all other writes restricted', async () => {
@@ -211,7 +266,7 @@ describe('public support notifications', () => {
 
   it('restricts credentialed streams to allowed origins and preserves revocation', async () => {
     const f = await fixture(), origin = config.publicSiteOrigins[0]!;
-    for (const path of ['/support/events', '/support/welcome']) {
+    for (const path of ['/support/events', '/admin/support/notifications/events', '/support/welcome']) {
       for (const method of [path.endsWith('events') ? 'GET' : 'POST', 'OPTIONS']) {
         const response = await f.app.request(`/portal/v1${path}`, { method, headers: { ...headers(f.customer), origin: 'https://untrusted.example' } });
         expect(response.status).toBe(403); expect(response.headers.get('access-control-allow-origin')).toBeNull();

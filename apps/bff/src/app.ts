@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { routePath } from 'hono/route';
@@ -6,6 +6,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { PROVIDER_CONNECT_CAPTURE_PREFIX, PROVIDER_RELAY_PREFIX } from '@kineticrouter/portal-contract/upstreams';
 import { secureHeaders } from 'hono/secure-headers';
 import {
+  ADMIN_SUPPORT_NOTIFICATION_EVENTS,
   createApiKeySchema,
   loginInputSchema,
   passwordUpdateSchema,
@@ -281,7 +282,7 @@ export function createApp(
     return success(c, loaded ? {
       authenticated: true,
       playgroundEnabled,
-      supportNotifications: supportStore.configured && loaded.user.role === 'user' && loaded.user.status === 'active' ? { csrfToken: loaded.csrfToken } : null,
+      supportNotifications: supportStore.configured ? publicSupportNotifications(loaded) : null,
       user: { id: loaded.user.id, username: loaded.user.username, avatarUrl: loaded.user.avatarUrl },
     } : { authenticated: false, playgroundEnabled, supportNotifications: null });
   });
@@ -365,7 +366,7 @@ export function createApp(
     return success(c, { loggedOut: true });
   });
 
-  for (const path of ['/portal/v1/support/events', '/portal/v1/support/welcome', '/portal/v1/support/notification-preferences', '/portal/v1/support/notification-claims']) {
+  for (const path of ['/portal/v1/support/events', ADMIN_SUPPORT_NOTIFICATION_EVENTS, '/portal/v1/support/welcome', '/portal/v1/support/notification-preferences', '/portal/v1/support/notification-claims']) {
     app.options(path, c => supportNotificationPreflight(c));
     app.use(path, async (c, next) => {
       if (isSupportNotificationRequest(c.req.path, c.req.method)) {
@@ -389,7 +390,10 @@ export function createApp(
         : await requireOrigin(c, async () => {});
       if (originResponse) return originResponse;
       const supplied = c.req.header('x-csrf-token') ?? '';
-      if (!supplied || !constantTimeEqual(supplied, loaded.csrfToken)) {
+      const publicAdminClaim = c.req.path === '/portal/v1/support/notification-claims' && c.req.method === 'POST'
+        && isPublicSiteOrigin(c.req.header('origin')) && loaded.user.role === 'admin' && loaded.user.status === 'active';
+      const expected = publicAdminClaim ? adminSoundClaimToken(loaded) : loaded.csrfToken;
+      if (!supplied || !constantTimeEqual(supplied, expected)) {
         return failure(c, 403, 'CSRF_INVALID', 'The security token is missing or invalid.');
       }
     }
@@ -875,8 +879,19 @@ function isPublicSiteOrigin(origin: string | undefined) {
   return Boolean(origin && config.publicSiteOrigins.includes(origin));
 }
 
+// The public site only needs to claim a sound, never the admin console's general CSRF token.
+function adminSoundClaimToken(session: PortalSession) {
+  return createHmac('sha256', session.csrfToken).update('support:notification-claims').digest('base64url');
+}
+
+function publicSupportNotifications(session: PortalSession) {
+  if (session.user.status !== 'active') return null;
+  if (session.user.role === 'admin') return { admin: true, csrfToken: adminSoundClaimToken(session) };
+  return session.user.role === 'user' ? { csrfToken: session.csrfToken } : null;
+}
+
 function isSupportNotificationRequest(path: string, method: string) {
-  return (path === '/portal/v1/support/events' && method === 'GET')
+  return ((path === '/portal/v1/support/events' || path === ADMIN_SUPPORT_NOTIFICATION_EVENTS) && method === 'GET')
     || (path === '/portal/v1/support/welcome' && method === 'POST')
     || (path === '/portal/v1/support/notification-preferences' && (method === 'GET' || method === 'PATCH'))
     || (path === '/portal/v1/support/notification-claims' && method === 'POST');

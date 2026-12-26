@@ -2,7 +2,7 @@ import type { Context, Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
 import {
-  supportCreateSchema, supportHeartbeatSchema, supportListSchema, supportPresenceSchema,
+  ADMIN_SUPPORT_NOTIFICATION_EVENTS, supportCreateSchema, supportHeartbeatSchema, supportListSchema, supportPresenceSchema,
   supportReactionSchema, supportReadSchema, supportReplySchema, supportStatusSchema, supportWelcomeListSchema, supportNotificationPreferencesSchema, supportNotificationClaimSchema, type SupportEvent,
 } from '@kineticrouter/portal-contract';
 import { SupportError, supportForbidden, supportInvalid, type SupportActor, type SupportStore } from './support-store.js';
@@ -58,6 +58,14 @@ async function messageInput(c: Context, uploadsAllowed: boolean) {
   }
   fields.message ??= '';
   return { fields, image };
+}
+
+/** Send only the fields needed by the public pill, never quoted messages or attachments. */
+function adminNotification(event: SupportEvent): SupportEvent | undefined {
+  if (event.type === 'notification-preferences') return { type: event.type, preferences: event.preferences };
+  if (event.type !== 'message' || event.message?.sender !== 'customer' || event.message.kind === 'welcome') return;
+  const { id, ticketId, sender, sequence, body, createdAt } = event.message;
+  return { type: 'message', message: { id, ticketId, sender, sequence, body: body.trim().slice(0, 100), createdAt } };
 }
 
 /** Installed behind the existing session, Origin, CSRF, and administrator middleware. */
@@ -166,7 +174,7 @@ export function installSupportRoutes(app: Hono<any>, options: SupportRoutesOptio
     app.get(`${prefix}/presence`, async c => {
       try { return success(c, await realtime.presence(admin)); } catch (error) { throw unavailable(error); }
     });
-    app.get(`${prefix}/events`, async c => {
+    const openEvents = async (c: Context, notificationsOnly = false) => {
       // Administrator status is verified by the HTTP middleware; the stream
       // keeps its independent periodic privilege check.
       if (!admin && !await options.validate(c, false)) throw supportForbidden();
@@ -190,8 +198,10 @@ export function installSupportRoutes(app: Hono<any>, options: SupportRoutesOptio
       try {
         unsubscribe = await realtime.subscribe({ actorId: person.id, admin, sessionId: options.sessionId(c), receive: event => {
           if (stopped) return;
+          const outgoing = notificationsOnly ? adminNotification(event) : event;
+          if (!outgoing) return;
           if (pending.length >= 100) { close(); return; }
-          pending.push(event); emit(event);
+          pending.push(outgoing); emit(outgoing);
         }, close });
       } catch (error) { release(); throw unavailable(error); }
       c.header('X-Accel-Buffering', 'no');
@@ -231,7 +241,9 @@ export function installSupportRoutes(app: Hono<any>, options: SupportRoutesOptio
       });
       response.headers.set('Cache-Control', 'private, no-store, no-transform');
       return response;
-    });
+    };
+    app.get(`${prefix}/events`, c => openEvents(c));
+    if (admin) app.get(ADMIN_SUPPORT_NOTIFICATION_EVENTS, c => openEvents(c, true));
   }
   app.post('/portal/v1/support/welcome', async c => {
     const person = options.actor(c);

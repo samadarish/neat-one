@@ -110,6 +110,12 @@ export class SupportSoundController {
       if (!eligible()) return;
       await this.audio.prepare(kind);
       if (!eligible()) return;
+      // Give the page in use first chance to play. A ready background tab still
+      // covers a browser that blocked playback on the foreground page.
+      if (document.hidden || !document.hasFocus()) {
+        await new Promise<void>(resolve => setTimeout(resolve, 120));
+        if (!eligible()) return;
+      }
       // The claim checks the server mute and deduplicates across tabs atomically.
       const { claimed } = await this.request<{ claimed: boolean }>('notification-claims', 'POST', { messageId });
       if (claimed && eligible()) void this.audio.start(kind);

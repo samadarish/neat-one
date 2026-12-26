@@ -49,6 +49,16 @@ test('support notification credentials are optional, validated, and cleared on l
   }
 });
 
+test('only a boolean admin flag selects the admin notification stream', async () => {
+  for (const admin of [true, false, 'true', undefined]) {
+    const cache = createPublicSessionCache('http://localhost:5174', { fetchImpl: async () => Response.json({ ok: true, data: {
+      authenticated: true, user: { id: '3', username: 'Admin' }, supportNotifications: { csrfToken: 'claim', admin, debug: true },
+    } }) });
+    await cache.refresh();
+    assert.deepEqual(cache.getSnapshot().session.supportNotifications, admin === true ? { csrfToken: 'claim', admin: true } : { csrfToken: 'claim' });
+  }
+});
+
 test('anonymous availability is explicit and transient failures preserve known session state', async () => {
   for (const flag of [true, false, undefined, 'true', 1, null]) {
     const cache = createPublicSessionCache('http://localhost:5174', { fetchImpl: async () => Response.json({ ok: true, data: { authenticated: false, playgroundEnabled: flag } }) });

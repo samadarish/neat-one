@@ -6,7 +6,7 @@ import { NoticeContext, type ShowNotice } from './site-notice-context';
 import { SupportNotifications } from './support-notifications';
 export { useSiteNotice } from './site-notice-context';
 
-// Keep one transient confirmation alongside any persistent support notices.
+// Keep one action confirmation alongside the per-chat support notices.
 export function SiteNoticeProvider({ children }: { children: ReactNode }) {
   const [notice, setNotice] = useState<{ content: ReactNode; tone: NotificationTone; sequence: number }>();
   const show = useCallback<ShowNotice>((content, tone = 'success') => {

@@ -13,7 +13,7 @@ vi.mock('../packages/portal-contract/src/support-audio', () => ({
   },
 }));
 const controllers: SupportSoundController[] = [];
-beforeEach(() => { audio.instances.length = 0; localStorage.clear(); });
+beforeEach(() => { audio.instances.length = 0; localStorage.clear(); vi.spyOn(document, 'hasFocus').mockReturnValue(true); });
 afterEach(() => { controllers.splice(0).forEach(controller => controller.close()); vi.restoreAllMocks(); });
 function fixture({ sound = true, initialized = true } = {}) {
   const preferences = { sound, initialized }, claims = new Set<string>();
@@ -88,6 +88,20 @@ describe('shared support sound delivery', () => {
     expect(audio.instances.reduce((sum, instance) => sum + instance.start.mock.calls.length, 0)).toBe(1);
     expect(f.fetchImpl.mock.calls.every(([, init]) => init?.credentials === 'include')).toBe(true);
     expect(f.fetchImpl.mock.calls.filter(([url]) => String(url).endsWith('notification-claims'))[0]?.[1]?.headers).toMatchObject({ 'X-CSRF-Token': 'csrf' });
+  });
+  it('gives the focused website priority and lets a background console cover blocked audio', async () => {
+    const f = fixture(), consoleTab = f.create(), website = f.create();
+    const focus = vi.mocked(document.hasFocus);
+    // The background tab receives the event first in both cases.
+    focus.mockReturnValueOnce(false);
+    await Promise.all([consoleTab.notify('message-1'), website.notify('message-1')]);
+    expect(audio.instances[0]!.start).not.toHaveBeenCalled();
+    expect(audio.instances[1]!.start).toHaveBeenCalledOnce();
+    focus.mockReturnValueOnce(false);
+    audio.instances[1]!.prepare.mockRejectedValueOnce(new SupportAudioBlockedError());
+    await Promise.all([consoleTab.notify('message-2'), website.notify('message-2')]);
+    expect(audio.instances[0]!.start).toHaveBeenCalledOnce();
+    expect(audio.instances[1]!.start).toHaveBeenCalledOnce();
   });
   it('starts every new message while the previous chime is still playing', async () => {
     const f = fixture(), controller = f.create(), { start } = audio.instances[0]!;

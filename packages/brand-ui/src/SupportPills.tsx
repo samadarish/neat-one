@@ -27,12 +27,12 @@ export function useSupportNotices() {
   return { notices, receive, dismiss, clear };
 }
 
-type SupportPillsProps = Pick<ReturnType<typeof useSupportNotices>, 'notices' | 'dismiss'> &
+type SupportPillsProps = Pick<ReturnType<typeof useSupportNotices>, 'notices' | 'dismiss'> & { enableSound?: () => void } &
   ({ href(ticketId: string): string; open?: never } | { open(ticketId: string): void; href?: never });
 
-export function SupportPills({ notices, dismiss, href, open }: SupportPillsProps) {
+export function SupportPills({ notices, dismiss, href, open, enableSound }: SupportPillsProps) {
   const { text, interpolate } = useTranslations();
-  return notices.map(({ ticketId, id, welcome, count, preview }) => {
+  return notices.map(({ ticketId, id, welcome, count, preview }, index) => {
     const close = () => dismiss(ticketId);
     const content = <>
       <strong>{welcome ? text('Welcome to kineticRouter!') : count > 1 ? interpolate(messages.newMessages, { 0: count }) : text('New support message')}</strong>
@@ -44,6 +44,8 @@ export function SupportPills({ notices, dismiss, href, open }: SupportPillsProps
       {href
         ? <a className="kr-pill-content" href={href(ticketId)} onClick={close}>{content}</a>
         : <button type="button" className="kr-pill-content" onClick={() => { open(ticketId); close(); }}>{content}</button>}
+      {enableSound && index === 0 && <button className="kr-pill-action" type="button" onClick={enableSound}
+        title={text('Activate message sounds on this page.')}>{text('Enable sound')}</button>}
     </NotificationPill>;
   });
 }
