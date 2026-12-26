@@ -4,11 +4,13 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelCard } from '../apps/site/components/model-card';
 import { ModelCatalog } from '../apps/site/components/model-catalog';
+import { SiteNoticeProvider } from '../apps/site/components/site-notices';
 import { useCatalog } from '../apps/site/components/live-catalog';
 import { listModels } from '../apps/site/data/live-models';
 import type { PublishedCatalog } from '@kineticrouter/portal-contract';
 
 vi.mock('../apps/site/components/site-link', () => ({ SiteLink: () => null }));
+vi.mock('../apps/site/components/support-notifications', () => ({ SupportNotifications: () => null }));
 vi.mock('../apps/site/components/provider-logo', () => ({ ProviderLogo: () => null, providerLabel: (id: string) => id }));
 vi.mock('../apps/site/components/live-catalog', () => ({
   CatalogNotice: () => null,
@@ -53,6 +55,7 @@ afterEach(async () => {
   vi.mocked(useCatalog).mockReset();
   vi.clearAllMocks();
   vi.restoreAllMocks();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -72,7 +75,8 @@ describe('catalog interactions', () => {
     expect(get('.mc-group strong').textContent).toBe('openai');
     expect(get('.mc-factor').textContent).toBe('1.5×');
     const rates = () => Array.from(host.querySelectorAll('.mc-rates dd'), node => node.textContent);
-    expect(rates()).toEqual(['1', '3', '—']);
+    expect(rates()).toEqual(['$1', '$3', '—']);
+    expect(host.querySelectorAll('.mc-rates dd small')).toHaveLength(2);
     const group = get('select[aria-label="Group"]') as HTMLSelectElement;
     await act(async () => {
       group.value = alternate.id;
@@ -80,17 +84,53 @@ describe('catalog interactions', () => {
     });
     expect(get('.mc-group strong').textContent).toBe('Priority');
     expect(get('.mc-factor').textContent).toBe('3×');
-    expect(rates()).toEqual(['2', '6', '—']);
+    expect(rates()).toEqual(['$2', '$6', '—']);
   });
 
-  it('keeps the group and both badges out of the model heading', async () => {
+  it('shows the exact API ID once as the heading and copies it without the display name or badges', async () => {
     const model = listModels(data).find(item => item.offers[0]?.model.vision)!;
-    await act(async () => root.render(<ModelCard model={{ ...model, newUntil: '2030-01-01T00:00:00Z' }} />));
+    await act(async () => root.render(<ModelCard model={{ ...model, name: 'Friendly name', newUntil: '2030-01-01T00:00:00Z' }} />));
     expect(get('.mc-identity .mc-group strong').textContent).toBe('openai');
     expect(get('.mc-identity .mc-new').textContent).toBe('New');
     expect(get('.mc-identity .mc-vision').textContent).toBe('Vision');
-    expect(get('h3').textContent).toBe(model.name);
+    expect(get('h3').textContent).toBe(model.id);
+    expect(get('article').textContent).not.toContain('Friendly name');
+    expect(get('article').textContent!.split(model.id)).toHaveLength(2);
     expect(get('article').getAttribute('aria-labelledby')).toBe(get('h3').id);
+    await click(get('.mc-copy'));
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(model.id);
+  });
+
+  it('copies once from anywhere on the card and replaces the previous notice until it expires', async () => {
+    vi.useFakeTimers();
+    await act(async () => root.render(<SiteNoticeProvider><ModelCatalog /></SiteNoticeProvider>));
+    const cards = host.querySelectorAll<HTMLElement>('.model-card');
+    const ids = Array.from(cards, card => card.querySelector('h3')!.textContent);
+    await click(cards[0]!.querySelector('h3')!);
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(ids[0]);
+    expect(get('.public-notice strong').textContent).toBe('Copied');
+    expect(get('.public-notice span').textContent).toBe(ids[0]);
+    await act(async () => { vi.advanceTimersByTime(1800); });
+    await click(cards[1]!.querySelector<HTMLElement>('.mc-rates dd')!);
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(writeText).toHaveBeenLastCalledWith(ids[1]);
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(host.querySelectorAll('.public-notice')).toHaveLength(1);
+    expect(get('.public-notice span').textContent).toBe(ids[1]);
+    await act(async () => { vi.advanceTimersByTime(1600); });
+    expect(get('.public-notice')).toBeNull();
+  });
+
+  it('reports a blocked copy and keeps the ID available for manual selection', async () => {
+    writeText.mockRejectedValueOnce(new Error('Blocked'));
+    await act(async () => root.render(<SiteNoticeProvider><ModelCatalog /></SiteNoticeProvider>));
+    await click(get('.model-card'));
+    expect(get('.mc-copy').dataset.copy).toBe('failed');
+    expect(get('.public-notice strong').textContent).toBe('Copy failed');
+    expect(get('.public-notice span').textContent).toBe(get('h3').textContent);
+    await click(get('.public-notice button'));
+    expect(get('.public-notice')).toBeNull();
+    expect(writeText).toHaveBeenCalledTimes(1);
   });
 
   it('keeps one sliding selection, the confirmed text-only badge and copy feedback', async () => {

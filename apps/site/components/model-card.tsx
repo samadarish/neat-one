@@ -1,32 +1,42 @@
 'use client';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useState, type MouseEvent } from 'react';
 import { useLocale } from '@kineticrouter/i18n/react';
 import { componentNames, priceComponents, rateUnit, type PriceComponent } from '@kineticrouter/portal-contract';
 import { startingRate, type ListedModel, type RateChoice } from '../data/live-models';
 import { CheckIcon, ClipboardIcon } from './icons';
 import { SwapIcon } from './motion';
 import { providerLabel, ProviderLogo } from './provider-logo';
+import { useSiteNotice } from './site-notices';
 
 export function providerName(id: string) {
   const label = providerLabel(id);
   return label === 'Unknown provider' && id !== 'unknown' ? id : label;
 }
 
-function CopyId({ id }: { id: string }) {
-  const [state, setState] = useState<'ready' | 'copied' | 'failed'>('ready');
+function useModelCopy(id: string) {
+  const notify = useSiteNotice();
+  const [feedback, setFeedback] = useState<{ copied: boolean }>();
   useEffect(() => {
-    if (state === 'ready') return;
-    const timeout = setTimeout(() => setState('ready'), 2200);
+    if (!feedback) return;
+    const timeout = setTimeout(() => setFeedback(undefined), 2200);
     return () => clearTimeout(timeout);
-  }, [state]);
+  }, [feedback]);
+
+  async function copy(event: MouseEvent<HTMLElement>) {
+    // A drag to select a rate or ID should leave the clipboard alone.
+    const selection = window.getSelection();
+    if (event.detail && selection && !selection.isCollapsed && event.currentTarget.contains(selection.anchorNode)
+      && !(event.target as Element).closest('button')) return;
+
+    let copied = false;
+    try { await navigator.clipboard.writeText(id); copied = true; }
+    catch { /* The notice keeps the ID available to copy manually. */ }
+    setFeedback({ copied });
+    notify(<><strong>{copied ? 'Copied' : 'Copy failed'}</strong><span translate="no">{id}</span></>);
+  }
+  const state = !feedback ? 'ready' : feedback.copied ? 'copied' : 'failed';
   const label = state === 'copied' ? 'Copied' : state === 'failed' ? 'Copy failed' : 'Copy ID';
-  return <button type="button" className="mc-copy site-press" aria-label={label} data-copy={state} onClick={async () => {
-    try { await navigator.clipboard.writeText(id); setState('copied'); }
-    catch { setState('failed'); }
-  }}>
-    <SwapIcon name={state}>{state === 'copied' ? <CheckIcon /> : <ClipboardIcon />}</SwapIcon>
-    <span className="mc-copy-hint" aria-live="polite">{label}</span>
-  </button>;
+  return { copy, state, label };
 }
 
 // Offset neighboring badges without restarting them when a card changes position.
@@ -62,7 +72,8 @@ function MainRates({ choice }: { choice: RateChoice }) {
   if (!rates || !columns.length) return <p className="mc-rates mc-missing">Price unavailable</p>;
   return <div className="mc-rates">
     <dl>{columns.map(key => <div key={key}>
-      <dt>{componentNames[key]}</dt><dd><RateAmount value={rates[key]} /></dd>
+      <dt>{componentNames[key]}</dt>
+      <dd>{rates[key] !== undefined && <small aria-hidden="true">$</small>}<RateAmount value={rates[key]} /></dd>
     </div>)}</dl>
     <div className="mc-units"><span>{rateUnit(choice.model.mode)}</span>{choice.tier?.label && <strong>{choice.tier.label}</strong>}</div>
   </div>;
@@ -70,11 +81,12 @@ function MainRates({ choice }: { choice: RateChoice }) {
 
 export function ModelCard({ model, choice = startingRate(model) }: { model: ListedModel; choice?: RateChoice }) {
   const nameId = useId();
+  const { copy, state, label } = useModelCopy(model.id);
   const { locale } = useLocale();
   const context = model.reference?.context;
   const multiplier = choice.model.appliedMultiplier;
   const provider = providerName(model.provider);
-  return <article className="model-card surface site-card" aria-labelledby={nameId}>
+  return <article className="model-card surface site-card" aria-labelledby={nameId} onClick={copy}>
     <header className="mc-identity">
       <span className="mc-logo" title={provider}>
         <ProviderLogo provider={model.provider} model={model.id} label={provider} className="h-4 w-4" />
@@ -86,10 +98,12 @@ export function ModelCard({ model, choice = startingRate(model) }: { model: List
       {model.newUntil && <NewBadge />}
       {choice.model.vision && <VisionBadge />}
     </header>
-    <h3 id={nameId} className="mc-title" translate="no">{model.name}</h3>
     <div className="mc-id">
-      <code translate="no">{model.id}</code>
-      <CopyId id={model.id} />
+      <h3 id={nameId} className="mc-title" translate="no"><code>{model.id}</code></h3>
+      <button type="button" className="mc-copy site-press" aria-label={label} aria-describedby={nameId} data-copy={state}>
+        <SwapIcon name={state}>{state === 'copied' ? <CheckIcon /> : <ClipboardIcon />}</SwapIcon>
+        <span className="mc-copy-hint" aria-hidden="true">{label}</span>
+      </button>
     </div>
     <div className="mc-specs">
       <span>Context <strong title={context ? fullSize.format(context) : undefined}>{context ? compact.format(context) : '—'}</strong></span>

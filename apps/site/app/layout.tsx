@@ -8,7 +8,7 @@ import { SiteLocaleProvider } from '@/components/site-locale';
 import './globals.css';
 import { SITE_ORIGIN } from '@/data/seo-policy.mjs';
 import { AnalyticsTracker } from '@/components/analytics-tracker';
-import { SupportNotifications } from '@/components/support-notifications';
+import { SiteNoticeProvider } from '@/components/site-notices';
 
 const baseMetadata: Metadata = {
   metadataBase: new URL(SITE_ORIGIN),
@@ -60,7 +60,9 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
     // local catalogs own language selection and translation on both sites.
     <html lang={locale} translate="no" className="dark notranslate" suppressHydrationWarning>
       <head><link rel="preload" href="/fonts/inter.woff2" as="font" type="font/woff2" crossOrigin="anonymous" /><script dangerouslySetInnerHTML={{ __html: `${THEME_BOOTSTRAP_SCRIPT}\n${LOCALE_BOOTSTRAP_SCRIPT}\n${SUPPORT_AUDIO_BOOTSTRAP_SCRIPT}` }} /></head>
-      <body><SiteLocaleProvider locale={locale} messages={messages}>{children}<AnalyticsTracker /><SupportNotifications /></SiteLocaleProvider></body>
+      <body><SiteLocaleProvider locale={locale} messages={messages}>
+        <SiteNoticeProvider>{children}<AnalyticsTracker /></SiteNoticeProvider>
+      </SiteLocaleProvider></body>
     </html>
   );
 }

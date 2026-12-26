@@ -2,7 +2,12 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SupportNotifications } from '../apps/site/components/support-notifications';
+import { SiteNoticeProvider, useSiteNotice } from '../apps/site/components/site-notices';
+
+function NoticeTrigger() {
+  const notify = useSiteNotice();
+  return <button onClick={() => notify('Copied')}>Copy ID</button>;
+}
 
 const state = vi.hoisted(() => ({
   session: { user: { id: 'customer-1' }, supportNotifications: { csrfToken: 'csrf' } } as { user: { id: string }; supportNotifications: { csrfToken: string } } | null,
@@ -27,17 +32,24 @@ describe('public-page notification UI', () => {
     vi.stubGlobal('fetch', fetchImpl);
     const host = document.createElement('div'); document.body.appendChild(host); const root = createRoot(host);
     try {
-      await act(async () => root.render(<SupportNotifications />));
+      const renderPage = () => act(async () => root.render(<SiteNoticeProvider><NoticeTrigger /></SiteNoticeProvider>));
+      await renderPage();
       const message = { id: 'reply-1', ticketId: 'ticket-1', sequence: 2, sender: 'admin', body: 'Hello from support', createdAt: new Date().toISOString() };
       await act(async () => { stream!.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: 'message', message })}\n\n`)); await new Promise(resolve => setTimeout(resolve, 0)); });
       expect(host.querySelector('.public-support-notice')?.textContent).toContain('Hello from support');
       expect(host.querySelector('a')?.href).toBe('https://console.example.test/support?ticket=ticket-1');
+      await act(async () => host.querySelector('button')!.click());
+      expect(host.querySelectorAll('.public-notices .public-notice')).toHaveLength(2);
+      expect(host.querySelector('.public-notice:last-child')?.textContent).toContain('Copied');
+      await act(async () => host.querySelector<HTMLButtonElement>('.public-notice:last-child button')!.click());
+      expect(host.querySelectorAll('.public-notice')).toHaveLength(1);
+      expect(host.querySelector('.public-support-notice')?.textContent).toContain('Hello from support');
       expect(state.sounds[0]!.notify).toHaveBeenCalledExactlyOnceWith('reply-1');
       expect(host.textContent).not.toContain('Enable sound');
       expect(host.textContent).not.toContain('Activate message sounds');
       expect(fetchImpl).toHaveBeenCalledWith('https://console.example.test/portal/v1/support/events', expect.objectContaining({ credentials: 'include' }));
       state.session = null;
-      await act(async () => root.render(<SupportNotifications />));
+      await renderPage();
       expect(host.querySelector('.public-support-notice')).toBeNull();
       expect(state.sounds[0]!.close).toHaveBeenCalled();
     } finally { await act(async () => root.unmount()); host.remove(); }

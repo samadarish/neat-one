@@ -45,9 +45,7 @@ export function SupportNotifications() {
   }, [reply]);
 
   const visible = (notice?: Notice) => csrfToken && notice && notice.ownerId === userId ? notice : undefined;
-  return <div className="public-support-notices" aria-live="polite" aria-relevant="additions">
-    {[welcome, reply].map((notice, index) => <SupportNotice key={index} notice={visible(notice)} ownerId={userId} welcome={index === 0} consoleOrigin={consoleOrigin} dismiss={() => (index === 0 ? setWelcome : setReply)(undefined)} />)}
-  </div>;
+  return [welcome, reply].map((notice, index) => <SupportNotice key={index} notice={visible(notice)} ownerId={userId} welcome={index === 0} consoleOrigin={consoleOrigin} dismiss={() => (index === 0 ? setWelcome : setReply)(undefined)} />);
 }
 
 /**
@@ -62,8 +60,8 @@ function SupportNotice({ notice, ownerId, welcome, consoleOrigin, dismiss }: { n
   const { present, closing } = usePresence(!!notice, element);
   const current = notice ?? shown;
   if (!present || !current || current.ownerId !== ownerId) return null;
-  return <div key={current.message.id} ref={element} className="public-support-notice" data-closing={closing || undefined} inert={closing || undefined}>
-    <a href={consolePageUrl(consoleOrigin, `/support?ticket=${encodeURIComponent(current.message.ticketId)}`)} onClick={dismiss}>
+  return <div key={current.message.id} ref={element} className="public-notice public-support-notice" data-closing={closing || undefined} inert={closing || undefined}>
+    <a className="public-notice-content" href={consolePageUrl(consoleOrigin, `/support?ticket=${encodeURIComponent(current.message.ticketId)}`)} onClick={dismiss}>
       <strong>{welcome ? 'Welcome to kineticRouter!' : 'New support message'}</strong>
       <span>{welcome ? 'Questions about the API? We’re here to help.' : current.message.body.trim().slice(0, 100) || 'Image'}</span>
       <span className="public-support-action">Open chat</span>
