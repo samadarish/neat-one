@@ -29,8 +29,8 @@ function fixture() {
   return { fetcher, client, signal, send };
 }
 
-describe('Playground low reasoning policy', () => {
-  it('always sends low privately, preserving the exact model, context and identity instruction', async () => {
+describe('Playground reasoning effort', () => {
+  it('defaults to low privately, preserving the exact model, context and identity instruction', async () => {
     const fx = fixture(); fx.fetcher.mockResolvedValueOnce(completion());
     expect(await collect(await fx.send())).toEqual([
       { type: 'text_delta', text: 'Hello' },
@@ -46,6 +46,28 @@ describe('Playground low reasoning policy', () => {
       model: input.model, messages: [{ role: 'system', content: systemPrompt }, ...input.messages],
       stream: true, stream_options: { include_usage: true }, max_completion_tokens: 8192, reasoning_effort: 'low',
     });
+  });
+
+  it.each(['medium', 'high'] as const)('retries only the explicitly rejected %s level, once without the field', async reasoningEffort => {
+    const fx = fixture();
+    fx.fetcher.mockResolvedValueOnce(Response.json({ error: {
+      message: "Unsupported value: 'reasoning_effort' does not support '" + reasoningEffort + "' with this model.",
+    } }, { status: 422 })).mockResolvedValueOnce(completion());
+    const events = await collect(await fx.client.chat('sk-fixture', { ...input, reasoningEffort }, fx.signal));
+    expect(JSON.stringify(events)).not.toContain('PRIVATE_THOUGHT');
+    expect(fx.fetcher).toHaveBeenCalledTimes(2);
+    const { reasoning_effort, ...body } = JSON.parse(String(fx.fetcher.mock.calls[0]![1]!.body));
+    expect(reasoning_effort).toBe(reasoningEffort);
+    expect(JSON.parse(String(fx.fetcher.mock.calls[1]![1]!.body))).toEqual(body);
+  });
+
+  it('does not repeat a request when a different level is mentioned', async () => {
+    const fx = fixture();
+    fx.fetcher.mockResolvedValueOnce(Response.json({ error: {
+      param: 'reasoning_effort', code: 'unsupported_value', message: 'reasoning_effort does not support low',
+    } }, { status: 400 }));
+    await expect(fx.client.chat('sk-fixture', { ...input, reasoningEffort: 'high' }, fx.signal)).rejects.toMatchObject({ upstreamStatus: 400 });
+    expect(fx.fetcher).toHaveBeenCalledTimes(1);
   });
 
   it.each([

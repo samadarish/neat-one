@@ -1,4 +1,7 @@
-import { playgroundKeyIdSchema, playgroundModelSchema, type PlaygroundUsage } from '@kineticrouter/portal-contract';
+import {
+  DEFAULT_PLAYGROUND_REASONING, PLAYGROUND_INPUT_CHARACTERS, playgroundKeyIdSchema, playgroundModelSchema,
+  playgroundReasoningSchema, type PlaygroundReasoning, type PlaygroundUsage,
+} from '@kineticrouter/portal-contract';
 import type { ConversationMessage } from './playground-state';
 import { clearPlaygroundStorage, PLAYGROUND_STORAGE_KEY, type PlaygroundStorage } from './playground-browser-storage';
 export { browserPlaygroundStorage, clearPlaygroundStorage, PLAYGROUND_STORAGE_KEY, type PlaygroundStorage } from './playground-browser-storage';
@@ -7,13 +10,18 @@ export type PlaygroundActivity = 'Ready' | 'Sending' | 'Receiving' | 'Complete' 
 export type PlaygroundTiming = { firstText?: number; elapsed?: number; model?: string };
 export type SavedPlayground = {
   selectedKey: string | null; selectedModel: string | null; messages: ConversationMessage[];
+  reasoningEffort: PlaygroundReasoning;
   draft: string; activity: PlaygroundActivity; timing: PlaygroundTiming;
 };
 // A storage limit only: an oversized conversation stays intact in memory.
 const MAX_SNAPSHOT_LENGTH = 2 * 1024 * 1024;
 export const persistenceNotice = 'This chat is kept while the console stays open, but could not be saved for a refresh.';
 
-export const emptyPlayground = (): SavedPlayground => ({ selectedKey: null, selectedModel: null, messages: [], draft: '', activity: 'Ready', timing: {} });
+export const emptyPlayground = (): SavedPlayground => ({ selectedKey: null, selectedModel: null, reasoningEffort: DEFAULT_PLAYGROUND_REASONING, messages: [], draft: '', activity: 'Ready', timing: {} });
+
+export function restoredReasoning(value: unknown): PlaygroundReasoning {
+  return playgroundReasoningSchema.safeParse(value).data ?? DEFAULT_PLAYGROUND_REASONING;
+}
 
 export function readPlayground(storage: PlaygroundStorage | undefined, userId: string): { saved: SavedPlayground; notice: string; discard: boolean } {
   const empty = { saved: emptyPlayground(), notice: '', discard: false };
@@ -29,12 +37,12 @@ export function readPlayground(storage: PlaygroundStorage | undefined, userId: s
     const chat = value.chat;
     if (chat.selectedKey !== null && !playgroundKeyIdSchema.safeParse(chat.selectedKey).success) throw new Error('Invalid key');
     if (chat.selectedModel !== null && !playgroundModelSchema.safeParse(chat.selectedModel).success) throw new Error('Invalid model');
-    if (typeof chat.draft !== 'string' || chat.draft.length > 32_000 || !Array.isArray(chat.messages) || chat.messages.length > 40) throw new Error('Invalid messages');
+    if (typeof chat.draft !== 'string' || chat.draft.length > PLAYGROUND_INPUT_CHARACTERS || !Array.isArray(chat.messages) || chat.messages.length > 40) throw new Error('Invalid messages');
     const ids = new Set<number>();
     const messages = chat.messages.map((item: unknown): ConversationMessage => {
       if (!record(item) || !Number.isSafeInteger(item.id) || Number(item.id) < 1 || Number(item.id) > Number.MAX_SAFE_INTEGER - 2 || ids.has(Number(item.id)) || typeof item.role !== 'string' || !['user', 'assistant'].includes(item.role) || typeof item.content !== 'string') throw new Error('Invalid message');
       ids.add(Number(item.id));
-      if (item.role === 'user' && item.content.length > 32_000) throw new Error('Invalid prompt');
+      if (item.role === 'user' && item.content.length > PLAYGROUND_INPUT_CHARACTERS) throw new Error('Invalid prompt');
       if (item.model !== undefined && !playgroundModelSchema.safeParse(item.model).success) throw new Error('Invalid model');
       if (item.state !== undefined && (typeof item.state !== 'string' || !['complete', 'stopped', 'failed'].includes(item.state))) throw new Error('Invalid state');
       if (item.limited !== undefined && typeof item.limited !== 'boolean') throw new Error('Invalid output flag');
@@ -60,7 +68,7 @@ export function readPlayground(storage: PlaygroundStorage | undefined, userId: s
       }
     }
     if (chat.timing.model !== undefined) timing.model = playgroundModelSchema.parse(chat.timing.model);
-    return { saved: { selectedKey: chat.selectedKey as string | null, selectedModel: chat.selectedModel as string | null, messages, draft: chat.draft,
+    return { saved: { selectedKey: chat.selectedKey as string | null, selectedModel: chat.selectedModel as string | null, reasoningEffort: restoredReasoning(chat.reasoningEffort), messages, draft: chat.draft,
       activity: chat.activity === 'Sending' || chat.activity === 'Receiving' ? 'Stopped' : chat.activity as PlaygroundActivity, timing }, notice: '', discard: false };
   } catch { return { ...empty, notice: 'The saved chat could not be restored. This conversation starts fresh.', discard: true }; }
 }
@@ -71,6 +79,7 @@ export function writePlayground(storage: PlaygroundStorage | undefined, userId: 
     // Select fields explicitly. Credentials and query responses are never persisted.
     const raw = JSON.stringify({ version: 1, userId, chat: {
       selectedKey: chat.selectedKey, selectedModel: chat.selectedModel, draft: chat.draft, activity: chat.activity,
+      reasoningEffort: chat.reasoningEffort === DEFAULT_PLAYGROUND_REASONING ? undefined : restoredReasoning(chat.reasoningEffort),
       timing: { firstText: chat.timing.firstText, elapsed: chat.timing.elapsed, model: chat.timing.model },
       messages: chat.messages.map(message => ({ id: message.id, role: message.role, content: message.content, model: message.model,
         state: message.state, limited: message.limited, durationMs: message.durationMs,

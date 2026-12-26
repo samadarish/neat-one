@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { DEFAULT_PLAYGROUND_REASONING, PLAYGROUND_OUTPUT_TOKENS } from '@kineticrouter/portal-contract';
 import type { AdminConversation, Conversation, ConversationDetail, ConversationImportInput, ConversationPage, ConversationTurn, PlaygroundChatInput, PlaygroundTurnInput, PlaygroundUsage } from '@kineticrouter/portal-contract';
 
 export class ConversationError extends Error {
@@ -54,7 +55,12 @@ export function newChat(owner: Owner, id: string, imported = false): ChatRecord 
   return { id, ownerId: owner.id, ownerLabel: owner.label, title: 'New chat', revision: 0, createdAt: now, updatedAt: now, turnCount: 0, selectedKey: null, selectedModel: null, active: false, deletedAt: null, imported };
 }
 export function titleFrom(text: string) { return text.replace(/\s+/g, ' ').trim().slice(0, 80) || 'New chat'; }
-export function turnHash(input: PlaygroundTurnInput) { return createHash('sha256').update(JSON.stringify([input.apiKeyId, input.model, input.message])).digest('hex'); }
+export function turnHash(input: PlaygroundTurnInput) {
+  // Keep the existing fingerprint for clients and saved turns that used the default.
+  const fields = [input.apiKeyId, input.model, input.message];
+  if (input.reasoningEffort && input.reasoningEffort !== DEFAULT_PLAYGROUND_REASONING) fields.push(input.reasoningEffort);
+  return createHash('sha256').update(JSON.stringify(fields)).digest('hex');
+}
 export function newTurn(chat: ChatRecord, input: PlaygroundTurnInput): TurnRecord {
   return { id: randomUUID(), chatId: chat.id, clientTurnId: input.clientTurnId, payloadHash: turnHash(input), lease: randomUUID(), leaseUntil: Date.now() + 150_000, sequence: chat.turnCount + 1,
     userText: input.message, assistantText: '', model: input.model, apiKeyId: input.apiKeyId, state: 'receiving', createdAt: new Date().toISOString(), finishedAt: null, usage: null, firstTextMs: null, durationMs: null, limited: false };
@@ -72,14 +78,18 @@ export function importedTurns(chat: ChatRecord, input: ConversationImportInput):
 export function recentContext(history: ConversationTurn[], input: PlaygroundTurnInput, systemPrompt?: string): { input: PlaygroundChatInput; includedTurns: number } {
   let messages: PlaygroundChatInput['messages'] = [{ role: 'user', content: input.message }];
   let includedTurns = 0;
-  const fits = (items: PlaygroundChatInput['messages']) => items.length + (systemPrompt ? 1 : 0) <= 40 && Buffer.byteLength(JSON.stringify({ model: input.model, messages: [...(systemPrompt ? [{ role: 'system', content: systemPrompt }] : []), ...items], stream: true, stream_options: { include_usage: true }, max_completion_tokens: 8192 })) <= 128 * 1024;
+  const reasoningEffort = input.reasoningEffort ?? DEFAULT_PLAYGROUND_REASONING;
+  const fits = (items: PlaygroundChatInput['messages']) => items.length + (systemPrompt ? 1 : 0) <= 40 && Buffer.byteLength(JSON.stringify({
+    model: input.model, messages: [...(systemPrompt ? [{ role: 'system', content: systemPrompt }] : []), ...items],
+    stream: true, stream_options: { include_usage: true }, max_completion_tokens: PLAYGROUND_OUTPUT_TOKENS, reasoning_effort: reasoningEffort,
+  })) <= 128 * 1024;
   if (!fits(messages)) throw new ConversationError(400, 'MESSAGE_TOO_LARGE', 'Shorten your message before sending.');
   for (const turn of [...history].reverse()) {
     const pair: PlaygroundChatInput['messages'] = [{ role: 'user', content: turn.userText }, ...(turn.assistantText ? [{ role: 'assistant' as const, content: turn.assistantText }] : [])];
     if (!fits([...pair, ...messages])) break;
     messages = [...pair, ...messages]; includedTurns++;
   }
-  return { input: { apiKeyId: input.apiKeyId, model: input.model, messages }, includedTurns };
+  return { input: { apiKeyId: input.apiKeyId, model: input.model, messages, reasoningEffort }, includedTurns };
 }
 
 /** Injected test fixture only. Real development and production use PostgreSQL. */

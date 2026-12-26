@@ -1873,5 +1873,14 @@
   "Release date": "リリース日",
   "Release date for {0}": "{0} のリリース日",
   "Switch to Recommended to move models.": "モデルを移動するには「おすすめ」に切り替えてください。",
-  "{0} models": "{0} モデル"
+  "{0} models": "{0} モデル",
+  "Playground limits": "Playground の制限",
+  "Some model features are limited here. For the best compatibility, use a harness designed for your model.": "ここではモデルの一部の機能が制限されます。互換性を最大限に高めるには、お使いのモデル向けに設計された実行環境をご利用ください。",
+  "Input per message": "メッセージごとの入力",
+  "Output per reply": "回答ごとの出力",
+  "{0} characters": "{0}文字",
+  "Reasoning": "推論の強度",
+  "Low": "低",
+  "Medium": "中",
+  "High": "高"
 }

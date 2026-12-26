@@ -1,4 +1,7 @@
-import { createStreamIdleTimeout, type ModelPrice, type PlaygroundChatInput, type PlaygroundEvent, type PlaygroundModel } from '@kineticrouter/portal-contract';
+import {
+  createStreamIdleTimeout, DEFAULT_PLAYGROUND_REASONING, PLAYGROUND_OUTPUT_TOKENS, playgroundReasoningSchema,
+  type ModelPrice, type PlaygroundChatInput, type PlaygroundEvent, type PlaygroundModel, type PlaygroundReasoning,
+} from '@kineticrouter/portal-contract';
 import { Sub2ApiError, asRecord, arrayValue } from './index.js';
 
 export type OwnedPlaygroundKey = { id: string; key: string; groupId: string };
@@ -57,19 +60,23 @@ export class PlaygroundGatewayError extends Error {
 
 const gatewayError = (status: number, failure: GatewayFailure = 'response') => new PlaygroundGatewayError(status, failure);
 
-function explicitlyRejectsLowReasoning(value: unknown): boolean {
+function explicitlyRejectsReasoning(value: unknown, effort: PlaygroundReasoning): boolean {
   const root = asRecord(value);
   const error = root.error === undefined ? root : asRecord(root.error);
   if (error.param != null && error.param !== 'reasoning_effort') return false;
-  if (error.param === 'reasoning_effort' && ['unsupported_parameter', 'unknown_parameter', 'unrecognized_parameter', 'unsupported_value'].includes(String(error.code))) return true;
+  const namedParameter = error.param === 'reasoning_effort';
+  if (namedParameter && typeof error.code === 'string' && ['unsupported_parameter', 'unknown_parameter', 'unrecognized_parameter'].includes(error.code)) return true;
   const message = typeof error.message === 'string' ? error.message.toLowerCase().replace(/["'`]/g, '').replace(/\s+/g, ' ') : '';
-  return /\b(?:unsupported|unknown|unrecognized) (?:request )?(?:parameter|argument|field)(?: supplied)?[: ]+reasoning_effort\b/.test(message)
+  if (/\b(?:unsupported|unknown|unrecognized) (?:request )?(?:parameter|argument|field)(?: supplied)?[: ]+reasoning_effort\b/.test(message)
     || /\breasoning_effort (?:parameter )?(?:is )?(?:not supported|unsupported|not recognized)\b/.test(message)
-    || /\bdoes not support (?:the )?(?:parameter )?reasoning_effort\b/.test(message)
-    || /\breasoning_effort does not support (?:the value )?low\b/.test(message)
-    || /\bunsupported value[: ]+low for (?:the )?(?:parameter )?reasoning_effort\b/.test(message)
-    || /\breasoning_effort[: ]+low (?:is )?(?:not supported|unsupported)\b/.test(message)
-    || (error.param === 'reasoning_effort' && /\b(?:unsupported value[: ]+low|low (?:is )?(?:not supported|unsupported))\b/.test(message));
+    || /\bdoes not support (?:the )?(?:parameter )?reasoning_effort\b/.test(message)) return true;
+  // Only a rejection of the requested level warrants a second attempt.
+  const rejected = message.match(/\breasoning_effort does not support (?:the value )?(\w+)\b/)?.[1]
+    ?? message.match(/\bunsupported value[: ]+(\w+) for (?:the )?(?:parameter )?reasoning_effort\b/)?.[1]
+    ?? message.match(/\breasoning_effort[: ]+(\w+) (?:is )?(?:not supported|unsupported)\b/)?.[1]
+    ?? (namedParameter ? message.match(/\bunsupported value[: ]+(low|medium|high)\b/)?.[1]
+      ?? message.match(/\b(low|medium|high) (?:is )?(?:not supported|unsupported)\b/)?.[1] : undefined);
+  return rejected !== undefined ? rejected === effort : namedParameter && error.code === 'unsupported_value';
 }
 
 /** Inspect a small provider response without buffering arbitrary upstream bodies. */
@@ -220,17 +227,18 @@ export class PlaygroundClient implements PlaygroundGateway {
       ...(options?.systemPrompt ? [{ role: 'system', content: options.systemPrompt }] : []),
       ...input.messages.map(message => ({ role: message.role, content: message.content })),
     ];
-    const body = { model: input.model, messages, stream: true, stream_options: { include_usage: true }, max_completion_tokens: 8192 };
+    const effort = input.reasoningEffort === undefined ? DEFAULT_PLAYGROUND_REASONING : playgroundReasoningSchema.parse(input.reasoningEffort);
+    const body = { model: input.model, messages, stream: true, stream_options: { include_usage: true }, max_completion_tokens: PLAYGROUND_OUTPUT_TOKENS };
     const idle = createStreamIdleTimeout(signal, 120_000, gatewayError(504, 'timeout'));
     try {
       let response = await this.fetchResponse('chat/completions', key, {
-        method: 'POST', body: JSON.stringify({ ...body, reasoning_effort: 'low' }),
+        method: 'POST', body: JSON.stringify({ ...body, reasoning_effort: effort }),
       }, idle.signal);
       idle.signal.throwIfAborted();
       idle.touch();
       if (!response.ok) {
         const validationRejection = response.status === 400 || response.status === 422;
-        const useDefault = validationRejection && explicitlyRejectsLowReasoning(await boundedJson(response, idle.signal, idle.touch));
+        const useDefault = validationRejection && explicitlyRejectsReasoning(await boundedJson(response, idle.signal, idle.touch), effort);
         if (!useDefault) {
           if (!validationRejection) await response.body?.cancel().catch(() => {});
           throw gatewayError(response.status, 'http');

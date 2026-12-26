@@ -1873,5 +1873,14 @@
   "Release date": "출시일",
   "Release date for {0}": "{0} 출시일",
   "Switch to Recommended to move models.": "모델을 이동하려면 추천순으로 전환하세요.",
-  "{0} models": "모델 {0}개"
+  "{0} models": "모델 {0}개",
+  "Playground limits": "Playground 제한 사항",
+  "Some model features are limited here. For the best compatibility, use a harness designed for your model.": "여기서는 일부 모델 기능이 제한됩니다. 최상의 호환성을 위해 모델에 맞게 설계된 실행 환경을 사용하세요.",
+  "Input per message": "메시지당 입력",
+  "Output per reply": "답변당 출력",
+  "{0} characters": "{0}자",
+  "Reasoning": "추론 강도",
+  "Low": "낮음",
+  "Medium": "중간",
+  "High": "높음"
 }

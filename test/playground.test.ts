@@ -369,6 +369,36 @@ describe('authenticated playground BFF', () => {
     expect(JSON.parse(String(init.body))).toEqual({ model: 'gpt-test', messages: initialMessages, stream: true, stream_options: { include_usage: true }, max_completion_tokens: 8192, reasoning_effort: 'low' });
   });
 
+  it.each(['low', 'medium', 'high'])('forwards only the selected %s effort while keeping the server limits and transcript private', async reasoningEffort => {
+    const fx = await fixture();
+    const response = await fx.app.request('/portal/v1/playground/chat', {
+      method: 'POST', headers: fx.headers, body: JSON.stringify({ ...input, reasoningEffort }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.text()).not.toMatch(/PRIVATE_|reasoning|sk-customer/);
+    const sends = fx.gatewayFetch.mock.calls.filter(([url]) => String(url).endsWith('/chat/completions'));
+    expect(sends).toHaveLength(1);
+    expect(JSON.parse(String(sends[0]![1]!.body))).toEqual({
+      model: input.model, messages: initialMessages, stream: true, stream_options: { include_usage: true },
+      max_completion_tokens: 8192, reasoning_effort: reasoningEffort,
+    });
+    const detail = await fx.app.request('/portal/v1/playground/conversations/' + input.conversationId, { headers: fx.headers });
+    expect(detail.status).toBe(200);
+    expect(await detail.text()).not.toMatch(/PRIVATE_|reasoning|sk-customer/);
+  });
+
+  it('rejects malformed effort and attempts to override gateway fields before inference', async () => {
+    const { app, headers, gatewayFetch } = await fixture();
+    for (const override of [
+      ...['xhigh', 'High', ' high ', '', 1, null, ['high'], { effort: 'medium' }].map(reasoningEffort => ({ reasoningEffort })),
+      { reasoningEffort: 'high', reasoning_effort: 'low' }, { reasoningEffort: 'medium', max_completion_tokens: 9000 },
+    ]) {
+      const response = await app.request('/portal/v1/playground/chat', { method: 'POST', headers, body: JSON.stringify({ ...input, ...override }) });
+      expect(response.status).toBe(400);
+    }
+    expect(gatewayFetch).not.toHaveBeenCalled();
+  });
+
   it('keeps a low-reasoning compatibility fallback in one conversation turn with one final usage record', async () => {
     let attempts = 0;
     const fx = await fixture({ identities: [{ modelId: 'gpt-test', name: 'Fixture' }], chatResponse: () => ++attempts === 1

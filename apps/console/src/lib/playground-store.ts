@@ -1,4 +1,4 @@
-import type { PlaygroundChatInput, PlaygroundEvent } from '@kineticrouter/portal-contract';
+import { DEFAULT_PLAYGROUND_REASONING, type PlaygroundChatInput, type PlaygroundEvent, type PlaygroundReasoning } from '@kineticrouter/portal-contract';
 import { PortalApiError } from './api';
 import { createPlaygroundBuffer } from './playground-buffer';
 import { appendPlaygroundTurn, playgroundHistory, playgroundTurnMessageIds } from './playground-state';
@@ -79,7 +79,8 @@ export function createPlaygroundStore(options: Options) {
     const modelId = snapshot.selectedModel;
     const history = options.remote ? [{ role: 'user' as const, content: snapshot.draft }] : playgroundHistory(snapshot.messages, snapshot.draft);
     if (history.length > 40) { update({ error: 'Start a new chat to continue. Each conversation supports 40 messages.' }); return; }
-    const input = { apiKeyId: keyId, model: modelId, messages: history };
+    const input: PlaygroundChatInput = { apiKeyId: keyId, model: modelId, messages: history };
+    if (snapshot.reasoningEffort !== DEFAULT_PLAYGROUND_REASONING) input.reasoningEffort = snapshot.reasoningEffort;
     if (new TextEncoder().encode(JSON.stringify(input)).byteLength > 128 * 1024) { update({ error: 'This conversation is too large to send. Start a new chat or shorten the message.' }); return; }
     const request = new AbortController();
     const current = ++generation;
@@ -150,6 +151,7 @@ export function createPlaygroundStore(options: Options) {
     setDraft: (draft: string) => update({ draft }),
     selectKey: (selectedKey: string) => { if (!controller) update({ selectedKey, selectedModel: null }); },
     selectModel: (selectedModel: string) => { if (!controller) update({ selectedModel }); },
+    selectReasoning: (reasoningEffort: PlaygroundReasoning) => { if (!controller) update({ reasoningEffort }); },
     send, stop, newChat, clear,
     flush: () => { buffer?.flush(); flush(); },
     // Safe for StrictMode's cleanup/setup cycle; persisted state is not deleted.

@@ -1873,5 +1873,14 @@
   "Release date": "发布日期",
   "Release date for {0}": "{0} 的发布日期",
   "Switch to Recommended to move models.": "切换到“推荐”即可移动模型。",
-  "{0} models": "{0} 个模型"
+  "{0} models": "{0} 个模型",
+  "Playground limits": "Playground 使用限制",
+  "Some model features are limited here. For the best compatibility, use a harness designed for your model.": "此处的部分模型功能受限。为获得最佳兼容性，请使用专为该模型设计的运行框架。",
+  "Input per message": "每条消息的输入上限",
+  "Output per reply": "每次回复的输出上限",
+  "{0} characters": "{0} 个字符",
+  "Reasoning": "推理强度",
+  "Low": "低",
+  "Medium": "中",
+  "High": "高"
 }

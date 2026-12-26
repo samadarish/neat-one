@@ -1,14 +1,21 @@
 import { z } from 'zod';
 
+export const PLAYGROUND_INPUT_CHARACTERS = 32_000;
+export const PLAYGROUND_OUTPUT_TOKENS = 8_192;
+export const playgroundReasoningSchema = z.enum(['low', 'medium', 'high']);
+export type PlaygroundReasoning = z.infer<typeof playgroundReasoningSchema>;
+export const DEFAULT_PLAYGROUND_REASONING: PlaygroundReasoning = 'low';
+
 export const playgroundKeyIdSchema = z.string().regex(/^[1-9]\d{0,18}$/);
 export const playgroundModelSchema = z.string().trim().min(1).max(200).refine(value => !/[\x00-\x1f\x7f]/.test(value));
 export const playgroundMessageSchema = z.object({
   role: z.enum(['user', 'assistant']),
-  content: z.string().min(1).max(32_000),
+  content: z.string().min(1).max(PLAYGROUND_INPUT_CHARACTERS),
 }).strict();
 export const playgroundChatSchema = z.object({
   apiKeyId: playgroundKeyIdSchema,
   model: playgroundModelSchema,
+  reasoningEffort: playgroundReasoningSchema.optional(),
   messages: z.array(playgroundMessageSchema).min(1).max(40),
 }).strict().refine(value => value.messages.at(-1)?.role === 'user', { message: 'End with a user message.' });
 

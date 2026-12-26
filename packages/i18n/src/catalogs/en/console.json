@@ -1866,5 +1866,14 @@
   "Release date": "Release date",
   "Release date for {0}": "Release date for {0}",
   "Switch to Recommended to move models.": "Switch to Recommended to move models.",
-  "{0} models": "{0} models"
+  "{0} models": "{0} models",
+  "Playground limits": "Playground limits",
+  "Some model features are limited here. For the best compatibility, use a harness designed for your model.": "Some model features are limited here. For the best compatibility, use a harness designed for your model.",
+  "Input per message": "Input per message",
+  "Output per reply": "Output per reply",
+  "{0} characters": "{0} characters",
+  "Reasoning": "Reasoning",
+  "Low": "Low",
+  "Medium": "Medium",
+  "High": "High"
 }

@@ -39,6 +39,38 @@ async function fixture() {
 }
 
 describe('account-backed conversation controller', () => {
+  it('keeps effort local to each chat, freezes it during a send and starts new chats on low', async () => {
+    const fx = await fixture();
+    fx.prepare('hello');
+    const initial = fx.store.getSnapshot().chatId;
+    fx.store.selectReasoning('high');
+    const sending = fx.store.send(true);
+    fx.store.selectReasoning('medium');
+    await vi.waitFor(() => expect(fx.streams).toHaveLength(1));
+    expect(fx.streams[0]!.input.reasoningEffort).toBe('high');
+    expect(fx.store.getSnapshot().reasoningEffort).toBe('high');
+    await fx.streams[0]!.finish(); await sending;
+    await vi.waitFor(() => expect(fx.store.getSnapshot().historyReady).toBe(true));
+    fx.store.newChat();
+    expect(fx.store.getSnapshot().reasoningEffort).toBe('low');
+    fx.store.selectReasoning('medium');
+    fx.store.flush();
+    const restored = fx.controller();
+    expect(restored.getSnapshot().reasoningEffort).toBe('medium');
+    await restored.open(initial);
+    expect(restored.getSnapshot().reasoningEffort).toBe('high');
+  });
+
+  it('ignores invalid browser effort data without discarding the draft', async () => {
+    const fx = await fixture();
+    fx.prepare('unsent');
+    fx.store.flush();
+    const raw = JSON.parse(fx.storage.getItem(CHAT_DRAFTS_KEY)!);
+    raw.drafts[0].reasoningEffort = ['high'];
+    fx.storage.setItem(CHAT_DRAFTS_KEY, JSON.stringify(raw));
+    expect(fx.controller().getSnapshot()).toMatchObject({ draft: 'unsent', reasoningEffort: 'low' });
+  });
+
   it('keeps the first prompt singular through settlement, repeat prompts, refresh and reopening', async () => {
     const fx = await fixture(); fx.prepare('hi');
     const sending = fx.store.send(true);

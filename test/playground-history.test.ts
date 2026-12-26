@@ -51,6 +51,7 @@ for (const kind of ['memory', ...(database ? ['postgres'] : [])]) describe(`${ki
     await expect(store.begin(owner.id, input(id, 1))).rejects.toMatchObject({ code: 'CHAT_CHANGED' });
     await store.write(success.value.turn, update);
     await expect(store.begin(owner.id, request)).rejects.toMatchObject({ code: 'TURN_ALREADY_SUBMITTED' });
+    await expect(store.begin(owner.id, { ...request, revision: 1, reasoningEffort: 'high' })).rejects.toMatchObject({ code: 'TURN_ALREADY_SUBMITTED' });
     await expect(store.begin(owner.id, input(id))).rejects.toMatchObject({ code: 'CHAT_CHANGED' });
     expect((await store.begin(owner.id, input(id, 1))).history).toHaveLength(1);
   });

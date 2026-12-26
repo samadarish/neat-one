@@ -1873,5 +1873,14 @@
   "Release date": "Date de sortie",
   "Release date for {0}": "Date de sortie de {0}",
   "Switch to Recommended to move models.": "Passez à la vue « Recommandés » pour déplacer les modèles.",
-  "{0} models": "{0} modèles"
+  "{0} models": "{0} modèles",
+  "Playground limits": "Limites du Playground",
+  "Some model features are limited here. For the best compatibility, use a harness designed for your model.": "Certaines fonctions du modèle sont limitées ici. Pour une compatibilité optimale, utilisez un environnement d’exécution conçu pour votre modèle.",
+  "Input per message": "Entrée par message",
+  "Output per reply": "Sortie par réponse",
+  "{0} characters": "{0} caractères",
+  "Reasoning": "Raisonnement",
+  "Low": "Faible",
+  "Medium": "Moyen",
+  "High": "Élevé"
 }

@@ -1866,5 +1866,14 @@
   "Release date": "Ngày phát hành",
   "Release date for {0}": "Ngày phát hành của {0}",
   "Switch to Recommended to move models.": "Chuyển sang Đề xuất để di chuyển mô hình.",
-  "{0} models": "{0} mô hình"
+  "{0} models": "{0} mô hình",
+  "Playground limits": "Giới hạn của Playground",
+  "Some model features are limited here. For the best compatibility, use a harness designed for your model.": "Một số tính năng của mô hình bị hạn chế tại đây. Để có độ tương thích tốt nhất, hãy dùng môi trường thực thi được thiết kế cho mô hình của bạn.",
+  "Input per message": "Đầu vào mỗi tin nhắn",
+  "Output per reply": "Đầu ra mỗi phản hồi",
+  "{0} characters": "{0} ký tự",
+  "Reasoning": "Mức suy luận",
+  "Low": "Thấp",
+  "Medium": "Vừa",
+  "High": "Cao"
 }

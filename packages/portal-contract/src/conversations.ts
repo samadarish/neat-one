@@ -1,11 +1,12 @@
 import { z } from 'zod';
-import { playgroundKeyIdSchema, playgroundModelSchema, type PlaygroundUsage } from './playground.js';
+import { PLAYGROUND_INPUT_CHARACTERS, playgroundKeyIdSchema, playgroundModelSchema, playgroundReasoningSchema, type PlaygroundUsage } from './playground.js';
 
 export const conversationIdSchema = z.string().uuid();
 export const conversationCreateSchema = z.object({ id: conversationIdSchema }).strict();
 export const playgroundTurnSchema = z.object({
   conversationId: conversationIdSchema, revision: z.number().int().nonnegative(), clientTurnId: conversationIdSchema,
-  apiKeyId: playgroundKeyIdSchema, model: playgroundModelSchema, message: z.string().min(1).max(32_000).refine(value => Boolean(value.trim())),
+  apiKeyId: playgroundKeyIdSchema, model: playgroundModelSchema, message: z.string().min(1).max(PLAYGROUND_INPUT_CHARACTERS).refine(value => Boolean(value.trim())),
+  reasoningEffort: playgroundReasoningSchema.optional(),
 }).strict();
 export type PlaygroundTurnInput = z.infer<typeof playgroundTurnSchema>;
 export const conversationImportSchema = z.object({

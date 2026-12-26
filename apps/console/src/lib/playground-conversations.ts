@@ -1,12 +1,13 @@
-import type { Conversation, ConversationDetail, ConversationPage, PlaygroundEvent, PlaygroundTurnInput } from '@kineticrouter/portal-contract';
+import { DEFAULT_PLAYGROUND_REASONING, PLAYGROUND_INPUT_CHARACTERS, type Conversation, type ConversationDetail, type ConversationPage, type PlaygroundEvent, type PlaygroundReasoning, type PlaygroundTurnInput } from '@kineticrouter/portal-contract';
 import { PortalApiError } from './api';
 import { createPlaygroundStore, type PlaygroundStore, type PlaygroundSnapshot } from './playground-store';
 import { playgroundTurnMessageIds } from './playground-state';
-import { emptyPlayground, readPlayground, clearPlaygroundStorage, type PlaygroundStorage, type SavedPlayground } from './playground-storage';
+import { emptyPlayground, readPlayground, restoredReasoning, clearPlaygroundStorage, type PlaygroundStorage, type SavedPlayground } from './playground-storage';
 import { CHAT_DRAFTS_KEY } from './playground-browser-storage';
 export { CHAT_DRAFTS_KEY } from './playground-browser-storage';
 
-type LocalDraft = { draft: string; selectedKey: string | null; selectedModel: string | null; localOnly: boolean };
+type LocalDraft = Pick<SavedPlayground, 'draft' | 'selectedKey' | 'selectedModel' | 'reasoningEffort'> & { localOnly: boolean };
+const emptyDraft = (localOnly: boolean): LocalDraft => ({ draft: '', selectedKey: null, selectedModel: null, reasoningEffort: DEFAULT_PLAYGROUND_REASONING, localOnly });
 export type HistoryApi = {
   list(cursor?: string): Promise<ConversationPage>;
   detail(id: string, before?: number): Promise<ConversationDetail>;
@@ -34,7 +35,13 @@ export function createConversationController(options: Options) {
       const data = JSON.parse(raw);
       if (data.userId === options.userId && typeof data.selected === 'string' && validId(data.selected) && Array.isArray(data.drafts)) {
         selected = data.selected; dismissed = data.dismissed === true;
-        for (const item of data.drafts.slice(0, 100)) if (validId(item.id) && typeof item.draft === 'string' && item.draft.length <= 32_000 && (item.selectedKey === null || typeof item.selectedKey === 'string') && (item.selectedModel === null || typeof item.selectedModel === 'string')) locals.set(item.id, { draft: item.draft, selectedKey: item.selectedKey, selectedModel: item.selectedModel, localOnly: item.localOnly === true });
+        for (const item of data.drafts.slice(0, 100)) {
+          if (validId(item?.id) && typeof item.draft === 'string' && item.draft.length <= PLAYGROUND_INPUT_CHARACTERS
+            && (item.selectedKey === null || typeof item.selectedKey === 'string') && (item.selectedModel === null || typeof item.selectedModel === 'string')) {
+            locals.set(item.id, { draft: item.draft, selectedKey: item.selectedKey, selectedModel: item.selectedModel,
+              reasoningEffort: restoredReasoning(item.reasoningEffort), localOnly: item.localOnly === true });
+          }
+        }
       }
     }
   } catch { /* A malformed local draft cannot replace server history. */ }
@@ -103,10 +110,10 @@ export function createConversationController(options: Options) {
   function publish(id: string) {
     const driver = drivers.get(id); if (!driver || !owns() || removed.has(id)) return;
     const current = driver.getSnapshot(), local = locals.get(id);
-    const updated = { draft: current.draft, selectedKey: current.selectedKey, selectedModel: current.selectedModel, localOnly: local?.localOnly ?? false };
+    const updated = { draft: current.draft, selectedKey: current.selectedKey, selectedModel: current.selectedModel, reasoningEffort: current.reasoningEffort, localOnly: local?.localOnly ?? false };
     locals.set(id, updated);
     if (id === selected) emit({ ...current, persistenceNotice: state.persistenceNotice, chatId: selected, activeChatId: activeId, older: cursors.get(id) ?? null, omittedTurns: omitted.get(id) ?? 0 });
-    if (!local || local.draft !== updated.draft || local.selectedKey !== updated.selectedKey || local.selectedModel !== updated.selectedModel) schedule();
+    if (!local || local.draft !== updated.draft || local.selectedKey !== updated.selectedKey || local.selectedModel !== updated.selectedModel || local.reasoningEffort !== updated.reasoningEffort) schedule();
   }
   function driverFor(id: string) {
     let driver = drivers.get(id); if (driver) return driver;
@@ -128,7 +135,9 @@ export function createConversationController(options: Options) {
           }
           signal.throwIfAborted();
           requireEnabled();
-          const turn: PlaygroundTurnInput = { conversationId: id, revision: summaries.get(id)!.revision, clientTurnId: crypto.randomUUID(), apiKeyId: input.apiKeyId, model: input.model, message };
+          const turn: PlaygroundTurnInput = { conversationId: id, revision: summaries.get(id)!.revision, clientTurnId: crypto.randomUUID(),
+            apiKeyId: input.apiKeyId, model: input.model, message };
+          if (input.reasoningEffort) turn.reasoningEffort = input.reasoningEffort;
           await options.stream(turn, event => {
             if (!owns() || removed.has(id)) return;
             if (event.type === 'turn_started') {
@@ -163,7 +172,7 @@ export function createConversationController(options: Options) {
     const generation = select ? ++requestGeneration : requestGeneration;
     if (select) {
       selected = id;
-      if (!locals.has(id)) locals.set(id, { draft: '', selectedKey: null, selectedModel: null, localOnly: false });
+      if (!locals.has(id)) locals.set(id, emptyDraft(false));
       emit({ ...driverFor(id).getSnapshot(), persistenceNotice: state.persistenceNotice, chatId: id, loading: !locals.get(id)?.localOnly, older: null, omittedTurns: 0 }); schedule();
     }
     if (locals.get(id)?.localOnly || activeId === id) { if (selected === id) emit({ loading: false }); return; }
@@ -217,15 +226,16 @@ export function createConversationController(options: Options) {
       emit({ conversations: items, listLoading: false, nextCursor: result.nextCursor });
     } catch (error) { if (generation === listGeneration) emit({ listLoading: false, listError: error instanceof Error ? error.message : 'History could not be loaded.' }); }
   }
-  if (!locals.has(selected)) locals.set(selected, { draft: '', selectedKey: null, selectedModel: null, localOnly: true });
+  if (!locals.has(selected)) locals.set(selected, emptyDraft(true));
   driverFor(selected); publish(selected);
   return {
     getSnapshot: () => state, subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     open: (id: string) => { if (!owns() || !validId(id) || removed.has(id)) return; if (id === selected && (state.loading || summaries.has(id) || locals.get(id)?.localOnly)) return; return load(id, true); },
     refresh: () => { void refreshList(); if (activeId !== selected) void load(selected, false, true); }, refreshList,
     refreshActive: () => { if (state.activity === 'Receiving' && activeId !== selected) void load(selected, false); },
-    newChat: () => { if (!canUse()) return null; const current = driverFor(selected).getSnapshot(); selected = crypto.randomUUID(); locals.set(selected, { draft: '', selectedKey: current.selectedKey, selectedModel: current.selectedModel, localOnly: true }); requestGeneration++; publish(selected); driverFor(selected); publish(selected); emit({ loading: false }); persist(); return selected; },
+    newChat: () => { if (!canUse()) return null; const current = driverFor(selected).getSnapshot(); selected = crypto.randomUUID(); locals.set(selected, { ...emptyDraft(true), selectedKey: current.selectedKey, selectedModel: current.selectedModel }); requestGeneration++; publish(selected); driverFor(selected); publish(selected); emit({ loading: false }); persist(); return selected; },
     setDraft: (value: string) => driverFor(selected).setDraft(value), selectKey: (value: string) => driverFor(selected).selectKey(value), selectModel: (value: string) => driverFor(selected).selectModel(value),
+    selectReasoning: (value: PlaygroundReasoning) => driverFor(selected).selectReasoning(value),
     send: (modelReady: boolean) => { if (canUse() && !activeId && !state.loading && !summaries.get(selected)?.active && (locals.get(selected)?.localOnly || ready.has(selected))) return driverFor(selected).send(modelReady); },
     stop: () => { if (activeId) drivers.get(activeId)?.stop(); },
     loadOlder: async () => {

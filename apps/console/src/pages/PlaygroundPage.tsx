@@ -4,10 +4,11 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowDown, ArrowUp, ChevronDown, Square } from 'lucide-react';
 import { prefersReducedMotion } from '@kineticrouter/brand-ui';
-import type { ChannelMonitor, ModelPrice, PlaygroundModel } from '@kineticrouter/portal-contract';
+import { PLAYGROUND_INPUT_CHARACTERS, type ChannelMonitor, type ModelPrice, type PlaygroundModel } from '@kineticrouter/portal-contract';
 import { Button, ErrorState } from '../components/Ui';
 import { PlaygroundHistory } from '../components/PlaygroundHistory';
 import { PlaygroundMessage } from '../components/PlaygroundMessage';
+import { PlaygroundLimits, PlaygroundReasoningPicker } from '../components/PlaygroundControls';
 import { portalApi, queryString } from '../lib/api';
 import { useArrivals } from '../lib/arrivals';
 import { useAuth } from '../lib/auth';
@@ -197,7 +198,10 @@ export function PlaygroundPage() {
       }}>
         <div className="playground-transcript-content" ref={transcriptContent}>
         {state.older && <div className="playground-earlier"><button type="button" className="playground-text-button" disabled={olderLoading} onClick={() => void loadOlder()}>{olderLoading ? 'Loading...' : 'Load earlier messages'}</button></div>}
-        {state.loading ? <div className="playground-intro"><p>Loading chat...</p></div> : !messages.length ? <div className="playground-intro"><p>What would you like to try?</p></div> : messages.map(message => <PlaygroundMessage key={`${state.chatId}:${message.id}`} message={message} usageDisplay="details" />)}
+        {state.loading ? <div className="playground-intro"><p>Loading chat...</p></div> : !messages.length ? <div className="playground-intro" key={state.chatId}>
+          <h2>What would you like to try?</h2>
+          <PlaygroundLimits />
+        </div> : messages.map(message => <PlaygroundMessage key={`${state.chatId}:${message.id}`} message={message} usageDisplay="details" />)}
         </div>
       </div>
       {!following && messages.length > 0 && <button type="button" className="playground-jump" onClick={() => jumpToLatest()}><ArrowDown size={14} /> Jump to latest</button>}
@@ -206,7 +210,7 @@ export function PlaygroundPage() {
       <form className="playground-composer" onSubmit={send}>
         {error && <p className="playground-error" role="alert">{error} <button type="button" className="playground-text-button" onClick={store.refresh}>Reload chat</button></p>}
         <label className="sr-only" htmlFor="playground-message">Message</label>
-        <textarea id="playground-message" ref={textarea} value={draft} maxLength={32_000} onChange={event => store.setDraft(event.target.value)} placeholder="Message the model…" rows={1} onKeyDown={event => {
+        <textarea id="playground-message" ref={textarea} value={draft} maxLength={PLAYGROUND_INPUT_CHARACTERS} onChange={event => store.setDraft(event.target.value)} placeholder="Message the model…" rows={1} onKeyDown={event => {
           if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); if (!busy) event.currentTarget.form?.requestSubmit(); }
         }} />
         <div className="playground-composer-footer">
@@ -222,7 +226,10 @@ export function PlaygroundPage() {
               {models.data?.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}
             </select></label>
           </div>
-          {busy && state.activeChatId === state.chatId ? <Button type="button" variant="secondary" onClick={store.stop}><Square size={13} /> Stop</Button> : <Button type="submit" disabled={!modelReady || !draft.trim() || busy || Boolean(state.activeChatId) || state.loading || !state.historyReady} aria-label="Send message"><ArrowUp size={16} /> Send</Button>}
+          <PlaygroundReasoningPicker key={state.chatId} value={state.reasoningEffort} onChange={store.selectReasoning} disabled={busy || state.loading} />
+          {busy && state.activeChatId === state.chatId
+            ? <Button type="button" variant="secondary" onClick={store.stop} aria-label="Stop"><Square size={13} /><span>Stop</span></Button>
+            : <Button type="submit" disabled={!modelReady || !draft.trim() || busy || Boolean(state.activeChatId) || state.loading || !state.historyReady} aria-label="Send message"><ArrowUp size={16} /><span>Send</span></Button>}
         </div>
         <div className="playground-composer-notices">{keys.hasNextPage && <button type="button" className="playground-text-button" disabled={keys.isFetchingNextPage || busy} onClick={() => void keys.fetchNextPage()}>{keys.isFetchingNextPage ? 'Loading…' : 'Load more keys'}</button>}
 {keys.error && <ErrorState error={keys.error} retry={() => void keys.refetch()} />}
