@@ -39,7 +39,7 @@ const rawGroup = contaminated({
   daily_limit_usd: '10.25', weekly_limit_usd: '40.50', monthly_limit_usd: '99.00',
 });
 const rawKey = contaminated({
-  id: 12, name: 'Production', key: 'sk-kinetic-test-1234567890', status: 'active', group_id: 7, group: rawGroup,
+  id: 12, user_id: 1, name: 'Production', key: 'sk-kinetic-test-1234567890', status: 'active', group_id: 7, group: rawGroup,
   current_concurrency: 2, quota: '25.5000', quota_used: '0.0123456789',
   rate_limit_5h: '5.00', rate_limit_1d: '12.00', rate_limit_7d: '20.00',
   usage_5h: '0.001', usage_1d: '0.002', usage_7d: '0.003',
@@ -226,10 +226,37 @@ describe('authenticated customer response serialization', () => {
     }
     const revealed = await instance.app.request('/portal/v1/api-keys/12/reveal', { method: 'POST', headers });
     expect(revealed.status).toBe(200);
+    expect(revealed.headers.get('cache-control')).toContain('no-store');
     expect((await revealed.json()).data).toEqual({ key: rawKey.key });
     const withoutCsrf = await instance.app.request('/portal/v1/api-keys/12/reveal', { method: 'POST', headers: { cookie: headers.cookie!, origin: config.portalOrigin } });
     expect(withoutCsrf.status).toBe(403);
     expect((await instance.app.request('/portal/v1/api-keys/12/reveal', { method: 'POST' })).status).toBe(401);
+  });
+
+  it('accepts exact string IDs for an owned key without requiring Playground eligibility', async () => {
+    fetcher.mockResolvedValueOnce(Response.json({ code: 0, data: { id: '12', user_id: session.user.id, key: rawKey.key, status: 'inactive', group_id: null } }));
+    const response = await instance.app.request('/portal/v1/api-keys/12/reveal', { method: 'POST', headers });
+    expect(response.status).toBe(200);
+    expect((await response.json()).data).toEqual({ key: rawKey.key });
+  });
+
+  it.each([
+    { user_id: undefined }, { user_id: null }, { user_id: [1] }, { user_id: true },
+    { id: undefined }, { id: null }, { id: 13 }, { id: '012' }, { id: [12] },
+    { key: undefined }, { key: '  ' }, { key: [rawKey.key] },
+  ])('withholds the secret when the key or ownership cannot be verified (case %#)', async override => {
+    fetcher.mockResolvedValueOnce(Response.json({ code: 0, data: { ...rawKey, ...override } }));
+    const response = await instance.app.request('/portal/v1/api-keys/12/reveal', { method: 'POST', headers });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({
+      ok: false, error: { code: 'KEY_NOT_FOUND', message: 'The selected API key was not found.' }, requestId: expect.any(String),
+    });
+  });
+
+  it('rejects malformed key IDs before asking Sub2API for a secret', async () => {
+    const response = await instance.app.request('/portal/v1/api-keys/012/reveal', { method: 'POST', headers });
+    expect(response.status).toBe(400);
+    expect(fetcher).not.toHaveBeenCalled();
   });
 
   it('does not reveal a key that belongs to another account, and limits how often keys are revealed', async () => {

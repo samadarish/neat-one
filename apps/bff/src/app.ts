@@ -18,6 +18,7 @@ import {
   publicWebsiteSettingsSchema,
   websiteSettingsSchema,
   playgroundIntroductionVisitSchema,
+  playgroundKeyIdSchema,
   type CapabilityMap,
   type PortalUser,
   type RedeemResult,
@@ -561,9 +562,10 @@ export function createApp(
   app.post('/portal/v1/api-keys/:id/reveal', async (c) => {
     const session = requireSession(c);
     if (await store.hitRateLimit(`key-reveal:${session.user.id}`, 30, 60)) return failure(c, 429, 'RATE_LIMITED', 'Too many requests. Try again shortly.');
-    const raw = asRecord(await authRequest(c, store, client, (token) => client.request(`keys/${encodeURIComponent(c.req.param('id'))}`, {}, authOptions(token))));
-    const owner = raw.user_id;
-    if ((owner !== undefined && owner !== null && String(owner) !== session.user.id) || typeof raw.key !== 'string' || !raw.key) {
+    const keyId = playgroundKeyIdSchema.parse(c.req.param('id'));
+    const raw = asRecord(await authRequest(c, store, client, (token) => client.request(`keys/${keyId}`, {}, authOptions(token))));
+    if (!matchesUpstreamId(raw.id, keyId) || !matchesUpstreamId(raw.user_id, session.user.id)
+      || typeof raw.key !== 'string' || !raw.key.trim()) {
       return failure(c, 404, 'KEY_NOT_FOUND', 'The selected API key was not found.');
     }
     return success(c, { key: raw.key });
@@ -1295,6 +1297,12 @@ function usageGranularity(startDate: string, endDate: string): 'hour' | 'day' {
 
 function isObjectWithKey(value: unknown): boolean {
   return Boolean(asRecord(value).key);
+}
+
+// Only compare exact string IDs or losslessly represented numeric IDs.
+function matchesUpstreamId(value: unknown, expected: string): boolean {
+  if (typeof value === 'string') return value.length > 0 && value === expected;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && String(value) === expected;
 }
 
 function success<T>(c: Context<{ Variables: Variables }>, data: T, status = 200) {
