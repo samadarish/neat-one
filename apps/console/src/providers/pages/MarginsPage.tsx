@@ -72,7 +72,7 @@ export function OwnFact({ platform }: { platform: OwnPlatform }) {
 }
 
 /** Where the selling side comes from, and a way to read it again. Shared by both views of My groups. */
-function OwnSource({ platform, onNotice }: { platform: OwnPlatform; onNotice(message: string): void }) {
+function OwnSource({ platform, onNotice }: { platform: OwnPlatform; onNotice: Notify }) {
   const refresh = useRefreshOwn();
   return <>
     <span className="pd-muted pd-toolbar-note">From your Sub2API <span className="mono">{platform.baseUrl.replace(/^https?:\/\//, '')}</span>, read {relative(platform.syncedAt)}</span>
@@ -276,7 +276,7 @@ function MarginRowView({ row, routable, onEdit }: { row: MarginRow; routable: bo
  * The upstream accounts on your Sub2API, and which provider group each one
  * buys from. That link is what gives every request a cost.
  */
-export function AccountsSection({ onNotice }: { onNotice(message: string): void }) {
+export function AccountsSection({ onNotice }: { onNotice: Notify }) {
   const own = useOwn();
   const setGroup = useSetAccountGroup();
   const [choice, setChoice] = useState<Record<string, string>>({});
@@ -366,7 +366,7 @@ export function AccountsSection({ onNotice }: { onNotice(message: string): void 
  * the provider's logs show; "Match automatically" clears your choice. A
  * choice in this dashboard only: nothing is sent to either panel.
  */
-export function AccountKeyLine({ account, keys, onNotice }: { account: OwnAccount; keys: ProviderKey[] | undefined; onNotice(message: string): void }) {
+export function AccountKeyLine({ account, keys, onNotice }: { account: OwnAccount; keys: ProviderKey[] | undefined; onNotice: Notify }) {
   const save = useSetAccountKey();
   const [editing, setEditing] = useState(false);
   const [choice, setChoice] = useState('');
@@ -385,7 +385,7 @@ export function AccountKeyLine({ account, keys, onNotice }: { account: OwnAccoun
   const named = (key: string) => keyName(options.find(option => option.key === key) ?? { key, name: null });
   const submit = () => save.mutate({ accountId: account.id, input: { upstreamId, key: choice || null } }, {
     onSuccess: () => { setEditing(false); onNotice(choice ? `${account.name} uses ${named(choice)}. Its costs use that key’s prices.` : `${account.name}’s key is matched automatically again.`); },
-    onError: error => onNotice(error.message),
+    onError: error => onNotice(error.message, undefined, 'error'),
   });
   if (editing) return <div className="pd-account-pick pd-account-key-pick">
     <select className="compact-select" value={choice} onChange={event => setChoice(event.target.value)} aria-label={`Provider key for ${account.name}`}>

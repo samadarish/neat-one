@@ -48,7 +48,7 @@ export function SpeedTestModal({ upstream, open, onClose, onNotice }: { upstream
       const text = `${fastest ? `Fastest to the first token: ${hostLabel(fastest)}.` : 'No address answered every request.'}${charge}`;
       // Billed far more tokens than the requests had: said in the dialog, where it stays until read.
       if (done.result.billed) { setFinished({ text, billed: done.result.billed }); return; }
-      onNotice(text);
+      onNotice(text, undefined, fastest ? 'info' : 'warning');
       onClose();
     } else if (done.change) setOutcome(done.change);
   });

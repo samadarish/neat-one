@@ -712,6 +712,7 @@
   "New messages": "새로운 메시지",
   "New password": "새로운 암호",
   "New passwords do not match.": "새로운 암호는 일치하지 않습니다.",
+  "{0} new messages": "새 메시지 {0}개",
   "New support message": "새로운 지원 메시지",
   "New ticket": "새 티켓",
   "New to kineticRouter? Create an account": "kineticRouter에 새로 사용하십니까? 계정을 만들기",

@@ -13,7 +13,7 @@
    that arrive later, such as content replacing its loading placeholder or a
    notice, settle in the same way. */
 .content { animation:kr-fade-in var(--motion-base) var(--ease-out); }
-.content:not(.content-playground) > :not(.overview-page):not(.modal-layer):not(.toast):not(.route-loading),
+.content:not(.content-playground) > :not(.overview-page):not(.modal-layer):not(.route-loading),
 .overview-page > :not(.overview-kpi-grid),
 .overview-kpi-grid > * { animation:kr-rise-in var(--motion-slow) var(--ease-out) var(--enter-delay,0ms) backwards; }
 /* Each block starts a little after the one before it. Only the blocks above use
@@ -208,8 +208,6 @@ details[open] > :not(summary) { animation:kr-fade-in var(--motion-slow) var(--ea
 .modal-layer[data-closing] .modal-backdrop { animation:kr-fade-out var(--motion-fast) var(--ease-in) forwards; }
 .modal-layer[data-closing] .modal { animation:kr-dialog-out var(--motion-fast) var(--ease-in) forwards; }
 
-.toast,.support-message-toast { animation:kr-rise-in var(--motion-slow) var(--ease-out); }
-.support-message-toast[data-closing] { pointer-events:none; animation:kr-fade-out var(--motion-fast) var(--ease-in) forwards; }
 /* Inline notices, errors and confirmations appear softly instead of popping in. */
 .info-banner,.form-error,.redeem-success,.analytics-notice,.metrics-notice,.auth-message,.account-menu-error,.query-updating,.integration-availability-warning,.website-settings-error,.website-settings-success { animation:kr-fade-in var(--motion-base) var(--ease-out); }
 

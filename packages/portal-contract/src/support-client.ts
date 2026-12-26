@@ -7,7 +7,6 @@ export { SupportAudio, SupportAudioBlockedError, SUPPORT_AUDIO_BOOTSTRAP_SCRIPT 
 export { claimSupportAlert, isIncomingSupportMessage, readSupportPreferences, supportPreferenceKey, SUPPORT_SOUND_URL, SUPPORT_REACTION_SOUND_URL, SUPPORT_REACTION_SOUND_GAIN, type SupportSoundKind } from './support-alerts.js';
 export { SupportSoundController } from './support-sound-client.js';
 export { SUPPORT_WELCOME_DELAY_MS, scheduleSupportWelcome } from './support-welcome-client.js';
-export const SUPPORT_REPLY_NOTICE_MS = 6_500;
 
 /** A single account-scoped listener. Showing a notice never marks a chat read. */
 export function startSupportNotifications({ origin, csrfToken, receive, clear, unauthorized, preferences, browser = window, page = document, fetchImpl = fetch }: {

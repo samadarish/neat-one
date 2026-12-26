@@ -116,7 +116,7 @@ export class SupportAudio {
 
   whenIdle() { return this.current?.finished ?? Promise.resolve(); }
 
-  /** Starts immediately, returning completion separately so the claim lock stays short. */
+  /** Restart immediately instead of layering chimes. The promise tracks this source's lifetime. */
   start(kind: SupportSoundKind = 'message'): Promise<void> {
     const buffer = this.buffers.get(kind);
     if (!buffer || this.context?.state !== 'running' || this.closed) {
@@ -141,7 +141,7 @@ export class SupportAudio {
     const playback: Playback = { finished, stop: () => { try { source.stop(); } catch { /* Already ended. */ } cleanup(); } };
     this.current = playback;
     source.onended = cleanup;
-    // A suspended/frozen document must not retain an indefinitely pending queue.
+    // Release the source even if a suspended document misses its end event.
     timer = setTimeout(playback.stop, Math.min(10000, buffer.duration * 1000 + 1000));
     try { source.start(); } catch (cause) { playback.stop(); throw cause; }
     return finished;

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AtSign, Bell, CalendarDays, LockKeyhole, Mail, Save, ShieldCheck, UserRound, Layers3 } from 'lucide-react';
 import type { PortalUser, SessionView } from '@kineticrouter/portal-contract';
 import { Badge, Button, Card, ErrorState, LoadingState, PageHeader } from '../components/Ui';
+import { ActionPill, useActionNotice } from '../components/Notifications';
 import { useAuth } from '../lib/auth';
 import { jsonBody, portalApi } from '../lib/api';
 import { formatDate, formatMoney } from '../lib/format';
@@ -13,12 +14,12 @@ export function ProfilePage() {
   const query = useQuery({ queryKey:['profile'], queryFn:({ signal }) => portalApi<PortalUser>('/me', { signal }) });
   const [username,setUsername] = useState(''); const [avatarUrl,setAvatarUrl] = useState('');
   const [oldPassword,setOldPassword] = useState(''); const [newPassword,setNewPassword] = useState(''); const [confirmPassword,setConfirmPassword] = useState('');
-  const [notice,setNotice] = useState('');
+  const { notice, show: setNotice, clear } = useActionNotice();
   useEffect(() => { if(query.data){setUsername(query.data.username);setAvatarUrl(query.data.avatarUrl ?? '');} },[query.data]);
   const updateProfile = useMutation({ mutationFn:()=>portalApi<PortalUser>('/me',{method:'PATCH',...jsonBody({username,avatarUrl:avatarUrl || null})}), onSuccess:(updatedUser)=>{setNotice('Profile updated.');client.setQueryData(['profile'],updatedUser);client.setQueryData<SessionView>(['session'],(current)=>current?.authenticated?{...current,user:updatedUser}:current);} });
   const updatePassword = useMutation({ mutationFn:()=>portalApi('/me/password',{method:'PUT',...jsonBody({oldPassword,newPassword})}), onSuccess:()=>{setOldPassword('');setNewPassword('');setConfirmPassword('');setNotice('Password updated.');} });
   function saveProfile(event:FormEvent){event.preventDefault();updateProfile.mutate();}
-  function savePassword(event:FormEvent){event.preventDefault();if(newPassword!==confirmPassword){setNotice('New passwords do not match.');return;}setNotice('');updatePassword.mutate();}
+  function savePassword(event:FormEvent){event.preventDefault();if(newPassword!==confirmPassword){setNotice('New passwords do not match.', 'error');return;}clear();updatePassword.mutate();}
   if(query.isLoading)return <><PageHeader title="Profile"/><LoadingState label="Loading profile" shape="form"/></>;
   if(query.error||!query.data)return <><PageHeader title="Profile"/><ErrorState error={query.error} retry={()=>void query.refetch()}/></>;
   const user=query.data;
@@ -32,6 +33,6 @@ export function ProfilePage() {
         {user.role === 'admin' && <Card className="settings-card muted-setting"><header><span><Bell size={18}/></span><div><h2>Account bindings</h2><p>Email notifications and sign-in options depend on the features enabled for your account.</p></div></header><div className="binding-row"><span><Mail size={16}/>Email address</span><strong>{user.email}</strong><Badge tone={user.emailBound===false?'neutral':'success'}>{user.emailBound===false?'Unbound':'Bound'}</Badge></div><div className="binding-row disabled"><span><ShieldCheck size={16}/>Authenticator & passkeys</span><strong>{capabilities?.totp||capabilities?.passkeys?'Available in account settings':'Not enabled'}</strong><Badge>{capabilities?.totp||capabilities?.passkeys?'Available':'Unavailable'}</Badge></div></Card>}
       </section>
     </div>
-    {notice&&<div className="toast" role="status">{notice}</div>}
+    <ActionPill notice={notice} onClose={clear} />
   </>;
 }

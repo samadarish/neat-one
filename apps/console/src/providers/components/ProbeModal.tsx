@@ -267,7 +267,7 @@ function MeasureSwitch({ count, requests, on, onChange, disabled }: { count: num
  * Stop is pressed. Models the server says it cannot test are unticked for
  * the rest of the dialog, so their places go to models it can.
  */
-export function ProbeModal({ upstream, open, onClose, onDone, onNotice, mode = 'price' }: { upstream: Upstream; open: boolean; onClose(): void; onDone(message: string): void; onNotice?: Notify; mode?: 'price' | 'find' }) {
+export function ProbeModal({ upstream, open, onClose, onDone, onNotice, mode = 'price' }: { upstream: Upstream; open: boolean; onClose(): void; onDone: Notify; onNotice?: Notify; mode?: 'price' | 'find' }) {
   const finding = mode === 'find';
   /** The button after a Send that ticks what it did not get done. */
   const againLabel = finding ? 'Ask the rest again' : 'Test the rest again';
@@ -336,10 +336,10 @@ export function ProbeModal({ upstream, open, onClose, onDone, onNotice, mode = '
     const keysLine = leftKeys ? ` ${leftKeys} temporary key${leftKeys === 1 ? ' was' : 's were'} not deleted: the change log offers Clean up.` : why ? ` ${why}` : '';
     if (finding) {
       const asked = merged.found?.length ?? 0;
-      onDone(`Asked ${asked} group${asked === 1 ? '' : 's'} on ${upstream.name}${runs > 1 ? ` in ${runs} runs` : ''}: models found in ${foundCount}.${keysLine}`.replace(/\s+/g, ' ').trim());
+      onDone(`Asked ${asked} group${asked === 1 ? '' : 's'} on ${upstream.name}${runs > 1 ? ` in ${runs} runs` : ''}: models found in ${foundCount}.${keysLine}`.replace(/\s+/g, ' ').trim(), undefined, leftKeys || why || !foundCount ? 'warning' : 'info');
       return;
     }
-    onDone(`${worked} of ${merged.items.length} test${merged.items.length === 1 ? '' : 's'} on ${upstream.name} worked${runs > 1 ? ` in ${runs} runs` : ''}.${foundCount ? ` Models found in ${foundCount} group${foundCount === 1 ? '' : 's'}.` : ''} ${chargeSentence(merged.spend, merged.spentUsd, upstream.name)}${keysLine}`.replace(/\s+/g, ' ').trim());
+    onDone(`${worked} of ${merged.items.length} test${merged.items.length === 1 ? '' : 's'} on ${upstream.name} worked${runs > 1 ? ` in ${runs} runs` : ''}.${foundCount ? ` Models found in ${foundCount} group${foundCount === 1 ? '' : 's'}.` : ''} ${chargeSentence(merged.spend, merged.spentUsd, upstream.name)}${keysLine}`.replace(/\s+/g, ' ').trim(), undefined, leftKeys || why || worked < merged.items.length ? 'warning' : 'info');
   };
 
   /** Works out and sends the next run of a Send, or ends it when nothing is left or it cannot go on. */

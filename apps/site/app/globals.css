@@ -149,7 +149,7 @@ textarea:focus-visible {
 .docs-header-rail::-webkit-scrollbar { height: 3px; }
 .docs-header-rail::-webkit-scrollbar-thumb { border: 0; background: color-mix(in oklab, var(--primary) 65%, transparent); }
 
-.public-header, .public-header-spacer { --public-header-height: 48px; }
+:root { --public-header-height: 48px; }
 .public-header, .public-header-spacer { height: var(--public-header-height); }
 .public-header-inner { height: calc(var(--public-header-height) - 1px); grid-template-rows: minmax(0, 1fr); }
 .public-header-rail { height: calc(var(--public-header-height) - 1px); min-height: 0; overflow: hidden; }
@@ -161,7 +161,7 @@ textarea:focus-visible {
 .public-theme-toggle { display: inline-grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted-foreground); cursor: pointer; }
 .public-theme-toggle:hover { color: var(--foreground); background: var(--muted); }
 .public-theme-toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
-@media(min-width:768px) { .public-header, .public-header-spacer { --public-header-height: 56px; } }
+@media(min-width:768px) { :root { --public-header-height: 56px; } }
 @media(max-width:639px) { .public-theme-toggle { display: none; } }
 
 .provider-pill {
@@ -544,17 +544,11 @@ textarea:focus-visible {
 :root:not(.dark) .public-account-avatar { color: #ffffff; }
 :root:not(.dark) .public-account [role="alert"] { color: #b91c1c; }
 
-.public-notices { position: fixed; z-index: 80; right: 24px; bottom: 24px; display: grid; gap: 10px; width: min(360px, calc(100vw - 32px)); }
-.public-notices:empty { display: none; }
-.public-notice { display: flex; align-items: flex-start; gap: 10px; padding: 14px; border: 1px solid var(--control-border); border-radius: 10px; background: var(--elevated); box-shadow: 0 6px 30px rgb(0 0 0 / .15); }
-.public-notice-content { display: grid; flex: 1; min-width: 0; gap: 5px; border-radius: 3px; color: var(--foreground); text-decoration: none; }
-.public-notice strong { font-size: .875rem; line-height: 1.5; }
-.public-notice span { color: var(--muted-foreground); font-size: .8125rem; line-height: 1.5; overflow-wrap: anywhere; }
-.public-notice .public-support-action { color: var(--primary); font-weight: 600; }
-.public-notice button { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 6px; color: var(--muted-foreground); cursor: pointer; }
-.public-notice button:hover { color: var(--foreground); background: var(--muted); }
-.public-notice :is(a, button):focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
-@media(max-width:640px) { .public-notices { right: 16px; bottom: 16px; } }
+.public-notices { --notification-header-height: var(--public-header-height); }
+.model-copy-notice { order: -1; }
+.model-copy-notice .kr-pill-content { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; }
+.model-copy-notice strong { color: var(--pill-accent); }
+.model-copy-notice span { font-family: 'JetBrains Mono', monospace; font-size: 11.5px; letter-spacing: -.025em; user-select: text; }
 
 /* Motion. Short, quiet movement on change only: every screen at rest looks
    exactly as it does without these rules. Curves and durations come from
@@ -620,9 +614,6 @@ textarea:focus-visible {
 .docs-search-dialog { animation: kr-dialog-in var(--motion-slow) var(--ease-out); }
 .docs-search-backdrop[data-closing] { pointer-events: none; animation: kr-fade-out var(--motion-base) var(--ease-in) forwards; }
 .docs-search-backdrop[data-closing] .docs-search-dialog { animation: kr-dialog-out var(--motion-base) var(--ease-in) forwards; }
-.public-notice { animation: kr-rise-in var(--motion-slow) var(--ease-out); }
-.public-notice[data-closing] { pointer-events: none; animation: site-notice-out var(--motion-base) var(--ease-in) forwards; }
-@keyframes site-notice-out { to { opacity: 0; translate: 0 6px; } }
 
 /* A panel that pushes the content below it opens and closes its height. */
 .site-collapse { display: grid; grid-template-rows: 1fr; transition: grid-template-rows var(--motion-base) var(--ease-out), opacity var(--motion-base) var(--ease-out); }
@@ -672,7 +663,6 @@ main[data-route-enter] { animation: kr-rise-in var(--motion-slow) var(--ease-out
   .site-glide[data-indicator-ready] > .site-indicator { transition: none; }
   .site-glide[data-indicator-arrive] > .site-indicator { animation: none; }
   .site-swap[data-swap] { animation-name: kr-fade-in; }
-  .public-notice[data-closing] { animation-name: kr-fade-out; }
   .site-collapse { transition: opacity var(--motion-base) var(--ease-out); }
   .site-collapse[data-closing] { grid-template-rows: 1fr; }
   .site-details-icon { transition: none; }

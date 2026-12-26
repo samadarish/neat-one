@@ -14,7 +14,6 @@ type Options = {
 export class SupportSoundController {
   private readonly audio: SupportAudio;
   private readonly controller = new AbortController();
-  private queue = Promise.resolve();
   private writes = Promise.resolve();
   private epoch = 0;
   private stopped = false;
@@ -95,27 +94,30 @@ export class SupportSoundController {
     return this.writes;
   }
   activate() { return this.audio.activate(); }
-  async test(kind: SupportSoundKind = 'message') { await this.audio.prepare(kind); await this.audio.whenIdle(); if (!this.stopped) await this.audio.start(kind); }
+  async test(kind: SupportSoundKind = 'message') {
+    const epoch = this.epoch;
+    await this.audio.prepare(kind);
+    if (!this.stopped && epoch === this.epoch) await this.audio.start(kind);
+  }
   /** Plays once per browser session for this ID: a message ID, or a reaction's own ID with `kind: 'reaction'`. */
-  notify(messageId: string, kind: SupportSoundKind = 'message') {
+  async notify(messageId: string, kind: SupportSoundKind = 'message') {
     const epoch = this.epoch, at = Date.now();
     const eligible = () => !this.stopped && this.enabled && epoch === this.epoch && Date.now() - at < 15000;
-    this.queue = this.queue.catch(() => {}).then(async () => {
+    try {
+      // Only preference changes need ordering. A slow claim or a playing chime
+      // must never hold up the next message.
+      if (this.pendingWrites) await this.writes;
       if (!eligible()) return;
-      await this.writes;
-      const preferences = await this.request<SupportNotificationPreferences>('notification-preferences');
-      this.apply(preferences.sound);
-      if (!eligible()) return;
-      await this.audio.whenIdle();
       await this.audio.prepare(kind);
       if (!eligible()) return;
+      // The claim checks the server mute and deduplicates across tabs atomically.
       const { claimed } = await this.request<{ claimed: boolean }>('notification-claims', 'POST', { messageId });
-      if (claimed && eligible()) await this.audio.start(kind);
-    }).catch(error => {
+      if (claimed && eligible()) void this.audio.start(kind);
+    } catch (error) {
+      if (!eligible()) return;
       if (error instanceof SupportAudioBlockedError) this.epoch++;
-      else if (!this.stopped) this.options.onError?.(error as Error);
-    });
-    return this.queue;
+      else this.options.onError?.(error as Error);
+    }
   }
   cancel() { this.epoch++; this.audio.cancel(); }
   close() {

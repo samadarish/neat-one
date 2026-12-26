@@ -172,7 +172,7 @@ export function ProviderList({ onAdd, onEdit, onConnect, onNotice }: { onAdd(): 
     onError: error => {
       setDeleting(undefined);
       if (providerInUse(error)) setInUse({ upstream, items: inUseOf(error) });
-      else { setInUse(undefined); onNotice(error.message); }
+      else { setInUse(undefined); onNotice(error.message, undefined, 'error'); }
     },
   });
   const [query, setQuery] = useQueryState<string>('q', '');
@@ -232,14 +232,16 @@ export function ProviderList({ onAdd, onEdit, onConnect, onNotice }: { onAdd(): 
   const all = upstreams.data!;
   if (!all.length) return <EmptyState title="No providers yet" description="Add a Sub2API, New API or One API panel you buy from." action={<Button onClick={onAdd}><Plus size={15} /> Add provider</Button>} />;
   const runSync = (upstream: Upstream) => sync.mutate(upstream.id, {
-    onSuccess: detail => onNotice(detail.upstream.lastSync.status === 'ok' ? `${upstream.name} synced.` : `${upstream.name}: ${detail.upstream.lastSync.message}`),
-    onError: error => onNotice(error.message),
+    onSuccess: detail => detail.upstream.lastSync.status === 'ok'
+      ? onNotice(`${upstream.name} synced.`)
+      : onNotice(`${upstream.name}: ${detail.upstream.lastSync.message}`, undefined, 'error'),
+    onError: error => onNotice(error.message, undefined, 'error'),
   });
   // Sync all (the owner's ask, 12 Dec 2026): off while any provider is syncing, which the button counts.
   const syncingCount = all.filter(upstream => upstream.syncing).length;
   // The last Sync all's providers (started, and those syncing already): how many of them are done, for its bar.
   const syncAllTotal = syncAll.data ? syncAll.data.started + syncAll.data.already : 0;
-  const runSyncAll = () => syncAll.mutate(undefined, { onSuccess: result => onNotice(syncAllText(result)), onError: error => onNotice(error.message) });
+  const runSyncAll = () => syncAll.mutate(undefined, { onSuccess: result => onNotice(syncAllText(result), undefined, result.skipped.length ? 'warning' : 'info'), onError: error => onNotice(error.message, undefined, 'error') });
   const menuFor = (upstream: Upstream) => {
     const session = browserSession(upstream);
     const items: RowAction[] = [

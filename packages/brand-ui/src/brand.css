@@ -98,3 +98,105 @@
 .language-error button { color:var(--primary,#38b6e8); cursor:pointer; background:none; border:0; padding:4px; }
 .auth-preferences { position:fixed; z-index:10; top:20px; right:24px; display:flex; align-items:center; gap:8px; }
 .auth-preferences .auth-theme { position:static; }
+
+/* The stack stays outside route transitions. Only the pills receive pointer events. */
+.kr-notifications {
+  --pill-edge: 16px;
+  --pill-top: calc(max(var(--notification-header-height, 0px), env(safe-area-inset-top)) + var(--pill-edge));
+  position: fixed;
+  z-index: 80;
+  top: var(--pill-top);
+  inset-inline: 0;
+  margin-inline: auto;
+  width: min(100%, 398px);
+  padding: 0 var(--pill-edge) 16px;
+  box-sizing: border-box;
+  max-height: min(52dvh, calc(100dvh - var(--pill-top)));
+  overflow: auto;
+  scrollbar-width: thin;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+.kr-pill {
+  --pill-accent: var(--primary);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: none;
+  width: fit-content;
+  max-width: min(100%, 350px);
+  box-sizing: border-box;
+  border: 1px solid var(--control-border, var(--border-strong));
+  border-radius: 24px;
+  padding: 10px 11px 10px 13px;
+  background: var(--elevated);
+  color: var(--foreground);
+  box-shadow: 0 6px 18px #05122b14, 0 1px 3px #05122b0e;
+  font: 500 13px/1.4 Inter, sans-serif;
+  letter-spacing: -.01em;
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+  animation: kr-pill-in var(--motion-slow) var(--ease-out);
+}
+.dark .kr-pill { box-shadow: 0 9px 24px #0005, 0 2px 5px #0004; }
+.kr-pill[data-tone="success"] { --pill-accent: var(--success, light-dark(#047857, #53d1a4)); }
+.kr-pill[data-tone="error"] { --pill-accent: var(--danger, light-dark(#b91c1c, #ef7070)); }
+.kr-pill[data-tone="warning"] { --pill-accent: var(--warning, light-dark(#92400e, #e6ae58)); }
+.kr-pill-icon {
+  flex: none;
+  box-sizing: border-box;
+  width: 23px;
+  height: 23px;
+  padding: 4px;
+  border-radius: 50%;
+  background: var(--pill-accent);
+  color: var(--background);
+}
+.kr-pill button, .kr-pill a {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  text-decoration: none;
+  cursor: pointer;
+}
+.kr-pill :is(button, a):focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.kr-pill .kr-pill-dismiss {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 27px;
+  height: 27px;
+  margin-inline-end: -4px;
+  color: var(--muted-foreground);
+  border-radius: 50%;
+  transition: background-color var(--motion-fast), color var(--motion-fast);
+}
+.kr-pill .kr-pill-dismiss:hover { background: var(--muted); color: var(--foreground); }
+.kr-pill .kr-pill-content { display: grid; gap: 3px; min-width: 0; border-radius: 4px; }
+.kr-pill-content strong { font-size: 13px; font-weight: 610; letter-spacing: -.016em; }
+.kr-pill-content > span { color: var(--muted-foreground); font-size: 12.5px; font-weight: 420; }
+.kr-pill .kr-pill-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary);
+  white-space: nowrap;
+}
+.kr-pill .kr-pill-action:disabled { cursor: default; opacity: .6; }
+.kr-pill :is(button, a):hover .kr-pill-action, .kr-pill button.kr-pill-action:enabled:hover { text-decoration: underline; text-underline-offset: 3px; }
+.kr-pill[data-closing] { pointer-events: none; animation: kr-fade-out var(--motion-fast) var(--ease-in) forwards; }
+@keyframes kr-pill-in { from { opacity: 0; transform: translateY(4px) scale(.93); } }
+@media (max-width: 760px) {
+  .kr-notifications { --pill-edge: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kr-pill { animation-name: kr-fade-in; }
+}

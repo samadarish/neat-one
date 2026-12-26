@@ -312,6 +312,7 @@
   "Models & pricing": "모델 및 가격",
   "Moonshot models use the shared OpenAI-compatible kineticRouter /v1 API.": "Moonshot 모델은 공유된 OpenAI- 호환성 kineticRouter /v1 API.",
   "Name": "이름",
+  "{0} new messages": "새 메시지 {0}개",
   "New support message": "새로운 지원 메시지",
   "Newest": "최신",
   "NextChat": "다음 채팅",

@@ -712,6 +712,7 @@
   "New messages": "Новые сообщения",
   "New password": "Новый пароль",
   "New passwords do not match.": "Новые пароли не совпадают.",
+  "{0} new messages": "Новых сообщений — {0}",
   "New support message": "Новое сообщение поддержки",
   "New ticket": "Новый билет",
   "New to kineticRouter? Create an account": "Новый к kineticRouter? Создайте учетную запись",

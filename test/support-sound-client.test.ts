@@ -89,6 +89,41 @@ describe('shared support sound delivery', () => {
     expect(f.fetchImpl.mock.calls.every(([, init]) => init?.credentials === 'include')).toBe(true);
     expect(f.fetchImpl.mock.calls.filter(([url]) => String(url).endsWith('notification-claims'))[0]?.[1]?.headers).toMatchObject({ 'X-CSRF-Token': 'csrf' });
   });
+  it('starts every new message while the previous chime is still playing', async () => {
+    const f = fixture(), controller = f.create(), { start } = audio.instances[0]!;
+    let finish!: () => void;
+    const playing = new Promise<void>(resolve => { finish = resolve; });
+    start.mockReturnValueOnce(playing);
+    const first = controller.notify('first');
+    await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+    try {
+      const burst = Promise.all([controller.notify('second'), controller.notify('third')]);
+      await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(3));
+      await burst;
+      expect(start.mock.calls).toEqual([['message'], ['message'], ['message']]);
+      expect(f.fetchImpl.mock.calls.map(([url]) => new URL(String(url)).pathname))
+        .toEqual(Array(3).fill('/portal/v1/support/notification-claims'));
+    } finally {
+      finish(); await first;
+    }
+  });
+  it('lets a later message through a slow claim and drops the pending sound on mute', async () => {
+    const f = fixture(), controller = f.create(), { start } = audio.instances[0]!;
+    let release!: (response: Response) => void;
+    f.fetchImpl.mockImplementationOnce(() => new Promise<Response>(resolve => { release = resolve; }));
+    const first = controller.notify('slow');
+    await vi.waitFor(() => expect(f.fetchImpl).toHaveBeenCalledOnce());
+    const second = controller.notify('fast');
+    try {
+      await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+      await second;
+      await controller.setSound(false);
+    } finally {
+      release(Response.json({ ok: true, data: { claimed: true } }));
+    }
+    await first;
+    expect(start).toHaveBeenCalledOnce();
+  });
   it('does not let a blocked tab consume the ready tab’s claim or replay queued old sounds', async () => {
     const f = fixture(), blocked = f.create(), ready = f.create();
     audio.instances[0]!.prepare.mockRejectedValueOnce(new SupportAudioBlockedError());

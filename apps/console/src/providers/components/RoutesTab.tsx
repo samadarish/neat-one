@@ -67,17 +67,17 @@ export function RoutesTab({ upstream, onNotice, onEdit }: { upstream: Upstream; 
   const testMode: RouteTestMode = speedOff ? 'quick' : mode;
 
   const runTest = () => testMode === 'model' ? setSpeedTest(true) : test.mutate({ id: upstream.id }, {
-    onSuccess: result => onNotice(result.route.fastest ? `Fastest: ${hostLabel(result.route.fastest)}.` : 'No address answered every request.'),
-    onError: error => onNotice(error.message),
+    onSuccess: result => onNotice(result.route.fastest ? `Fastest: ${hostLabel(result.route.fastest)}.` : 'No address answered every request.', undefined, result.route.fastest ? 'info' : 'warning'),
+    onError: error => onNotice(error.message, undefined, 'error'),
   });
   const pin = (url: string | null) => save.mutate({ preferredRoute: url }, {
     onSuccess: () => onNotice(url ? `${hostLabel(url)} is now the address to use.` : 'The fastest address is used again.'),
-    onError: error => onNotice(error.message),
+    onError: error => onNotice(error.message, undefined, 'error'),
   });
   const move = (list: OwnAccount[], url: string) => setSwitching({ accounts: list, url });
   const addHost = (url: string) => save.mutate({ routes: [...upstream.routes.filter(route => !route.panel).map(route => ({ url: route.url, label: route.label })), { url, label: '' }] }, {
     onSuccess: () => { onNotice(`${hostLabel(url)} added. Testing every address…`); runTest(); },
-    onError: error => onNotice(error.message),
+    onError: error => onNotice(error.message, undefined, 'error'),
   });
 
   return <div className="pd-routes">

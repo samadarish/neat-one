@@ -85,8 +85,10 @@ export function ProviderDetailPage() {
   const status = health.data?.providers.find(item => item.upstreamId === upstream.id);
   const left = runway.data?.find(item => item.upstreamId === upstream.id);
   const runSync = () => sync.mutate(upstream.id, {
-    onSuccess: result => setNotice(result.upstream.lastSync.status === 'ok' ? 'Synced. Groups and prices are up to date.' : result.upstream.lastSync.message ?? 'The sync failed.'),
-    onError: error => setNotice(error.message),
+    onSuccess: result => result.upstream.lastSync.status === 'ok'
+      ? setNotice('Synced. Groups and prices are up to date.')
+      : setNotice(result.upstream.lastSync.message ?? 'The sync failed.', undefined, 'error'),
+    onError: error => setNotice(error.message, undefined, 'error'),
   });
   const edit = (label: string) => <button className="pd-fact-edit" onClick={() => setEditing(true)}><Pencil size={12} /> {label}</button>;
 
@@ -157,14 +159,15 @@ export function ProviderDetailPage() {
       <Card className="table-card"><ChangesTable changes={changes.data!} showProvider={false} /></Card>
       <SourceLine>Syncs track listed prices. Billing logs also reveal unlisted changes.{changes.data!.some(change => change.average) ? ` Marketplace changes require a ${PRICE_MOVE_PCT}% move in the 4-hour average.` : ''}</SourceLine>
     </>)}
-    <ProbeModal upstream={upstream} open={testing} onClose={() => setTesting(false)} onDone={message => setNotice(message)} onNotice={setNotice} />
-    <ProbeModal mode="find" upstream={upstream} open={findingModels} onClose={() => setFindingModels(false)} onDone={message => setNotice(message)} onNotice={setNotice} />
+    <ProbeModal upstream={upstream} open={testing} onClose={() => setTesting(false)} onDone={setNotice} onNotice={setNotice} />
+    <ProbeModal mode="find" upstream={upstream} open={findingModels} onClose={() => setFindingModels(false)} onDone={setNotice} onNotice={setNotice} />
 
     <ProviderForm open={editing} upstream={upstream} onClose={() => setEditing(false)} onSaved={saved => {
       setEditing(false);
       // A browser sign-in that is still to be made (new, or dropped because the address changed): offer Connect straight away.
       if (live && needsConnect(saved)) { setNotice('Saved. Connect the sign-in next.'); setConnecting(true); }
-      else setNotice(failed ? 'Saved. Sync now to try the new sign-in.' : 'Saved.');
+      else if (failed) setNotice('Saved. Sync now to try the new sign-in.', undefined, 'warning');
+      else setNotice('Saved.');
     }} />
     <ConnectModal upstream={connecting ? upstream : undefined} onClose={() => setConnecting(false)} onConnected={(_, account) => setNotice(`Connected${account ? ` as ${account}` : ''}. Its groups and prices are being read now.`)} />
     <SetupModal preset={setup} onClose={() => setSetup(undefined)} onNotice={setNotice} />

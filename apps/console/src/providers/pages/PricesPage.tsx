@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { AlertTriangle, ScrollText, Unlink } from 'lucide-react';
 import { CHARGED_MISMATCH_PCT, PRICE_MOVE_PCT, vendors, type CompareView, type CompareViewRow, type CompareViewSource, type Vendor } from '@kineticrouter/portal-contract/upstreams';
 import { marginPct } from '@kineticrouter/upstream-client';
+import type { Notify } from '../components/Toast';
 import { Modal } from '../../components/Modal';
 import { Button, Card, EmptyState, ErrorState, LoadingState } from '../../components/Ui';
 import { Segmented, compareSourceWords } from '../components/ProviderUi';
@@ -28,7 +29,7 @@ const FIND_FROM = 12;
  * filter (kept in the address, shared with Price changes) shows one
  * provider's groups instead.
  */
-export function Compare({ onNotice }: { onNotice(message: string): void }) {
+export function Compare({ onNotice }: { onNotice: Notify }) {
   const own = useOwn();
   const upstreams = useUpstreams();
   const [group, setGroup] = useState<string>();
@@ -169,7 +170,7 @@ function ShowAllModal({ row, group, selling, component, blend, onClose }: { row?
 }
 
 /** Provider model names not in your catalog, those the most provider groups list first, to map to a catalog model. */
-function Unmatched({ report, onNotice }: { report: CompareView; onNotice(message: string): void }) {
+function Unmatched({ report, onNotice }: { report: CompareView; onNotice: Notify }) {
   const catalog = useCatalog();
   const settings = useSettings();
   const save = useSaveSettings();
@@ -180,7 +181,7 @@ function Unmatched({ report, onNotice }: { report: CompareView; onNotice(message
     if (!target || !settings.data) return;
     save.mutate({ ...settings.data, mappings: { ...settings.data.mappings, [model.toLowerCase()]: target } }, {
       onSuccess: () => onNotice(`${model} now compares as ${catalog.data?.find(item => item.id === target)?.name ?? target}.`),
-      onError: error => onNotice(error.message),
+      onError: error => onNotice(error.message, undefined, 'error'),
     });
   };
   const more = report.unmatchedTotal - report.unmatched.length;

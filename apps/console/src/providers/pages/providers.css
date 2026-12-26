@@ -192,7 +192,6 @@
 .pd-derivation-table { max-height: 340px; }
 .pd-derivation-table th, .pd-derivation-table td { padding: 7px 9px; font-size: 12px; }
 
-.pd-toast-close { margin-left: 10px; padding: 0 4px; border: 0; background: none; color: var(--muted-foreground); font-size: 16px; line-height: 1; }
 
 @media (max-width: 1100px) {
   .pd-overview-grid { grid-template-columns: 1fr; }
@@ -806,12 +805,6 @@ a.pd-pg:hover .pd-pg-name { color: var(--primary); }
 .pd-group-row.open .pd-group-top { border-bottom: 1px solid var(--border); }
 .pd-group-row.open .pd-group-top .pd-group-summary { border-bottom: 0; }
 
-/* A toast that can take the change back. */
-.pd-toast { display: flex; align-items: center; gap: 10px; max-width: 480px; }
-.pd-toast > span { flex: 1 1 auto; line-height: 1.45; }
-.pd-toast-action { display: inline-flex; flex: none; align-items: center; gap: 5px; padding: 4px 9px; border: 1px solid var(--brand-border); border-radius: 6px; background: var(--brand-soft); color: var(--primary); font-size: 12px; font-weight: 600; white-space: nowrap; }
-.pd-toast-action:disabled { opacity: .6; }
-.pd-toast .pd-toast-close { flex: none; margin-left: 0; }
 
 /* How long a balance lasts. */
 .pd-runway { color: var(--muted-foreground); font-size: 11.5px; font-weight: 500; white-space: nowrap; }

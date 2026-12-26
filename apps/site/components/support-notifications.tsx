@@ -1,20 +1,23 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import type { SupportMessage } from '@kineticrouter/portal-contract';
-import { startSupportNotifications, SupportSoundController, SUPPORT_REPLY_NOTICE_MS } from '@kineticrouter/portal-contract/support-client';
-import { usePresence } from '@kineticrouter/brand-ui';
+import { useEffect, useState } from 'react';
+import { startSupportNotifications, SupportSoundController } from '@kineticrouter/portal-contract/support-client';
+import { SupportPills, useSupportNotices } from '@kineticrouter/brand-ui';
 import { consolePageUrl } from '../data/public-console-origin.mjs';
 import { usePublicSession } from './use-public-session';
-import { CloseIcon } from './icons';
-
-type Notice = { ownerId: string; message: SupportMessage };
 
 export function SupportNotifications() {
   const { session, consoleOrigin, signedOut } = usePublicSession();
   const userId = session?.user?.id, csrfToken = session?.supportNotifications?.csrfToken;
-  const [welcome, setWelcome] = useState<Notice>();
-  const [reply, setReply] = useState<Notice>();
+  if (!userId || !csrfToken) return null;
+  return <AccountNotifications key={userId} csrfToken={csrfToken} userId={userId} consoleOrigin={consoleOrigin} signedOut={signedOut} />;
+}
+
+// A new account gets a new listener and a fresh in-memory stack, with no exit animation for the old account.
+function AccountNotifications({ userId, csrfToken, consoleOrigin, signedOut }: {
+  userId: string; csrfToken: string; consoleOrigin: string; signedOut(): void;
+}) {
+  const { notices, receive, clear, dismiss } = useSupportNotices();
   const [restart, setRestart] = useState(0);
   useEffect(() => {
     const retry = () => setRestart(value => value + 1);
@@ -22,7 +25,6 @@ export function SupportNotifications() {
     return () => window.removeEventListener('portal:sign-out-failed', retry);
   }, []);
   useEffect(() => {
-    if (!userId || !csrfToken) return;
     let storage: Storage | undefined;
     try { storage = window.localStorage; } catch { /* Restricted browser storage. */ }
     const audio = new SupportSoundController({
@@ -30,42 +32,18 @@ export function SupportNotifications() {
       onState: () => {}, onPreferences: () => {},
     });
     audio.start(); void audio.connect();
+    // Replacing a listener after a credential refresh keeps this account's pills.
+    // A sign-out or permission failure still clears them immediately.
+    let replacing = false;
     const listener = startSupportNotifications({
       origin: consoleOrigin, csrfToken,
-      receive: (message, isWelcome) => { (isWelcome ? setWelcome : setReply)({ ownerId: userId, message }); void audio.notify(message.id); },
+      receive: (message, isWelcome) => { receive(message, isWelcome); void audio.notify(message.id); },
       preferences: value => { void audio.connect(value); },
-      clear: () => { setWelcome(undefined); setReply(undefined); audio.close(); }, unauthorized: signedOut,
+      clear: () => { if (!replacing) clear(); audio.close(); }, unauthorized: signedOut,
     });
-    return () => { listener.stop(); audio.close(); };
-  }, [userId, csrfToken, consoleOrigin, signedOut, restart]);
-  useEffect(() => {
-    if (!reply) return;
-    const timer = setTimeout(() => setReply(undefined), SUPPORT_REPLY_NOTICE_MS);
-    return () => clearTimeout(timer);
-  }, [reply]);
+    return () => { replacing = true; listener.stop(); };
+  }, [userId, csrfToken, consoleOrigin, signedOut, restart, receive, clear]);
 
-  const visible = (notice?: Notice) => csrfToken && notice && notice.ownerId === userId ? notice : undefined;
-  return [welcome, reply].map((notice, index) => <SupportNotice key={index} notice={visible(notice)} ownerId={userId} welcome={index === 0} consoleOrigin={consoleOrigin} dismiss={() => (index === 0 ? setWelcome : setReply)(undefined)} />);
-}
-
-/**
- * One notice slot. A dismissed or expired notice stays long enough to fade
- * away instead of vanishing; one that belongs to another account (after
- * signing out or switching) is removed at once.
- */
-function SupportNotice({ notice, ownerId, welcome, consoleOrigin, dismiss }: { notice?: Notice; ownerId?: string; welcome: boolean; consoleOrigin: string; dismiss(): void }) {
-  const element = useRef<HTMLDivElement>(null);
-  const [shown, setShown] = useState(notice);
-  if (notice && notice !== shown) setShown(notice);
-  const { present, closing } = usePresence(!!notice, element);
-  const current = notice ?? shown;
-  if (!present || !current || current.ownerId !== ownerId) return null;
-  return <div key={current.message.id} ref={element} className="public-notice public-support-notice" data-closing={closing || undefined} inert={closing || undefined}>
-    <a className="public-notice-content" href={consolePageUrl(consoleOrigin, `/support?ticket=${encodeURIComponent(current.message.ticketId)}`)} onClick={dismiss}>
-      <strong>{welcome ? 'Welcome to kineticRouter!' : 'New support message'}</strong>
-      <span>{welcome ? 'Questions about the API? We’re here to help.' : current.message.body.trim().slice(0, 100) || 'Image'}</span>
-      <span className="public-support-action">Open chat</span>
-    </a>
-    <button type="button" aria-label={welcome ? 'Dismiss welcome notification' : 'Dismiss message notification'} onClick={dismiss}><CloseIcon className="h-4 w-4" /></button>
-  </div>;
+  return <SupportPills notices={notices} dismiss={dismiss}
+    href={ticketId => consolePageUrl(consoleOrigin, `/support?ticket=${encodeURIComponent(ticketId)}`)} />;
 }

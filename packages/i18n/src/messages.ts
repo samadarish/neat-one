@@ -7,6 +7,7 @@ export const messages = {
   retry: 'Try again',
   copyCode: 'Copy code',
   copied: 'Copied',
+  newMessages: '{0} new messages',
   copyPage: 'Copy page',
 } as const;
 export type MessageKey = keyof typeof messages;

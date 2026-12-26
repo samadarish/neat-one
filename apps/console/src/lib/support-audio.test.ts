@@ -117,6 +117,19 @@ describe('support sound activation and playback', () => {
     FakeContext.instances[0]?.sources[0]?.end(); await finished;
   });
 
+  it('restarts the chime immediately and releases the interrupted source', async () => {
+    const sound = create(); await sound.prepare();
+    const context = FakeContext.instances[0]!;
+    const first = sound.start(), second = sound.start();
+    expect(context.sources[0]?.stop).toHaveBeenCalledOnce();
+    expect(context.sources[0]?.disconnect).toHaveBeenCalledOnce();
+    expect(context.sources[1]?.start).toHaveBeenCalledOnce();
+    await first;
+    expect(context.sources[1]?.stop).not.toHaveBeenCalled();
+    context.sources[1]?.end(); await second;
+    expect(context.sources[1]?.disconnect).toHaveBeenCalledOnce();
+  });
+
   it('waits for completion and immediately stops the current sound when muted', async () => {
     const sound = create(); await sound.prepare();
     const first = sound.start(), idle = vi.fn();

@@ -11,7 +11,8 @@ import { SupportSoundController, SupportAudioBlockedError } from '@kineticrouter
 import { clearSupportImageDrafts } from './support-image-drafts';
 import { scheduleSupportWelcome } from './support-welcome';
 import { setTitleUnreadCount } from './page-title';
-import { usePresence } from '@kineticrouter/brand-ui';
+import { NotificationPill, SupportPills, useSupportNotices } from '@kineticrouter/brand-ui';
+import { NotificationHost } from '../components/Notifications';
 import { supportReaction } from './support-reactions';
 
 /** A reaction event for an open conversation to apply. */
@@ -43,20 +44,11 @@ export function SupportProvider({ children }: PropsWithChildren) {
   const [presence, setPresenceState] = useState<SupportPresence>({ status: 'offline', ...(admin ? { mode: 'automatic' as const } : {}) });
   const [preferences, setPreferences] = useState(() => readSupportPreferences(userId, localStore()));
   const [soundReady, setSoundReady] = useState(false), [soundBlocked, setSoundBlocked] = useState(false), [error, setError] = useState<string>();
-  const [notice, setNotice] = useState<SupportMessage>(), [restart, setRestart] = useState(0);
-  const [welcomeNotice, setWelcomeNotice] = useState<SupportMessage>();
+  const [restart, setRestart] = useState(0);
+  const { notices, receive, dismiss, clear } = useSupportNotices();
   const [reactionNotice, setReactionNotice] = useState<ReactionNotice>();
   const reactionListeners = useRef(new Set<(event: SupportReactionEvent) => void>());
   const { text } = useTranslations();
-  // Toasts fade out showing what they showed, after their message has been cleared.
-  const noticeToastRef = useRef<HTMLDivElement>(null), welcomeToastRef = useRef<HTMLDivElement>(null), reactionToastRef = useRef<HTMLDivElement>(null);
-  const noticeToast = usePresence(Boolean(notice), noticeToastRef), welcomeToast = usePresence(Boolean(welcomeNotice), welcomeToastRef);
-  const reactionToast = usePresence(Boolean(reactionNotice), reactionToastRef);
-  const lastNotice = useRef(notice), lastWelcome = useRef(welcomeNotice), lastReaction = useRef(reactionNotice);
-  if (notice) lastNotice.current = notice;
-  if (welcomeNotice) lastWelcome.current = welcomeNotice;
-  if (reactionNotice) lastReaction.current = reactionNotice;
-  const noticeShown = lastNotice.current, welcomeShown = lastWelcome.current, reactionShown = lastReaction.current;
   const [welcomeRestart, setWelcomeRestart] = useState(0);
   const alertRef = useRef<((message: SupportMessage, welcome?: boolean) => void) | undefined>(undefined);
   const connectionRef = useRef(connection);
@@ -134,7 +126,7 @@ export function SupportProvider({ children }: PropsWithChildren) {
     const controller = new AbortController(), received = new Set<string>();
     let stopped = false, retryTimer: ReturnType<typeof setTimeout> | undefined, failures = 0;
     let lastReactionSound = 0;
-    const stop = () => { stopped = true; controller.abort(); clearTimeout(retryTimer); soundRef.current?.close(); soundRef.current = null; setNotice(undefined); setWelcomeNotice(undefined); setReactionNotice(undefined); try { clearSupportDrafts(window.sessionStorage); } catch { /* Restricted storage. */ } void clearSupportImageDrafts(userId); };
+    const stop = () => { stopped = true; controller.abort(); clearTimeout(retryTimer); soundRef.current?.close(); soundRef.current = null; clear(); setReactionNotice(undefined); try { clearSupportDrafts(window.sessionStorage); } catch { /* Restricted storage. */ } void clearSupportImageDrafts(userId); };
     const signedOut = () => { stop(); try { localStore()?.setItem(`kinetic-support-logout:${userId}`, `${Date.now()}:${Math.random()}`); } catch { /* The server also expires streams. */ } };
     const retryLogout = () => { setRestart(value => value + 1); setWelcomeRestart(value => value + 1); };
     const refresh = () => { void client.invalidateQueries({ queryKey: ['support'] }); void portalApi<SupportPresence>(`${prefix}/presence`, { signal: controller.signal }).then(value => { if (!stopped) setPresenceState(value); }).catch(() => {}); };
@@ -143,8 +135,7 @@ export function SupportProvider({ children }: PropsWithChildren) {
       received.add(message.id); if (received.size > 1000) received.delete(received.values().next().value!);
       const selected = new URLSearchParams(window.location.search).get('ticket');
       if (!window.location.pathname.endsWith('/support') || selected !== message.ticketId) {
-        if (welcome) setWelcomeNotice(message);
-        else setNotice(message);
+        receive(message, welcome);
       }
       const prefs = preferencesRef.current;
       if (prefs.sound) void getSound().notify(message.id);
@@ -219,7 +210,7 @@ export function SupportProvider({ children }: PropsWithChildren) {
       window.removeEventListener('portal:signing-out', stop); window.removeEventListener('portal:signed-out', signedOut); window.removeEventListener('portal:unauthorized', stop); window.removeEventListener('portal:sign-out-failed', retryLogout);
       window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', resumed);
     };
-  }, [admin, client, getSound, prefix, restart, userId]);
+  }, [admin, client, getSound, prefix, restart, userId, receive, clear]);
 
   useEffect(() => {
     if (admin) return;
@@ -236,7 +227,7 @@ export function SupportProvider({ children }: PropsWithChildren) {
       receive: message => { pendingNotice = message; void client.invalidateQueries({ queryKey: ['support'] }); flush(); },
     });
     const resume = () => { flush(); task.refresh(); };
-    const stop = () => { task.stop(); pendingNotice = undefined; setWelcomeNotice(undefined); };
+    const stop = () => { task.stop(); pendingNotice = undefined; };
     const controls = { refresh: resume, stop };
     welcomeTask.current = controls;
     window.addEventListener('focus', resume); window.addEventListener('blur', resume);
@@ -252,8 +243,9 @@ export function SupportProvider({ children }: PropsWithChildren) {
   }, [admin, client, welcomeRestart, userId]);
   useEffect(() => { welcomeTask.current?.refresh(); }, [connection]);
   useEffect(() => {
-    if (welcomeNotice && location.pathname === '/support' && new URLSearchParams(location.search).get('ticket') === welcomeNotice.ticketId) setWelcomeNotice(undefined);
-  }, [location.pathname, location.search, welcomeNotice]);
+    const ticket = location.pathname.endsWith('/support') && new URLSearchParams(location.search).get('ticket');
+    if (ticket) dismiss(ticket);
+  }, [location.pathname, location.search, dismiss]);
 
   useEffect(() => {
     if (!admin || connection !== 'connected') return;
@@ -266,20 +258,25 @@ export function SupportProvider({ children }: PropsWithChildren) {
     return () => { disposed = true; clearInterval(interval); ['pointerdown', 'keydown', 'scroll', 'pointermove'].forEach(name => window.removeEventListener(name, activity)); window.removeEventListener('focus', focus); };
   }, [admin, connection, prefix]);
   useEffect(() => { setTitleUnreadCount(unreadCount); return () => setTitleUnreadCount(0); }, [unreadCount]);
-  useEffect(() => { if (!notice) return; const timer = setTimeout(() => setNotice(undefined), 6500); return () => clearTimeout(timer); }, [notice]);
-  useEffect(() => { if (!reactionNotice) return; const timer = setTimeout(() => setReactionNotice(undefined), 6500); return () => clearTimeout(timer); }, [reactionNotice]);
   useEffect(() => {
     if (reactionNotice && location.pathname.endsWith('/support') && new URLSearchParams(location.search).get('ticket') === reactionNotice.ticketId) setReactionNotice(undefined);
   }, [location.pathname, location.search, reactionNotice]);
   const setPresence = useCallback(async (mode: SupportPresenceMode) => { const value = await portalApi<SupportPresence>(`${prefix}/presence`, { method: 'PATCH', ...jsonBody({ mode }) }); setPresenceState(value); }, [prefix]);
   const setStatusText = useCallback(async (statusText: string) => { const value = await portalApi<SupportPresence>(`${prefix}/presence`, { method: 'PATCH', ...jsonBody({ statusText }) }); setPresenceState(value); }, [prefix]);
   return <SupportContext.Provider value={{ presence, connection, unreadCount, soundEnabled: preferences.sound, soundReady, soundBlocked, desktopEnabled: preferences.desktop && typeof Notification !== 'undefined' && Notification.permission === 'granted', error, enableSound, toggleSound, testSound, testReactionSound, subscribeReactions, enableDesktop, setPresence, setStatusText }}>
-    {children}
-    <div className="support-message-notices">
-    {welcomeToast.present && welcomeShown && <div ref={welcomeToastRef} className="support-message-toast support-welcome-toast" role="status" data-closing={welcomeToast.closing || undefined} inert={welcomeToast.closing || undefined}><button aria-label="Open welcome chat" onClick={() => { navigate(`/support?ticket=${encodeURIComponent(welcomeShown.ticketId)}`); setWelcomeNotice(undefined); }}><strong>Welcome to kineticRouter!</strong><span>Questions about the API? We’re here to help.</span><span className="support-toast-action">Open chat</span></button><button className="icon-button" aria-label="Dismiss welcome notification" onClick={() => setWelcomeNotice(undefined)}>×</button></div>}
-    {reactionToast.present && reactionShown && <div ref={reactionToastRef} className="support-message-toast support-reaction-toast" role="status" data-closing={reactionToast.closing || undefined} inert={reactionToast.closing || undefined}><button onClick={() => { navigate(`${admin ? '/admin/support' : '/support'}?ticket=${encodeURIComponent(reactionShown.ticketId)}`); setReactionNotice(undefined); }}><strong>New reaction</strong><span><span className="support-emoji" aria-hidden="true">{supportReaction(reactionShown.emoji).symbol}</span> {admin ? `A customer reacted with ${text(supportReaction(reactionShown.emoji).label)}` : `kineticRouter Support reacted with ${text(supportReaction(reactionShown.emoji).label)}`}</span></button><button className="icon-button" aria-label="Dismiss reaction notification" onClick={() => setReactionNotice(undefined)}>×</button></div>}
-    {noticeToast.present && noticeShown && <div ref={noticeToastRef} className="support-message-toast" role="status" data-closing={noticeToast.closing || undefined} inert={noticeToast.closing || undefined}><button onClick={() => { navigate(`${admin ? '/admin/support' : '/support'}?ticket=${encodeURIComponent(noticeShown.ticketId)}`); setNotice(undefined); }}><strong>New support message</strong><span>{noticeShown.body.trim().slice(0, 100) || 'Image'}</span></button><button className="icon-button" aria-label="Dismiss message notification" onClick={() => setNotice(undefined)}>×</button></div>}
-    </div>
+    <NotificationHost support={<>
+      {reactionNotice && <NotificationPill key={reactionNotice.id} tone="support" duration={6500}
+        dismissLabel="Dismiss reaction notification" onDismiss={() => setReactionNotice(undefined)}>
+        <button type="button" className="kr-pill-content" onClick={() => {
+          navigate(`${prefix}?ticket=${encodeURIComponent(reactionNotice.ticketId)}`);
+          setReactionNotice(undefined);
+        }}>
+          <strong>New reaction</strong>
+          <span><span className="support-emoji" aria-hidden="true">{supportReaction(reactionNotice.emoji).symbol}</span> {admin ? `A customer reacted with ${text(supportReaction(reactionNotice.emoji).label)}` : `kineticRouter Support reacted with ${text(supportReaction(reactionNotice.emoji).label)}`}</span>
+        </button>
+      </NotificationPill>}
+      <SupportPills notices={notices} dismiss={dismiss} open={ticketId => navigate(`${prefix}?ticket=${encodeURIComponent(ticketId)}`)} />
+    </>}>{children}</NotificationHost>
   </SupportContext.Provider>;
 }
 export function useSupport() { const value = useContext(SupportContext); if (!value) throw new Error('SupportProvider is required.'); return value; }

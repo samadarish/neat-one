@@ -6,7 +6,7 @@ import { startingRate, type ListedModel, type RateChoice } from '../data/live-mo
 import { CheckIcon, ClipboardIcon } from './icons';
 import { SwapIcon } from './motion';
 import { providerLabel, ProviderLogo } from './provider-logo';
-import { useSiteNotice } from './site-notices';
+import { useSiteNotice } from './site-notice-context';
 
 export function providerName(id: string) {
   const label = providerLabel(id);
@@ -32,7 +32,7 @@ function useModelCopy(id: string) {
     try { await navigator.clipboard.writeText(id); copied = true; }
     catch { /* The notice keeps the ID available to copy manually. */ }
     setFeedback({ copied });
-    notify(<><strong>{copied ? 'Copied' : 'Copy failed'}</strong><span translate="no">{id}</span></>);
+    notify(<><strong>{copied ? 'Copied' : 'Copy failed'}</strong><span translate="no">{id}</span></>, copied ? 'success' : 'error');
   }
   const state = !feedback ? 'ready' : feedback.copied ? 'copied' : 'failed';
   const label = state === 'copied' ? 'Copied' : state === 'failed' ? 'Copy failed' : 'Copy ID';

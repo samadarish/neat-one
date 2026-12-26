@@ -319,6 +319,7 @@
   "Models & pricing": "Models & pricing",
   "Moonshot models use the shared OpenAI-compatible kineticRouter /v1 API.": "Moonshot models use the shared OpenAI-compatible kineticRouter /v1 API.",
   "Name": "Name",
+  "{0} new messages": "{0} new messages",
   "New support message": "New support message",
   "Newest": "Newest",
   "NextChat": "NextChat",
