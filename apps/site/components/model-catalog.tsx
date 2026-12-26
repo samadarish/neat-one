@@ -32,6 +32,7 @@ export function ModelCatalog({ initialProvider = '', chat = false, pricing = fal
   const [group, selectGroup] = useState('');
   const [billing, setBilling] = useState('');
   const [features, setFeatures] = useState<Capability[]>([]);
+  const layout = useRef<HTMLDivElement>(null);
   const grid = useRef<HTMLDivElement>(null);
   const [sort, setSort] = useState<CatalogSort>('recommended');
   const [change, setChange] = useState<'filter' | 'sort'>();
@@ -65,7 +66,18 @@ export function ModelCatalog({ initialProvider = '', chat = false, pricing = fal
   const title = pricing ? 'Model pricing' : chat ? 'Chat models' : 'Models & pricing';
   const active = features.length + Number(!!provider);
   const canClear = active || group || search || billing;
-  function chooseProvider(id: string) { setChange('filter'); selectProvider(id === provider ? '' : id); }
+  function filterFromSidebar() {
+    // Align the results with the pinned filters before a shorter list can strand the viewport at the footer.
+    const panel = layout.current;
+    if (panel) {
+      const pinnedTop = parseFloat(getComputedStyle(panel).scrollMarginTop);
+      if (pinnedTop > 0 && panel.getBoundingClientRect().top < pinnedTop - 1) {
+        panel.scrollIntoView({ block: 'start', behavior: 'instant' });
+      }
+    }
+    setChange('filter');
+  }
+  function chooseProvider(id: string) { filterFromSidebar(); selectProvider(id === provider ? '' : id); }
   function reset() { setChange('filter'); setSearch(''); selectProvider(''); selectGroup(''); setBilling(''); setFeatures([]); }
   return <section className="page-container catalog-page py-10 md:py-14">
     <header className="catalog-title">
@@ -78,7 +90,7 @@ export function ModelCatalog({ initialProvider = '', chat = false, pricing = fal
         {pricing ? 'Browse model cards' : 'Compare all rates'}<ArrowRightIcon />
       </SiteLink>
     </header>
-    <div className="catalog-layout">
+    <div ref={layout} className="catalog-layout">
       <button type="button" className="catalog-mobile site-press" aria-controls={sidebar} aria-expanded={open} onClick={() => setOpen(!open)}>
         <FilterIcon />Filters{active > 0 && <span>{active}</span>}<ChevronDownIcon className="site-details-icon" />
       </button>
@@ -108,7 +120,7 @@ export function ModelCatalog({ initialProvider = '', chat = false, pricing = fal
             const checked = features.includes(id);
             if (!checked && !count && (id === 'image' || id === 'video')) return null;
             return <label key={id}>
-              <input type="checkbox" checked={checked} onChange={() => { setChange('filter'); setFeatures(checked ? features.filter(key => key !== id) : [...features, id]); }} />
+              <input type="checkbox" checked={checked} onChange={() => { filterFromSidebar(); setFeatures(checked ? features.filter(key => key !== id) : [...features, id]); }} />
               <CheckIcon />{label}<span>{count}</span>
             </label>;
           })}</div>

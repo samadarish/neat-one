@@ -155,6 +155,27 @@ describe('catalog interactions', () => {
     expect(get('.mc-vision')).toBeNull();
   });
 
+  it('realigns scrolled results with the sticky filters without moving an already visible or mobile catalog', async () => {
+    const panel = get('.catalog-layout');
+    const scrollIntoView = vi.fn();
+    Object.assign(panel, { scrollIntoView });
+    panel.style.scrollMarginTop = '112px';
+    const bounds = vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 135));
+    await click(get('[data-provider="openai"]'));
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    bounds.mockReturnValue(new DOMRect(0, -224));
+    await click(get('[data-provider="gemini"]'));
+    expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: 'start', behavior: 'instant' });
+    expect(get('.mc-title').textContent).toBe('gemini/example');
+    await click(get('.catalog-features input'));
+    expect(scrollIntoView).toHaveBeenCalledTimes(2);
+
+    panel.style.scrollMarginTop = '0px';
+    await click(get('.catalog-providers button'));
+    expect(scrollIntoView).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps independent Vision phases when sorted and displays a release date without a reference profile', async () => {
     const models = listModels(data);
     for (const model of models) model.offers[0]!.model.vision = true;
